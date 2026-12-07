@@ -1,0 +1,97 @@
+module Geode
+  module Core
+    # Shared unit parsing and path-matching helpers.
+    module Units
+      # Parses a byte size from an integer or suffixed string (`B`, `KB`/`K`, `MB`/`M`, `GB`/`G`).
+      def self.parse_bytes(val : String | Int64) : Int64
+        if val.is_a?(Int64)
+          raise ConfigError.new("Byte size cannot be negative: #{val}") if val < 0
+          return val
+        end
+
+        raw = val.strip
+        raise ConfigError.new("Byte size string cannot be empty") if raw.empty?
+
+        if match = /\A(\d+(?:\.\d+)?)\s*([a-zA-Z]*)\z/.match(raw)
+          num = match[1].to_f64
+          unit = match[2].downcase
+          mult = case unit
+                 when "", "b"   then 1.0
+                 when "k", "kb" then 1024.0
+                 when "m", "mb" then 1024.0 * 1024.0
+                 when "g", "gb" then 1024.0 * 1024.0 * 1024.0
+                 else
+                   raise ConfigError.new("Unknown byte unit '#{match[2]}' in '#{val}'")
+                 end
+          return (num * mult).round.to_i64
+        end
+
+        raise ConfigError.new("Invalid byte size '#{val}'")
+      end
+
+      # Parses a count from an integer or suffixed string (`k`, `m`, e.g. `"50k"` -> `50_000`).
+      def self.parse_count(val : String | Int64) : Int64
+        if val.is_a?(Int64)
+          raise ConfigError.new("Count cannot be negative: #{val}") if val < 0
+          return val
+        end
+
+        raw = val.strip
+        raise ConfigError.new("Count string cannot be empty") if raw.empty?
+
+        if match = /\A(\d+(?:\.\d+)?)\s*([a-zA-Z]*)\z/.match(raw)
+          num = match[1].to_f64
+          unit = match[2].downcase
+          mult = case unit
+                 when ""  then 1.0
+                 when "k" then 1_000.0
+                 when "m" then 1_000_000.0
+                 else
+                   raise ConfigError.new("Unknown count unit '#{match[2]}' in '#{val}'")
+                 end
+          return (num * mult).round.to_i64
+        end
+
+        raise ConfigError.new("Invalid count '#{val}'")
+      end
+
+      # Matches a glob pattern (`*`, `**`, `?`) against a path using `/` separators.
+      def self.glob_match?(pattern : String, path : String) : Bool
+        norm_pattern = pattern.gsub('\\', '/')
+        norm_path = path.gsub('\\', '/')
+
+        regex_str = String.build do |io|
+          io << "\\A"
+          i = 0
+          chars = norm_pattern.chars
+          while i < chars.size
+            ch = chars[i]
+            if ch == '*'
+              if i + 1 < chars.size && chars[i + 1] == '*'
+                if i + 2 < chars.size && chars[i + 2] == '/'
+                  io << "(?:.*/)?"
+                  i += 3
+                else
+                  io << ".*"
+                  i += 2
+                end
+              else
+                io << "[^/]*"
+                i += 1
+              end
+            elsif ch == '?'
+              io << "[^/]"
+              i += 1
+            else
+              io << Regex.escape(ch.to_s)
+              i += 1
+            end
+          end
+          io << "\\z"
+        end
+
+        Regex.new(regex_str).matches?(norm_path)
+      end
+    end
+  end
+end

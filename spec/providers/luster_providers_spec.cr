@@ -1,0 +1,108 @@
+require "../spec_helper"
+
+describe Geode::Providers::LusterPBR do
+  it "discovers, cooks, checks, and inspects PBR texture sets into Godot 4 outputs" do
+    with_temp_dir do |dir|
+      tex_dir = File.join(dir, "raw", "hull")
+      res_dir = File.join(dir, "game")
+      FileUtils.mkdir_p(tex_dir)
+      FileUtils.mkdir_p(res_dir)
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+      write_solid_png(File.join(tex_dir, "hull_albedo.png"), 4, 4, 0.8_f32, 0.2_f32, 0.1_f32)
+      write_solid_png(File.join(tex_dir, "hull_normal.png"), 4, 4, 0.5_f32, 0.5_f32, 1.0_f32, color_space: Luster::ColorSpace::Linear)
+      write_solid_png(File.join(tex_dir, "hull_roughness.png"), 4, 4, 0.6_f32, 0.6_f32, 0.6_f32, color_space: Luster::ColorSpace::Linear)
+      write_solid_png(File.join(tex_dir, "hull_metallic.png"), 4, 4, 0.9_f32, 0.9_f32, 0.9_f32, color_space: Luster::ColorSpace::Linear)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        pipelines:
+          - name: hull_textures
+            provider: luster.pbr
+            source: hull
+            output: assets/textures/hull
+            options:
+              max_size: 4
+              format: png
+              emit_material: true
+            budgets:
+              max_size: 4
+              require_pot: true
+        YAML
+
+      cfg = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path)
+      provider = Geode::Providers::LusterPBR.new
+
+      units = provider.discover(cfg.pipelines[0], ctx)
+      units.size.should eq(1)
+
+      outcome = provider.cook(units[0], ctx)
+      logicals = outcome.artifacts.map(&.logical_path)
+      logicals.should contain("res://assets/textures/hull/hull_albedo.png")
+      logicals.should contain("res://assets/textures/hull/hull_orm.png")
+      logicals.should contain("res://assets/textures/hull/hull_normal.png")
+      logicals.should contain("res://assets/textures/hull/hull.tres")
+
+      provider.check(units[0], ctx).should be_empty
+
+      records = provider.inspect(units[0], ctx)
+      records.count { |rec| rec.category == "texture" }.should eq(3)
+      records.count { |rec| rec.category == "material" }.should eq(1)
+    end
+  end
+end
+
+describe Geode::Providers::LusterSky do
+  it "cooks equirectangular HDR into a mipmapped KTX2 cubemap" do
+    with_temp_dir do |dir|
+      sky_dir = File.join(dir, "raw", "sky")
+      FileUtils.mkdir_p(sky_dir)
+      write_solid_hdr(File.join(sky_dir, "nebula.hdr"), 16, 8)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        pipelines:
+          - name: skyboxes
+            provider: luster.sky
+            source: sky
+            output: assets/sky
+            options:
+              to: cubemap
+              face_size: 4
+              mips: true
+              pixel_format: rgba16f
+              format: ktx2
+        YAML
+
+      cfg = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path)
+      provider = Geode::Providers::LusterSky.new
+
+      units = provider.discover(cfg.pipelines[0], ctx)
+      units.size.should eq(1)
+
+      outcome = provider.cook(units[0], ctx)
+      outcome.artifacts.size.should eq(1)
+      out_path = outcome.artifacts[0].path
+      File.file?(out_path).should be_true
+
+      info = Luster.inspect_file(out_path)
+      info.face_count.should eq(6)
+      info.mip_levels.should eq(3)
+      info.width.should eq(4)
+
+      records = provider.inspect(units[0], ctx)
+      records.size.should eq(1)
+      records[0].category.should eq("skybox")
+    end
+  end
+end

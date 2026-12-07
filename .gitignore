@@ -1,0 +1,8 @@
+/bin/
+/lib/
+/.shards/
+*.dwarf
+.DS_Store
+.geode-cache/
+/shard.override.yml
+/shard.lock

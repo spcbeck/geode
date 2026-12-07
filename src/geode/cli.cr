@@ -1,0 +1,626 @@
+require "json"
+require "option_parser"
+
+module Geode
+  # Command-line interface and command router for `geode`.
+  module CLI
+    COMMANDS = %w[init build check inspect diff watch imports clean]
+
+    def self.run(args : Array(String), stdout : IO = STDOUT, stderr : IO = STDERR) : Int32
+      manifest_path = "geode.yml"
+      remaining = [] of String
+      i = 0
+
+      # Extract global flags placed before or around the subcommand.
+      while i < args.size
+        arg = args[i]
+        case arg
+        when "-v", "--version"
+          if remaining.empty?
+            stdout.puts "geode #{Geode::VERSION}"
+            return 0
+          end
+          remaining << arg
+        when "-h", "--help"
+          if remaining.empty?
+            print_root_help(stdout)
+            return 0
+          end
+          remaining << arg
+        when "-m", "--manifest"
+          i += 1
+          raise OptionParser::MissingOption.new(arg) if i >= args.size
+          manifest_path = args[i]
+        else
+          if arg.starts_with?("--manifest=")
+            manifest_path = arg.split("=", 2)[1]
+          else
+            remaining << arg
+          end
+        end
+        i += 1
+      end
+
+      if remaining.empty?
+        print_root_help(stdout)
+        return 0
+      end
+
+      cmd = remaining[0]
+      cmd_args = remaining[1..]
+
+      case cmd
+      when "init"    then handle_init(cmd_args, manifest_path, stdout, stderr)
+      when "build"   then handle_build(cmd_args, manifest_path, stdout, stderr)
+      when "check"   then handle_check(cmd_args, manifest_path, stdout, stderr)
+      when "inspect" then handle_inspect(cmd_args, manifest_path, stdout, stderr)
+      when "diff"    then handle_diff(cmd_args, manifest_path, stdout, stderr)
+      when "watch"   then handle_watch(cmd_args, manifest_path, stdout, stderr)
+      when "imports" then handle_imports(cmd_args, manifest_path, stdout, stderr)
+      when "clean"   then handle_clean(cmd_args, manifest_path, stdout, stderr)
+      else
+        stderr.puts "Unknown command '#{cmd}'. Run 'geode --help' for usage."
+        1
+      end
+    rescue ex : CheckFailedError
+      stderr.puts "Check failed: #{ex.message}"
+      2
+    rescue ex : ConfigError | PlanError | ProviderError | OptionParser::Exception
+      stderr.puts "Error: #{ex.message}"
+      1
+    end
+
+    private def self.print_root_help(io : IO) : Nil
+      io.puts <<-HELP
+        geode #{Geode::VERSION} — unified asset pipeline orchestrator
+
+        Usage:
+          geode [global-options] <command> [options]
+
+        Global Options:
+          -m, --manifest PATH   Path to geode.yml (default: geode.yml)
+          -v, --version         Print version and exit
+          -h, --help            Show this help message
+
+        Commands:
+          init      Scaffold a starter geode.yml
+          build     Plan and cook pipelines (incremental via .geode-cache/)
+          check     Validate per-asset, aggregate VRAM/disk, duplicate, and target budgets
+          inspect   Summarize cooked asset metrics across all pipelines
+          diff      Compare current cooked state against a saved snapshot or git ref
+          watch     Watch source_root and geode.yml for incremental re-cooking
+          imports   Enforce, check, or prune Godot 4 .import and .godot/imported/ files
+          clean     Clear .geode-cache/ and/or prune stale cooked outputs
+
+        Run 'geode <command> --help' for command-specific options.
+        HELP
+    end
+
+    private def self.handle_init(args : Array(String), manifest_path : String, stdout : IO, stderr : IO) : Int32
+      source_root = "./assets_src"
+      res_root : String? = nil
+      force = false
+      json_output = false
+      help_requested = false
+
+      parser = OptionParser.new do |opts|
+        opts.banner = "Usage: geode init [options]"
+        opts.on("--source-root PATH", "Raw source assets directory") { |v| source_root = v }
+        opts.on("--res-root PATH", "Target Godot 4 res:// root") { |v| res_root = v }
+        opts.on("--force", "Overwrite existing geode.yml") { force = true }
+        opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
+        opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
+      end
+      parser.parse(args)
+      return 0 if help_requested
+
+      report = Manifest::Initializer.run(
+        Manifest::InitOptions.new(
+          manifest_path: manifest_path,
+          source_root: source_root,
+          res_root: res_root,
+          force: force
+        )
+      )
+
+      if json_output
+        stdout.puts report.to_pretty_json
+      else
+        stdout.puts "Initialized #{report.manifest_path}"
+        stdout.puts "  target:      #{report.target} (project.godot detected: #{report.detected_godot?})"
+        stdout.puts "  source_root: #{report.source_root}"
+        stdout.puts "  res_root:    #{report.res_root}"
+        unless report.detected_imports.empty?
+          stdout.puts "  imports:     #{report.detected_imports.join(", ")}"
+        end
+      end
+      0
+    end
+
+    private def self.handle_build(args : Array(String), manifest_path : String, stdout : IO, stderr : IO) : Int32
+      profile : String? = nil
+      only_raw = [] of String
+      force = false
+      dry_run = false
+      jobs = 4
+      json_output = false
+      help_requested = false
+
+      parser = OptionParser.new do |opts|
+        opts.banner = "Usage: geode build [options]"
+        opts.on("--profile NAME", "Build profile defined in geode.yml") { |v| profile = v }
+        opts.on("--only NAMES", "Comma-separated pipeline names to run") { |v| only_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--force", "Bypass cache and re-cook all matching assets") { force = true }
+        opts.on("--dry-run", "Resolve manifest and print DAG plan without executing") { dry_run = true }
+        opts.on("-j N", "--jobs N", "Parallel worker count") { |v| jobs = parse_jobs(v) }
+        opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
+        opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
+      end
+      parser.parse(args)
+      return 0 if help_requested
+
+      config = Geode.load_manifest(manifest_path, profile: profile)
+      only_set = resolve_only_set(config, only_raw)
+      ctx = Core::BuildContext.new(
+        manifest: config,
+        manifest_path: manifest_path,
+        profile: profile,
+        only: only_set,
+        jobs: jobs,
+        force: force,
+        dry_run: dry_run
+      )
+
+      if dry_run
+        waves = Manifest::Loader.topological_order(config.pipelines)
+        filtered_waves = waves.compact_map do |wave|
+          selected = only_set ? wave.select { |pipeline| only_set.includes?(pipeline.name) } : wave
+          selected.empty? ? nil : selected
+        end
+
+        if json_output
+          emit_dry_run_json(stdout, ctx, filtered_waves)
+        else
+          emit_dry_run_text(stdout, ctx, filtered_waves)
+        end
+        return 0
+      end
+
+      registry = Geode.default_registry
+      target = Targets.resolve(config.target)
+      cache = Engine::CacheStore.new(ctx.cache_dir)
+      plan = Engine::Planner.plan(ctx, registry)
+      report = Engine::Executor.run(plan, ctx, registry, target, cache)
+
+      if json_output
+        stdout.puts report.to_pretty_json
+      else
+        emit_build_text(stdout, report)
+      end
+      0
+    end
+
+    private def self.handle_check(args : Array(String), manifest_path : String, stdout : IO, stderr : IO) : Int32
+      profile : String? = nil
+      only_raw = [] of String
+      strict = false
+      jobs = 4
+      json_output = false
+      help_requested = false
+
+      parser = OptionParser.new do |opts|
+        opts.banner = "Usage: geode check [options]"
+        opts.on("--profile NAME", "Build profile defined in geode.yml") { |v| profile = v }
+        opts.on("--only NAMES", "Comma-separated pipeline names to check") { |v| only_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--strict", "Treat warnings as errors") { strict = true }
+        opts.on("-j N", "--jobs N", "Parallel worker count") { |v| jobs = parse_jobs(v) }
+        opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
+        opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
+      end
+      parser.parse(args)
+      return 0 if help_requested
+
+      config = Geode.load_manifest(manifest_path, profile: profile)
+      only_set = resolve_only_set(config, only_raw)
+      ctx = Core::BuildContext.new(
+        manifest: config,
+        manifest_path: manifest_path,
+        profile: profile,
+        only: only_set,
+        jobs: jobs,
+        strict: strict
+      )
+
+      registry = Geode.default_registry
+      target = Targets.resolve(config.target)
+      plan = Engine::Planner.plan(ctx, registry)
+      report = Reporting::Checker.run(plan, ctx, registry, target)
+
+      if json_output
+        stdout.puts report.to_pretty_json
+      else
+        Reporting::Formatters.check_text(stdout, report)
+      end
+
+      report.passed? ? 0 : 2
+    end
+
+    private def self.handle_inspect(args : Array(String), manifest_path : String, stdout : IO, stderr : IO) : Int32
+      profile : String? = nil
+      only_raw = [] of String
+      snapshot_out : String? = nil
+      jobs = 4
+      json_output = false
+      help_requested = false
+
+      parser = OptionParser.new do |opts|
+        opts.banner = "Usage: geode inspect [options]"
+        opts.on("--profile NAME", "Build profile defined in geode.yml") { |v| profile = v }
+        opts.on("--only NAMES", "Comma-separated pipeline names to inspect") { |v| only_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--snapshot PATH", "Write JSON snapshot to PATH") { |v| snapshot_out = v }
+        opts.on("-j N", "--jobs N", "Parallel worker count") { |v| jobs = parse_jobs(v) }
+        opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
+        opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
+      end
+      parser.parse(args)
+      return 0 if help_requested
+
+      config = Geode.load_manifest(manifest_path, profile: profile)
+      only_set = resolve_only_set(config, only_raw)
+      ctx = Core::BuildContext.new(
+        manifest: config,
+        manifest_path: manifest_path,
+        profile: profile,
+        only: only_set,
+        jobs: jobs
+      )
+
+      registry = Geode.default_registry
+      plan = Engine::Planner.plan(ctx, registry)
+      snapshot = Reporting::Inspector.run(plan, ctx, registry)
+
+      if snap_path = snapshot_out
+        Reporting::Snapshot.save(snapshot, snap_path)
+      end
+
+      if json_output
+        stdout.puts snapshot.to_pretty_json
+      else
+        Reporting::Formatters.inspect_text(stdout, snapshot)
+      end
+      0
+    end
+
+    private def self.handle_diff(args : Array(String), manifest_path : String, stdout : IO, stderr : IO) : Int32
+      profile : String? = nil
+      only_raw = [] of String
+      git_ref : String? = nil
+      snapshot_path : String? = nil
+      jobs = 4
+      json_output = false
+      help_requested = false
+
+      parser = OptionParser.new do |opts|
+        opts.banner = "Usage: geode diff [baseline.json] [options]"
+        opts.on("--profile NAME", "Build profile defined in geode.yml") { |v| profile = v }
+        opts.on("--only NAMES", "Comma-separated pipeline names to inspect") { |v| only_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--git-ref REF", "Compare against snapshot tracked at git REF") { |v| git_ref = v }
+        opts.on("--snapshot-path PATH", "Snapshot path relative to manifest when using --git-ref") { |v| snapshot_path = v }
+        opts.on("-j N", "--jobs N", "Parallel worker count") { |v| jobs = parse_jobs(v) }
+        opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
+        opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
+      end
+      parser.parse(args)
+      return 0 if help_requested
+
+      if args.size > 1
+        raise ConfigError.new("geode diff accepts at most one positional baseline path (got #{args.size})")
+      end
+
+      config = Geode.load_manifest(manifest_path, profile: profile)
+      only_set = resolve_only_set(config, only_raw)
+      ctx = Core::BuildContext.new(
+        manifest: config,
+        manifest_path: manifest_path,
+        profile: profile,
+        only: only_set,
+        jobs: jobs
+      )
+
+      positional = args.first?
+      baseline, baseline_label = if ref = git_ref
+                                   snap_ref_path = positional || snapshot_path || config.snapshot_path
+                                   unless snap_ref_path
+                                     raise ConfigError.new("geode diff --git-ref requires a baseline snapshot path (positional, --snapshot-path, or manifest snapshot_path)")
+                                   end
+                                   {
+                                     Reporting::Snapshot.load_from_git(ref, snap_ref_path, ctx.base_dir),
+                                     "#{ref}:#{snap_ref_path}",
+                                   }
+                                 else
+                                   base_file = positional || snapshot_path || config.snapshot_path.try { |snap_path| File.expand_path(snap_path, ctx.base_dir) }
+                                   unless base_file
+                                     raise ConfigError.new("geode diff requires a baseline snapshot file or --git-ref")
+                                   end
+                                   {
+                                     Reporting::Snapshot.load(base_file),
+                                     base_file,
+                                   }
+                                 end
+
+      registry = Geode.default_registry
+      plan = Engine::Planner.plan(ctx, registry)
+      current = Reporting::Inspector.run(plan, ctx, registry)
+      diff_report = Reporting::Diff.compare(baseline, current, baseline_label: baseline_label)
+
+      if json_output
+        stdout.puts diff_report.to_pretty_json
+      else
+        Reporting::Formatters.diff_text(stdout, diff_report)
+      end
+      0
+    end
+
+    private def self.handle_watch(args : Array(String), manifest_path : String, stdout : IO, stderr : IO) : Int32
+      profile : String? = nil
+      only_raw = [] of String
+      debounce_ms = 250
+      max_cycles : Int32? = nil
+      initial_build = true
+      jobs = 4
+      json_output = false
+      help_requested = false
+
+      parser = OptionParser.new do |opts|
+        opts.banner = "Usage: geode watch [options]"
+        opts.on("--profile NAME", "Build profile defined in geode.yml") { |v| profile = v }
+        opts.on("--only NAMES", "Comma-separated pipeline names to watch") { |v| only_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--debounce-ms MS", "Debounce interval in milliseconds") { |v| debounce_ms = parse_positive_int(v, "--debounce-ms") }
+        opts.on("--max-cycles N", "Stop after N poll cycles") { |v| max_cycles = parse_positive_int(v, "--max-cycles") }
+        opts.on("--no-initial-build", "Skip the initial build before watching") { initial_build = false }
+        opts.on("-j N", "--jobs N", "Parallel worker count") { |v| jobs = parse_jobs(v) }
+        opts.on("--json", "Emit machine-readable JSON summary on exit") { json_output = true }
+        opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
+      end
+      parser.parse(args)
+      return 0 if help_requested
+
+      config = Geode.load_manifest(manifest_path, profile: profile)
+      only_set = resolve_only_set(config, only_raw)
+
+      watch_out = json_output ? IO::Memory.new : stdout
+      report = Engine::Watcher.run(
+        manifest_path: manifest_path,
+        profile: profile,
+        only: only_set,
+        jobs: jobs,
+        options: Engine::WatchOptions.new(
+          debounce_ms: debounce_ms,
+          max_cycles: max_cycles,
+          initial_build: initial_build
+        ),
+        registry: Geode.default_registry,
+        stdout: watch_out,
+        stderr: stderr
+      )
+
+      stdout.puts report.to_pretty_json if json_output
+      report.failures > 0 ? 1 : 0
+    end
+
+    private def self.handle_imports(args : Array(String), manifest_path : String, stdout : IO, stderr : IO) : Int32
+      check_only = false
+      dry_run = false
+      prune_orphans : Bool? = nil
+      strict : Bool? = nil
+      fail_unknown : Bool? = nil
+      json_output = false
+      help_requested = false
+
+      parser = OptionParser.new do |opts|
+        opts.banner = "Usage: geode imports [options]"
+        opts.on("--check", "Audit .import files without modifying them") { check_only = true }
+        opts.on("--dry-run", "Show planned .import changes without writing") { dry_run = true }
+        opts.on("--prune-orphans", "Remove unreferenced .godot/imported/ files") { prune_orphans = true }
+        opts.on("--strict", "Treat import audit warnings as errors") { strict = true }
+        opts.on("--fail-unknown", "Fail on .import files matching no rule") { fail_unknown = true }
+        opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
+        opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
+      end
+      parser.parse(args)
+      return 0 if help_requested
+
+      config = Geode.load_manifest(manifest_path)
+      target = Targets.resolve(config.target)
+      unless target.is_a?(Targets::Godot4)
+        raise ConfigError.new("geode imports requires target 'godot4' (got '#{config.target}')")
+      end
+
+      ctx = Core::BuildContext.new(
+        manifest: config,
+        manifest_path: manifest_path,
+        dry_run: dry_run,
+        strict: strict == true
+      )
+
+      outcome = target.enforce_imports(
+        ctx,
+        check_only: check_only,
+        dry_run: dry_run,
+        prune_orphans: prune_orphans,
+        strict: strict,
+        fail_unknown: fail_unknown
+      )
+
+      if json_output
+        stdout.puts outcome.to_pretty_json
+      else
+        Reporting::Formatters.imports_text(stdout, outcome, dry_run: dry_run)
+      end
+
+      outcome.passed? ? 0 : 2
+    end
+
+    private def self.handle_clean(args : Array(String), manifest_path : String, stdout : IO, stderr : IO) : Int32
+      clean_cache = false
+      clean_stale = false
+      clean_all = false
+      dry_run = false
+      json_output = false
+      help_requested = false
+
+      parser = OptionParser.new do |opts|
+        opts.banner = "Usage: geode clean [options]"
+        opts.on("--cache", "Remove .geode-cache/ entries") { clean_cache = true }
+        opts.on("--stale", "Remove orphaned cooked outputs tracked by the ledger") { clean_stale = true }
+        opts.on("--all", "Remove both cache and stale cooked outputs") { clean_all = true }
+        opts.on("--dry-run", "Preview files that would be removed") { dry_run = true }
+        opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
+        opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
+      end
+      parser.parse(args)
+      return 0 if help_requested
+
+      if clean_all
+        clean_cache = true
+        clean_stale = true
+      elsif !clean_cache && !clean_stale
+        clean_cache = true
+      end
+
+      config = Geode.load_manifest(manifest_path)
+      ctx = Core::BuildContext.new(manifest: config, manifest_path: manifest_path, dry_run: dry_run)
+      cache = Engine::CacheStore.new(ctx.cache_dir)
+
+      active_outputs = Set(String).new
+      if clean_stale
+        registry = Geode.default_registry
+        plan = Engine::Planner.plan(ctx, registry)
+        ledger = cache.load_ledger
+
+        plan.all_units.each do |unit|
+          unit.expected_outputs.each { |path| active_outputs << File.expand_path(path) }
+          if recorded = ledger.units[unit.id]?
+            recorded.each { |path| active_outputs << File.expand_path(path) }
+          end
+        end
+      end
+
+      report = cache.clean(clean_cache: clean_cache, clean_stale: clean_stale, active_outputs: active_outputs, dry_run: dry_run)
+      if json_output
+        stdout.puts report.to_pretty_json
+      else
+        emit_clean_text(stdout, report)
+      end
+      0
+    end
+
+    private def self.parse_jobs(raw : String) : Int32
+      parse_positive_int(raw, "--jobs")
+    end
+
+    private def self.parse_positive_int(raw : String, flag : String) : Int32
+      val = raw.to_i?
+      raise ConfigError.new("Invalid value '#{raw}' for #{flag} (expected positive integer)") unless val && val > 0
+      val
+    end
+
+    private def self.resolve_only_set(config : Manifest::Config, names : Array(String)) : Set(String)?
+      return if names.empty?
+
+      known = Set(String).new(config.pipelines.map(&.name))
+      names.each do |name|
+        unless known.includes?(name)
+          raise ConfigError.new("Unknown pipeline '#{name}' in --only (defined: #{known.to_a.sort.join(", ")})")
+        end
+      end
+      Set(String).new(names)
+    end
+
+    private def self.emit_dry_run_text(
+      io : IO,
+      ctx : Core::BuildContext,
+      waves : Array(Array(Manifest::PipelineEntry)),
+    ) : Nil
+      io.puts "Geode dry-run plan"
+      io.puts "  manifest:    #{ctx.manifest_path}"
+      io.puts "  target:      #{ctx.manifest.target}"
+      io.puts "  profile:     #{ctx.profile || "(default)"}"
+      io.puts "  source_root: #{ctx.source_root}"
+      io.puts "  res_root:    #{ctx.res_root}"
+      io.puts "  cache_dir:   #{ctx.cache_dir}"
+      io.puts "  waves:       #{waves.size}"
+
+      waves.each_with_index do |wave, idx|
+        io.puts "  Wave #{idx + 1}:"
+        wave.each do |pipeline|
+          deps = pipeline.depends_on.empty? ? "" : " (depends_on: #{pipeline.depends_on.join(", ")})"
+          io.puts "    - #{pipeline.name} [#{pipeline.provider}] #{pipeline.source} -> #{pipeline.output}#{deps}"
+        end
+      end
+    end
+
+    private def self.emit_dry_run_json(
+      io : IO,
+      ctx : Core::BuildContext,
+      waves : Array(Array(Manifest::PipelineEntry)),
+    ) : Nil
+      JSON.build(io) do |json|
+        json.object do
+          json.field "manifest", ctx.manifest_path
+          json.field "target", ctx.manifest.target
+          json.field "profile", ctx.profile
+          json.field "source_root", ctx.source_root
+          json.field "res_root", ctx.res_root
+          json.field "cache_dir", ctx.cache_dir
+          json.field "waves" do
+            json.array do
+              waves.each_with_index do |wave, idx|
+                json.object do
+                  json.field "wave", idx + 1
+                  json.field "pipelines" do
+                    json.array do
+                      wave.each do |pipeline|
+                        json.object do
+                          json.field "name", pipeline.name
+                          json.field "provider", pipeline.provider
+                          json.field "source", ctx.resolve_source(pipeline.source)
+                          json.field "output", ctx.resolve_output(pipeline.output)
+                          json.field "depends_on", pipeline.depends_on
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+      io.puts
+    end
+
+    private def self.emit_build_text(io : IO, report : Engine::BuildReport) : Nil
+      io.puts "Geode build complete (#{report.target}, profile=#{report.profile || "default"})"
+      io.puts "  units:     #{report.total_units} total (#{report.cooked_units} cooked, #{report.cached_units} cached)"
+      io.puts "  artifacts: #{report.artifacts.size}"
+      io.puts "  duration:  #{report.duration_ms.round(1)} ms"
+
+      unless report.warnings.empty?
+        io.puts "  warnings (#{report.warnings.size}):"
+        report.warnings.each do |diag|
+          io.puts "    [#{diag.severity}] #{diag.rule} (#{diag.path}): #{diag.message}"
+        end
+      end
+    end
+
+    private def self.emit_clean_text(io : IO, report : Engine::CleanReport) : Nil
+      prefix = report.dry_run? ? "Geode clean (dry-run)" : "Geode clean complete"
+      io.puts prefix
+      io.puts "  cache entries: #{report.cache_entries_removed}"
+      io.puts "  blobs:         #{report.blobs_removed}"
+      io.puts "  stale files:   #{report.stale_files_removed.size}"
+      io.puts "  bytes freed:   #{report.bytes_freed}"
+    end
+  end
+end

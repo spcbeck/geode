@@ -1,0 +1,59 @@
+require "yaml"
+require "json"
+require "option_parser"
+require "facet"
+require "luster"
+
+require "./geode/errors"
+require "./geode/core/units"
+require "./geode/core/diagnostic"
+require "./geode/core/artifact"
+require "./geode/core/asset_record"
+require "./geode/manifest/schema"
+require "./geode/core/work_unit"
+require "./geode/core/context"
+require "./geode/manifest/profile_merger"
+require "./geode/manifest/legacy_imports"
+require "./geode/manifest/loader"
+require "./geode/manifest/initializer"
+require "./geode/providers/base"
+require "./geode/providers/registry"
+require "./geode/targets/base"
+require "./geode/targets/generic"
+require "./geode/targets/godot4"
+require "./geode/targets/registry"
+require "./geode/engine/cache"
+require "./geode/providers/helpers"
+require "./geode/providers/facet_3d"
+require "./geode/providers/luster_pbr"
+require "./geode/providers/luster_sky"
+require "./geode/providers/exec_cli"
+require "./geode/engine/planner"
+require "./geode/engine/executor"
+require "./geode/engine/watcher"
+require "./geode/reporting/snapshot"
+require "./geode/reporting/inspector"
+require "./geode/reporting/checker"
+require "./geode/reporting/diff"
+require "./geode/reporting/formatters"
+require "./geode/cli"
+
+# Unified Crystal asset pipeline orchestrator for `facet`, `luster`, and extensible game asset tools.
+module Geode
+  VERSION = "0.1.0"
+
+  # Loads, composes, and validates a `geode.yml` manifest.
+  def self.load_manifest(path : String = "geode.yml", profile : String? = nil) : Manifest::Config
+    Manifest::Loader.load(path, profile: profile)
+  end
+
+  # Returns the default `Providers::Registry` populated with all built-in providers.
+  def self.default_registry : Providers::Registry
+    registry = Providers::Registry.new
+    registry.register(Providers::Facet3D.new)
+    registry.register(Providers::LusterPBR.new)
+    registry.register(Providers::LusterSky.new)
+    registry.register(Providers::ExecCLI.new)
+    registry
+  end
+end

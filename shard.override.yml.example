@@ -1,0 +1,5 @@
+dependencies:
+  facet:
+    path: ../facet
+  luster:
+    path: ../luster

@@ -1,0 +1,37 @@
+require "json"
+
+module Geode
+  module Targets
+    # Summary returned by `Target#post_build` after cooking completes.
+    struct TargetBuildReport
+      include JSON::Serializable
+
+      getter imports_modified : Int32
+      getter orphans_removed : Int32
+      getter orphan_bytes_freed : Int64
+      getter diagnostics : Array(Core::Diagnostic)
+
+      def initialize(
+        @imports_modified : Int32 = 0,
+        @orphans_removed : Int32 = 0,
+        @orphan_bytes_freed : Int64 = 0_i64,
+        @diagnostics : Array(Core::Diagnostic) = [] of Core::Diagnostic,
+      )
+      end
+    end
+  end
+
+  # Abstract engine/output target (`Targets::Godot4`, `Targets::Generic`, etc.).
+  abstract class Target
+    abstract def name : String
+
+    # Validates the target project root (e.g. `project.godot` presence).
+    abstract def validate_project(ctx : Core::BuildContext) : Array(Core::Diagnostic)
+
+    # Runs target-specific post-build steps (e.g. `.import` enforcement and orphan pruning).
+    abstract def post_build(ctx : Core::BuildContext, cooked : Array(Core::Artifact)) : Targets::TargetBuildReport
+
+    # Runs target-specific hygiene audits during `geode check`.
+    abstract def audit(ctx : Core::BuildContext, strict : Bool) : Array(Core::Diagnostic)
+  end
+end

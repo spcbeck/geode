@@ -1,0 +1,63 @@
+require "path"
+
+module Geode
+  module Core
+    # Shared runtime execution context passed to planners, providers, and targets.
+    class BuildContext
+      getter manifest : Manifest::Config
+      getter manifest_path : String
+      getter base_dir : String
+      getter source_root : String
+      getter res_root : String
+      getter cache_dir : String
+      getter profile : String?
+      getter only : Set(String)?
+      getter jobs : Int32
+      getter? force : Bool
+      getter? dry_run : Bool
+      getter? strict : Bool
+
+      def initialize(
+        @manifest : Manifest::Config,
+        @manifest_path : String,
+        @profile : String? = nil,
+        @only : Set(String)? = nil,
+        @jobs : Int32 = 4,
+        @force : Bool = false,
+        @dry_run : Bool = false,
+        @strict : Bool = false,
+      )
+        expanded_manifest = File.expand_path(@manifest_path)
+        @manifest_path = expanded_manifest
+        @base_dir = File.dirname(expanded_manifest)
+        @source_root = File.expand_path(@manifest.source_root, @base_dir)
+        @res_root = File.expand_path(@manifest.res_root, @base_dir)
+        @cache_dir = File.expand_path(@manifest.cache_dir, @base_dir)
+      end
+
+      # Resolves a pipeline `source` path relative to `source_root`.
+      def resolve_source(path : String) : String
+        File.expand_path(path, @source_root)
+      end
+
+      # Resolves a pipeline `output` path relative to `res_root`.
+      def resolve_output(path : String) : String
+        File.expand_path(path, @res_root)
+      end
+
+      # Maps an absolute filesystem path to a target-logical path (e.g. `res://...` for Godot 4).
+      def logical_path(abs_path : String) : String
+        expanded = File.expand_path(abs_path)
+        rel = Path[expanded].relative_to(@res_root).to_s.gsub('\\', '/')
+        return expanded if rel.starts_with?("..") || Path[rel].absolute?
+
+        clean_rel = rel == "." ? "" : rel
+        if @manifest.target == "godot4"
+          "res://#{clean_rel}"
+        else
+          clean_rel
+        end
+      end
+    end
+  end
+end
