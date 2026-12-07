@@ -414,6 +414,7 @@ module Geode
       prune_orphans : Bool? = nil
       strict : Bool? = nil
       fail_unknown : Bool? = nil
+      sync_glb_textures : Bool? = nil
       json_output = false
       help_requested = false
 
@@ -424,6 +425,8 @@ module Geode
         opts.on("--prune-orphans", "Remove unreferenced .godot/imported/ files") { prune_orphans = true }
         opts.on("--strict", "Treat import audit warnings as errors") { strict = true }
         opts.on("--fail-unknown", "Fail on .import files matching no rule") { fail_unknown = true }
+        opts.on("--sync-glb-textures", "Sync stale GLB extracted textures from embedded GLB payloads") { sync_glb_textures = true }
+        opts.on("--no-sync-glb-textures", "Skip GLB extracted-texture syncing") { sync_glb_textures = false }
         opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
         opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
       end
@@ -449,7 +452,8 @@ module Geode
         dry_run: dry_run,
         prune_orphans: prune_orphans,
         strict: strict,
-        fail_unknown: fail_unknown
+        fail_unknown: fail_unknown,
+        sync_glb_textures: sync_glb_textures
       )
 
       if json_output
@@ -555,7 +559,8 @@ module Geode
         io.puts "  Wave #{idx + 1}:"
         wave.each do |pipeline|
           deps = pipeline.depends_on.empty? ? "" : " (depends_on: #{pipeline.depends_on.join(", ")})"
-          io.puts "    - #{pipeline.name} [#{pipeline.provider}] #{pipeline.source} -> #{pipeline.output}#{deps}"
+          mj = pipeline.max_jobs ? " [max_jobs=#{pipeline.max_jobs}]" : ""
+          io.puts "    - #{pipeline.name} [#{pipeline.provider}]#{mj} #{pipeline.source} -> #{pipeline.output}#{deps}"
         end
       end
     end
@@ -584,6 +589,9 @@ module Geode
                         json.object do
                           json.field "name", pipeline.name
                           json.field "provider", pipeline.provider
+                          if mj = pipeline.max_jobs
+                            json.field "max_jobs", mj
+                          end
                           json.field "source", ctx.resolve_source(pipeline.source)
                           json.field "output", ctx.resolve_output(pipeline.output)
                           json.field "depends_on", pipeline.depends_on

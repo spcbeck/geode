@@ -16,6 +16,7 @@ module Geode
         unless profile.pipelines.empty?
           merged.pipelines.each do |pipeline|
             matching_overrides(profile.pipelines, pipeline.name).each do |override|
+              pipeline.max_jobs = override.max_jobs if override.max_jobs
               deep_merge_yaml_hash!(pipeline.options, override.options)
               deep_merge_yaml_hash!(pipeline.budgets, override.budgets)
               if pre = override.pre_hooks
@@ -121,6 +122,7 @@ module Geode
         target.prune_orphans = ov.prune_orphans unless ov.prune_orphans.nil?
         target.strict_imports = ov.strict_imports unless ov.strict_imports.nil?
         target.fail_unknown_imports = ov.fail_unknown_imports unless ov.fail_unknown_imports.nil?
+        target.sync_glb_textures = ov.sync_glb_textures unless ov.sync_glb_textures.nil?
         target.import_config = ov.import_config unless ov.import_config.nil?
         target.import_rules = ov.import_rules.try(&.clone) unless ov.import_rules.nil?
       end

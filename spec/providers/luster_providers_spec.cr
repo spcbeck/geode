@@ -55,6 +55,87 @@ describe Geode::Providers::LusterPBR do
       records.count { |rec| rec.category == "material" }.should eq(1)
     end
   end
+
+  it "discovers, cooks, checks, and inspects nested Substance Painter sets when recursive is true" do
+    with_temp_dir do |dir|
+      fighter_dir = File.join(dir, "raw", "textures", "ships", "fighter")
+      frigate_dir = File.join(dir, "raw", "textures", "ships", "frigate")
+      res_dir = File.join(dir, "game")
+      FileUtils.mkdir_p(fighter_dir)
+      FileUtils.mkdir_p(frigate_dir)
+      FileUtils.mkdir_p(res_dir)
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+      # Fighter set using Substance Painter export suffixes (including Normal_DirectX + Mixed_AO)
+      write_solid_png(File.join(fighter_dir, "hull_BaseColor.png"), 4, 4, 0.7_f32, 0.3_f32, 0.2_f32)
+      write_solid_png(File.join(fighter_dir, "hull_Normal_DirectX.png"), 4, 4, 0.5_f32, 0.9_f32, 0.9_f32, color_space: Luster::ColorSpace::Linear)
+      write_solid_png(File.join(fighter_dir, "hull_Mixed_AO.png"), 4, 4, 0.85_f32, 0.85_f32, 0.85_f32, color_space: Luster::ColorSpace::Linear)
+      write_solid_png(File.join(fighter_dir, "hull_Roughness.png"), 4, 4, 0.45_f32, 0.45_f32, 0.45_f32, color_space: Luster::ColorSpace::Linear)
+      write_solid_png(File.join(fighter_dir, "hull_Metallic.png"), 4, 4, 0.75_f32, 0.75_f32, 0.75_f32, color_space: Luster::ColorSpace::Linear)
+
+      # Frigate set in sibling folder
+      write_solid_png(File.join(frigate_dir, "hull_BaseColor.png"), 4, 4, 0.2_f32, 0.4_f32, 0.6_f32)
+      write_solid_png(File.join(frigate_dir, "hull_OcclusionRoughnessMetallic.png"), 4, 4, 0.8_f32, 0.5_f32, 0.2_f32, color_space: Luster::ColorSpace::Linear)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        pipelines:
+          - name: ship_textures
+            provider: luster.pbr
+            source: textures
+            output: assets/textures
+            options:
+              recursive: true
+              format: png
+              emit_material: true
+            budgets:
+              max_size: 4
+              require_pot: true
+        YAML
+
+      cfg = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path)
+      provider = Geode::Providers::LusterPBR.new
+
+      units = provider.discover(cfg.pipelines[0], ctx)
+      units.map(&.id).should eq(["ship_textures:ships/fighter/hull", "ship_textures:ships/frigate/hull"])
+
+      fighter_unit = units[0]
+      frigate_unit = units[1]
+
+      fighter_outcome = provider.cook(fighter_unit, ctx)
+      fighter_logicals = fighter_outcome.artifacts.map(&.logical_path)
+      fighter_logicals.should contain("res://assets/textures/ships/fighter/hull_albedo.png")
+      fighter_logicals.should contain("res://assets/textures/ships/fighter/hull_orm.png")
+      fighter_logicals.should contain("res://assets/textures/ships/fighter/hull_normal.png")
+      fighter_logicals.should contain("res://assets/textures/ships/fighter/hull.tres")
+
+      # Verify DirectX normal was flipped to OpenGL Y+ (0.9 -> ~0.1 < 0.5)
+      cooked_nrm = Luster.read(File.join(res_dir, "assets/textures/ships/fighter/hull_normal.png"), color_space: Luster::ColorSpace::Linear)
+      cooked_nrm.pixel(2, 2)[1].should be < 0.5_f32
+
+      frigate_outcome = provider.cook(frigate_unit, ctx)
+      frigate_logicals = frigate_outcome.artifacts.map(&.logical_path)
+      frigate_logicals.should contain("res://assets/textures/ships/frigate/hull_albedo.png")
+      frigate_logicals.should contain("res://assets/textures/ships/frigate/hull_orm.png")
+      frigate_logicals.should contain("res://assets/textures/ships/frigate/hull.tres")
+
+      provider.check(fighter_unit, ctx).should be_empty
+      provider.check(frigate_unit, ctx).should be_empty
+
+      fighter_records = provider.inspect(fighter_unit, ctx)
+      fighter_records.count { |rec| rec.category == "texture" }.should eq(3)
+      fighter_records.count { |rec| rec.category == "material" }.should eq(1)
+
+      frigate_records = provider.inspect(frigate_unit, ctx)
+      frigate_records.count { |rec| rec.category == "texture" }.should eq(2)
+      frigate_records.count { |rec| rec.category == "material" }.should eq(1)
+    end
+  end
 end
 
 describe Geode::Providers::LusterSky do

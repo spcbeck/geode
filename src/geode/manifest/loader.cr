@@ -39,6 +39,9 @@ module Geode
           if seen.includes?(pipeline.name)
             raise PlanError.new("Duplicate pipeline name '#{pipeline.name}'")
           end
+          if (mj = pipeline.max_jobs) && mj < 1
+            raise ConfigError.new("Pipeline '#{pipeline.name}' max_jobs must be >= 1 (got #{mj})")
+          end
           seen << pipeline.name
         end
 

@@ -73,6 +73,9 @@ module Geode
         io.puts "Geode imports #{status}#{mode}"
         io.puts "  files:     #{outcome.total_files} total (#{outcome.compliant_files} compliant, #{outcome.modified_files} modified, #{outcome.unknown_files} unknown)"
         io.puts "  orphans:   #{outcome.orphans_found} found, #{outcome.orphans_removed} removed (#{format_bytes(outcome.orphan_bytes_freed)})"
+        if outcome.glb_textures_stale > 0 || outcome.glb_textures_synced > 0 || outcome.glb_texture_leftovers > 0
+          io.puts "  glb tex:   #{outcome.glb_textures_stale} stale, #{outcome.glb_textures_synced} synced, #{outcome.glb_texture_leftovers} leftover(s)"
+        end
 
         unless outcome.diagnostics.empty?
           outcome.diagnostics.each do |diag|

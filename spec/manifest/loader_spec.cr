@@ -134,4 +134,44 @@ describe Geode::Manifest::Loader do
       end
     end
   end
+
+  it "validates pipeline max_jobs and supports profile overrides" do
+    with_temp_dir do |dir|
+      valid_path = File.join(dir, "valid.yml")
+      File.write(valid_path, <<-YAML)
+        version: 1
+        profiles:
+          serial:
+            pipelines:
+              serial_tool:
+                max_jobs: 1
+        pipelines:
+          - name: serial_tool
+            provider: exec
+            source: in
+            output: out
+            max_jobs: 2
+        YAML
+
+      base_cfg = Geode::Manifest::Loader.load(valid_path)
+      base_cfg.pipelines[0].max_jobs.should eq(2)
+
+      serial_cfg = Geode::Manifest::Loader.load(valid_path, profile: "serial")
+      serial_cfg.pipelines[0].max_jobs.should eq(1)
+
+      bad_path = File.join(dir, "bad.yml")
+      File.write(bad_path, <<-YAML)
+        version: 1
+        pipelines:
+          - name: bad_tool
+            provider: exec
+            source: in
+            output: out
+            max_jobs: 0
+        YAML
+      expect_raises(Geode::ConfigError, /max_jobs must be >= 1/) do
+        Geode::Manifest::Loader.load(bad_path)
+      end
+    end
+  end
 end

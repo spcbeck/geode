@@ -20,7 +20,8 @@ module Geode
           raise ProviderError.new("Source directory does not exist for pipeline '#{pipeline.name}': #{source_dir}")
         end
 
-        sets = Luster::PBR::Detector.discover_sets(source_dir)
+        recursive = pipeline.option_bool("recursive") == true
+        sets = Luster::PBR::Detector.discover_sets(source_dir, recursive: recursive)
         out_dir = File.expand_path(ctx.resolve_output(pipeline.output))
 
         sets.compact_map do |set|
@@ -209,14 +210,15 @@ module Geode
       end
 
       private def cooked_image_outputs(unit : Core::WorkUnit) : Array(String)
-        return [] of String unless Dir.exists?(unit.output_dir)
         set_name = unit.meta["set_name"]
-        prefix = "#{set_name}_"
-        Dir.children(unit.output_dir).sort!.compact_map do |entry|
+        set_dir = File.dirname(File.join(unit.output_dir, "#{set_name}_probe"))
+        return [] of String unless Dir.exists?(set_dir)
+        prefix = "#{File.basename(set_name)}_"
+        Dir.children(set_dir).sort!.compact_map do |entry|
           next unless entry.starts_with?(prefix)
           ext = File.extname(entry).downcase
           next unless IMAGE_EXTS.includes?(ext)
-          full = File.join(unit.output_dir, entry)
+          full = File.join(set_dir, entry)
           File.file?(full) ? full : nil
         end
       end

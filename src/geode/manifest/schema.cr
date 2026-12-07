@@ -38,6 +38,7 @@ module Geode
       property match : Array(String)? = nil
       property exclude : Array(String)? = nil
       property depends_on : Array(String) = [] of String
+      property max_jobs : Int32? = nil
       property pre_hooks : Array(String) = [] of String
       property post_hooks : Array(String) = [] of String
       property options : Hash(String, YAML::Any) = {} of String => YAML::Any
@@ -51,6 +52,7 @@ module Geode
         @match : Array(String)? = nil,
         @exclude : Array(String)? = nil,
         @depends_on : Array(String) = [] of String,
+        @max_jobs : Int32? = nil,
         @pre_hooks : Array(String) = [] of String,
         @post_hooks : Array(String) = [] of String,
         @options : Hash(String, YAML::Any) = {} of String => YAML::Any,
@@ -67,6 +69,7 @@ module Geode
           match: @match.try(&.dup),
           exclude: @exclude.try(&.dup),
           depends_on: @depends_on.dup,
+          max_jobs: @max_jobs,
           pre_hooks: @pre_hooks.dup,
           post_hooks: @post_hooks.dup,
           options: @options.dup,
@@ -142,12 +145,14 @@ module Geode
     class PipelineOverride
       include YAML::Serializable
 
+      property max_jobs : Int32? = nil
       property options : Hash(String, YAML::Any) = {} of String => YAML::Any
       property budgets : Hash(String, YAML::Any) = {} of String => YAML::Any
       property pre_hooks : Array(String)? = nil
       property post_hooks : Array(String)? = nil
 
       def initialize(
+        @max_jobs : Int32? = nil,
         @options : Hash(String, YAML::Any) = {} of String => YAML::Any,
         @budgets : Hash(String, YAML::Any) = {} of String => YAML::Any,
         @pre_hooks : Array(String)? = nil,
@@ -260,6 +265,7 @@ module Geode
       property prune_orphans : Bool? = nil
       property strict_imports : Bool? = nil
       property fail_unknown_imports : Bool? = nil
+      property sync_glb_textures : Bool? = nil
       property import_config : String? = nil
       property import_rules : GodotImportRulesConfig? = nil
 
@@ -268,6 +274,7 @@ module Geode
         @prune_orphans : Bool? = nil,
         @strict_imports : Bool? = nil,
         @fail_unknown_imports : Bool? = nil,
+        @sync_glb_textures : Bool? = nil,
         @import_config : String? = nil,
         @import_rules : GodotImportRulesConfig? = nil,
       )
@@ -279,6 +286,7 @@ module Geode
           prune_orphans: @prune_orphans,
           strict_imports: @strict_imports,
           fail_unknown_imports: @fail_unknown_imports,
+          sync_glb_textures: @sync_glb_textures,
           import_config: @import_config,
           import_rules: @import_rules.try(&.clone)
         )

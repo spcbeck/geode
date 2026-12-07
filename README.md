@@ -101,6 +101,7 @@ pipelines:
     source: textures/ships
     output: assets/textures/ships
     options:
+      recursive: true
       max_size: 2048
       format: png
       normal_convention: dx
@@ -140,6 +141,7 @@ pipelines:
 
   - name: sfx
     provider: exec
+    max_jobs: 1 # Optional: serialize single-instance or GPU tools
     source: audio/sfx
     output: assets/audio/sfx
     match: ["**/*.wav"]
@@ -156,6 +158,7 @@ budgets:
 
 godot:
   enforce_imports_on_build: true
+  sync_glb_textures: true
   prune_orphans: false
   strict_imports: false
 ```

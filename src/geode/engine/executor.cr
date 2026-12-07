@@ -102,14 +102,55 @@ module Geode
         cache : CacheStore,
         upstream_hashes : Hash(String, String),
       ) : Array(Core::CookOutcome)
-        worker_count = Math.max(1, Math.min(ctx.jobs, units.size))
+        outcomes = Array(Core::CookOutcome?).new(units.size, nil)
+
+        if units.none?(&.pipeline.max_jobs)
+          indexed = units.map_with_index { |unit, idx| {idx, unit} }
+          run_indexed_batch(indexed, ctx.jobs, outcomes, ctx, registry, cache, upstream_hashes)
+          return outcomes.compact
+        end
+
+        constrained = Hash(String, Array({Int32, Core::WorkUnit})).new { |hash, key| hash[key] = [] of {Int32, Core::WorkUnit} }
+        pipeline_limits = {} of String => Int32
+        unconstrained = [] of {Int32, Core::WorkUnit}
+
+        units.each_with_index do |unit, idx|
+          if mj = unit.pipeline.max_jobs
+            constrained[unit.pipeline.name] << {idx, unit}
+            pipeline_limits[unit.pipeline.name] = mj
+          else
+            unconstrained << {idx, unit}
+          end
+        end
+
+        constrained.each do |pipeline_name, batch|
+          limit = Math.min(ctx.jobs, pipeline_limits[pipeline_name])
+          run_indexed_batch(batch, limit, outcomes, ctx, registry, cache, upstream_hashes)
+        end
+
+        unless unconstrained.empty?
+          run_indexed_batch(unconstrained, ctx.jobs, outcomes, ctx, registry, cache, upstream_hashes)
+        end
+
+        outcomes.compact
+      end
+
+      private def self.run_indexed_batch(
+        batch : Array({Int32, Core::WorkUnit}),
+        max_workers : Int32,
+        outcomes : Array(Core::CookOutcome?),
+        ctx : Core::BuildContext,
+        registry : Providers::Registry,
+        cache : CacheStore,
+        upstream_hashes : Hash(String, String),
+      ) : Nil
+        worker_count = Math.max(1, Math.min(max_workers, batch.size))
 
         {% if flag?(:execution_context) %}
           if worker_count > 1
-            units.map(&.output_dir).uniq.each { |dir| Providers::Helpers.ensure_dir(dir) }
+            batch.map { |(_, unit)| unit.output_dir }.uniq.each { |dir| Providers::Helpers.ensure_dir(dir) }
             pool = Fiber::ExecutionContext::Parallel.new("geode-workers", maximum: worker_count)
-            outcomes = Array(Core::CookOutcome?).new(units.size, nil)
-            errors = Array(Exception?).new(units.size, nil)
+            errors = Array(Exception?).new(batch.size, nil)
             next_idx = Atomic(Int32).new(0)
             done = Channel(Nil).new(worker_count)
 
@@ -117,12 +158,13 @@ module Geode
               pool.spawn do
                 begin
                   loop do
-                    idx = next_idx.add(1)
-                    break if idx >= units.size
+                    pos = next_idx.add(1)
+                    break if pos >= batch.size
+                    orig_idx, unit = batch[pos]
                     begin
-                      outcomes[idx] = execute_unit(units[idx], ctx, registry, cache, upstream_hashes)
+                      outcomes[orig_idx] = execute_unit(unit, ctx, registry, cache, upstream_hashes)
                     rescue ex : Exception
-                      errors[idx] = ex
+                      errors[pos] = ex
                     end
                   end
                 ensure
@@ -133,11 +175,13 @@ module Geode
 
             worker_count.times { done.receive }
             errors.each { |err| raise err if err }
-            return outcomes.compact
+            return
           end
         {% end %}
 
-        units.map { |unit| execute_unit(unit, ctx, registry, cache, upstream_hashes) }
+        batch.each do |orig_idx, unit|
+          outcomes[orig_idx] = execute_unit(unit, ctx, registry, cache, upstream_hashes)
+        end
       end
 
       private def self.execute_unit(

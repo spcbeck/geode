@@ -16,6 +16,9 @@ module Geode
       getter orphans_found : Int32
       getter orphans_removed : Int32
       getter orphan_bytes_freed : Int64
+      getter glb_textures_stale : Int32
+      getter glb_textures_synced : Int32
+      getter glb_texture_leftovers : Int32
       getter diagnostics : Array(Core::Diagnostic)
       getter? passed : Bool
 
@@ -28,6 +31,9 @@ module Geode
         @orphans_found : Int32 = 0,
         @orphans_removed : Int32 = 0,
         @orphan_bytes_freed : Int64 = 0_i64,
+        @glb_textures_stale : Int32 = 0,
+        @glb_textures_synced : Int32 = 0,
+        @glb_texture_leftovers : Int32 = 0,
         @diagnostics : Array(Core::Diagnostic) = [] of Core::Diagnostic,
         @passed : Bool = true,
       )
@@ -36,7 +42,7 @@ module Geode
 
     # Godot 4 target coordinating `.import` enforcement, orphan pruning, and semantic auditing.
     class Godot4 < Target
-      SKIP_DIRS = Set{".git", ".godot", ".geode-cache", "node_modules", ".shards"}
+      SKIP_DIRS = Set{".git", ".godot", ".geode-cache", ".cache", "builds", "node_modules", ".shards"}
 
       def name : String
         "godot4"
@@ -61,15 +67,43 @@ module Geode
       end
 
       def post_build(ctx : Core::BuildContext, cooked : Array(Core::Artifact)) : TargetBuildReport
-        return TargetBuildReport.new unless ctx.manifest.godot.try(&.enforce_imports_on_build) == true
+        godot_cfg = ctx.manifest.godot
+        do_imports = godot_cfg.try(&.enforce_imports_on_build) == true
+        explicit_sync = godot_cfg.try(&.sync_glb_textures)
+        do_sync = explicit_sync.nil? ? do_imports : (explicit_sync == true)
 
-        outcome = enforce_imports(ctx, check_only: false, dry_run: ctx.dry_run?)
-        TargetBuildReport.new(
-          imports_modified: outcome.modified_files,
-          orphans_removed: outcome.orphans_removed,
-          orphan_bytes_freed: outcome.orphan_bytes_freed,
-          diagnostics: outcome.diagnostics
-        )
+        if do_imports
+          outcome = enforce_imports(
+            ctx,
+            check_only: false,
+            dry_run: ctx.dry_run?,
+            sync_glb_textures: do_sync
+          )
+          TargetBuildReport.new(
+            imports_modified: outcome.modified_files,
+            orphans_removed: outcome.orphans_removed,
+            orphan_bytes_freed: outcome.orphan_bytes_freed,
+            glb_textures_synced: outcome.glb_textures_synced,
+            diagnostics: outcome.diagnostics
+          )
+        elsif do_sync
+          return TargetBuildReport.new unless Dir.exists?(ctx.res_root)
+          diagnostics = [] of Core::Diagnostic
+          strict = ctx.strict? || godot_cfg.try(&.strict_imports) == true
+          sync_report = run_glb_texture_sync(
+            ctx.res_root,
+            check_only: false,
+            dry_run: ctx.dry_run?,
+            strict: strict,
+            diagnostics: diagnostics
+          )
+          TargetBuildReport.new(
+            glb_textures_synced: sync_report.synced,
+            diagnostics: diagnostics
+          )
+        else
+          TargetBuildReport.new
+        end
       end
 
       def audit(ctx : Core::BuildContext, strict : Bool) : Array(Core::Diagnostic)
@@ -87,10 +121,12 @@ module Geode
         prune_orphans : Bool? = nil,
         strict : Bool? = nil,
         fail_unknown : Bool? = nil,
+        sync_glb_textures : Bool? = nil,
       ) : GodotImportsOutcome
         godot_cfg = ctx.manifest.godot
         effective_strict = strict.nil? ? (ctx.strict? || godot_cfg.try(&.strict_imports) == true) : strict
         effective_fail_unknown = fail_unknown.nil? ? (godot_cfg.try(&.fail_unknown_imports) == true) : fail_unknown
+        effective_sync = sync_glb_textures.nil? ? (godot_cfg.try(&.sync_glb_textures) != false) : sync_glb_textures
         forbid_orphans = ctx.manifest.budgets.try(&.forbid_orphan_imports) == true
         effective_prune = if prune_orphans.nil?
                             (godot_cfg.try(&.prune_orphans) == true) || (check_only && forbid_orphans)
@@ -112,6 +148,18 @@ module Geode
           passed = diagnostics.none?(&.error?) && (!effective_strict || diagnostics.none?(&.warning?))
           return GodotImportsOutcome.new(diagnostics: diagnostics, passed: passed)
         end
+
+        sync_report = if effective_sync
+                        run_glb_texture_sync(
+                          ctx.res_root,
+                          check_only: check_only,
+                          dry_run: dry_run,
+                          strict: effective_strict,
+                          diagnostics: diagnostics
+                        )
+                      else
+                        GlbTextureSyncReport.new
+                      end
 
         cfg_path = resolve_import_config_path(ctx)
         opts = Facet::GodotImports::GodotImportOptions.new(
@@ -173,11 +221,51 @@ module Geode
           orphans_found: report.orphans_found,
           orphans_removed: report.orphans_removed,
           orphan_bytes_freed: report.orphan_bytes_freed,
+          glb_textures_stale: sync_report.stale,
+          glb_textures_synced: sync_report.synced,
+          glb_texture_leftovers: sync_report.cross_ext_leftovers.size,
           diagnostics: diagnostics,
           passed: passed
         )
       rescue ex : Facet::Error | Luster::Error
         raise ConfigError.new("Godot 4 import processing failed: #{ex.message}")
+      end
+
+      private def run_glb_texture_sync(
+        res_root : String,
+        check_only : Bool,
+        dry_run : Bool,
+        strict : Bool,
+        diagnostics : Array(Core::Diagnostic),
+      ) : GlbTextureSyncReport
+        sync_report = Godot4GlbSync.sync(res_root, fix: !check_only, dry_run: dry_run)
+
+        if check_only || dry_run
+          sync_report.stale_paths.each do |stale_path|
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: "target.godot4",
+              pipeline: "*",
+              path: stale_path,
+              rule: "godot4.stale_glb_extracted_texture",
+              message: "Extracted GLB texture does not match embedded GLB payload: #{stale_path}"
+            )
+          end
+        end
+
+        leftover_sev = strict ? Core::Severity::Error : Core::Severity::Warning
+        sync_report.cross_ext_leftovers.each do |leftover_path|
+          diagnostics << Core::Diagnostic.new(
+            severity: leftover_sev,
+            provider: "target.godot4",
+            pipeline: "*",
+            path: leftover_path,
+            rule: "godot4.glb_extracted_leftover",
+            message: "Older cross-extension extracted GLB texture leftover: #{leftover_path}"
+          )
+        end
+
+        sync_report
       end
 
       private def resolve_import_config_path(ctx : Core::BuildContext) : String
@@ -285,8 +373,9 @@ module Geode
 
       private def walk_res_images(dir : String, out_files : Array(String)) : Nil
         Dir.children(dir).sort!.each do |entry|
-          next if SKIP_DIRS.includes?(entry)
+          next if entry.starts_with?('.') || SKIP_DIRS.includes?(entry)
           full = File.join(dir, entry)
+          next if File.symlink?(full)
           if File.directory?(full)
             walk_res_images(full, out_files)
           elsif File.file?(full) && Luster::Format.from_extension?(full)

@@ -9,12 +9,14 @@ module Geode
       getter imports_modified : Int32
       getter orphans_removed : Int32
       getter orphan_bytes_freed : Int64
+      getter glb_textures_synced : Int32
       getter diagnostics : Array(Core::Diagnostic)
 
       def initialize(
         @imports_modified : Int32 = 0,
         @orphans_removed : Int32 = 0,
         @orphan_bytes_freed : Int64 = 0_i64,
+        @glb_textures_synced : Int32 = 0,
         @diagnostics : Array(Core::Diagnostic) = [] of Core::Diagnostic,
       )
       end

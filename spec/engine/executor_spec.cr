@@ -77,4 +77,56 @@ describe Geode::Engine::Executor do
       File.file?(File.join(res_dir, "assets/sfx/.pre_ran")).should be_true
     end
   end
+
+  it "serializes pipelines configured with max_jobs: 1 even when global jobs > 1" do
+    with_temp_dir do |dir|
+      raw_dir = File.join(dir, "raw", "serial")
+      res_dir = File.join(dir, "game")
+      lock_dir = File.join(dir, "active.lock")
+      FileUtils.mkdir_p(raw_dir)
+      FileUtils.mkdir_p(res_dir)
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+      3.times do |idx|
+        File.write(File.join(raw_dir, "item_#{idx}.txt"), "payload-#{idx}")
+      end
+
+      # `mkdir` is atomic on POSIX: if two units overlap, the second `mkdir` fails.
+      cook_cmd = "mkdir '#{lock_dir}' && sleep 0.05 && cp {input} {output} && rmdir '#{lock_dir}'"
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        cache_dir: ./.geode-cache
+        pipelines:
+          - name: serial_exec
+            provider: exec
+            max_jobs: 1
+            source: serial
+            output: assets/serial
+            match: ["**/*.txt"]
+            options:
+              output_ext: ".out"
+              cook_cmd: "#{cook_cmd}"
+        YAML
+
+      registry = Geode.default_registry
+      cfg = Geode.load_manifest(manifest_path)
+      target = Geode::Targets.resolve(cfg.target)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path, jobs: 4)
+      cache = Geode::Engine::CacheStore.new(ctx.cache_dir)
+      plan = Geode::Engine::Planner.plan(ctx, registry)
+      report = Geode::Engine::Executor.run(plan, ctx, registry, target, cache)
+
+      report.total_units.should eq(3)
+      report.cooked_units.should eq(3)
+      Dir.exists?(lock_dir).should be_false
+      3.times do |idx|
+        File.read(File.join(res_dir, "assets", "serial", "item_#{idx}.out")).should eq("payload-#{idx}")
+      end
+    end
+  end
 end

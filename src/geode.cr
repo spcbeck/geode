@@ -20,6 +20,7 @@ require "./geode/providers/base"
 require "./geode/providers/registry"
 require "./geode/targets/base"
 require "./geode/targets/generic"
+require "./geode/targets/godot4_glb_sync"
 require "./geode/targets/godot4"
 require "./geode/targets/registry"
 require "./geode/engine/cache"
@@ -40,7 +41,7 @@ require "./geode/cli"
 
 # Unified Crystal asset pipeline orchestrator for `facet`, `luster`, and extensible game asset tools.
 module Geode
-  VERSION = "0.1.0"
+  VERSION = "0.2.0"
 
   # Loads, composes, and validates a `geode.yml` manifest.
   def self.load_manifest(path : String = "geode.yml", profile : String? = nil) : Manifest::Config

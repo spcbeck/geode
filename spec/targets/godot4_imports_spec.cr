@@ -90,4 +90,105 @@ describe "Godot 4 imports enforcement and auditing" do
       build_json["target_report"]["imports_modified"].as_i.should eq(1)
     end
   end
+
+  it "audits and refreshes stale GLB extracted textures and skips LOD GLBs" do
+    with_temp_dir do |dir|
+      res_dir = File.join(dir, "game")
+      models_dir = File.join(res_dir, "assets", "models")
+      FileUtils.mkdir_p(models_dir)
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+      # Build embedded PNG bytes and GLB2 binary
+      emb_img = Luster::Image.new(4, 4, Luster::ColorSpace::SRGB)
+      4.times { |y| 4.times { |x| emb_img.set_pixel(x, y, 0.8_f32, 0.2_f32, 0.1_f32, 1.0_f32) } }
+      emb_png = Luster::Codec.encode(emb_img, Luster::Format::PNG)
+
+      gltf_json = {
+        "asset"       => {"version" => "2.0"},
+        "buffers"     => [{"byteLength" => emb_png.size}],
+        "bufferViews" => [{"buffer" => 0, "byteOffset" => 0, "byteLength" => emb_png.size}],
+        "images"      => [{"name" => "hull_basecolor", "mimeType" => "image/png", "bufferView" => 0}],
+      }.to_json.to_slice
+
+      glb_bytes = Facet::GLB::Writer.to_bytes(gltf_json, emb_png)
+      glb_path = File.join(models_dir, "fighter.glb")
+      File.open(glb_path, "wb", &.write(glb_bytes))
+
+      # Create stale sibling with different PNG bytes
+      stale_sibling = File.join(models_dir, "fighter_hull_basecolor.png")
+      write_solid_png(stale_sibling, 4, 4, 0.1_f32, 0.9_f32, 0.1_f32)
+
+      # Create older cross-extension leftover (.webp)
+      leftover_webp = File.join(models_dir, "fighter_hull_basecolor.webp")
+      File.write(leftover_webp, "stale-webp")
+      past = Time.utc - 10.seconds
+      File.utime(past, past, leftover_webp)
+
+      # Create an LOD GLB whose mismatched sibling should be ignored
+      lod_glb = File.join(models_dir, "fighter_lod1.glb")
+      File.open(lod_glb, "wb", &.write(glb_bytes))
+      lod_sibling = File.join(models_dir, "fighter_lod1_hull_basecolor.png")
+      write_solid_png(lod_sibling, 4, 4, 0.0_f32, 0.0_f32, 1.0_f32)
+      lod_initial_bytes = File.open(lod_sibling, "rb", &.getb_to_end)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        pipelines: []
+        godot:
+          enforce_imports_on_build: true
+          sync_glb_textures: true
+        YAML
+
+      stdout_io = IO::Memory.new
+      stderr_io = IO::Memory.new
+
+      # Check mode with --strict flags both stale extracted texture and cross-ext leftover without modifying files.
+      code = Geode::CLI.run(["imports", "-m", manifest_path, "--check", "--strict", "--json"], stdout_io, stderr_io)
+      code.should eq(2)
+      check_json = JSON.parse(stdout_io.to_s)
+      rules = check_json["diagnostics"].as_a.map(&.["rule"].as_s)
+      rules.should contain("godot4.stale_glb_extracted_texture")
+      rules.should contain("godot4.glb_extracted_leftover")
+      File.open(stale_sibling, "rb", &.getb_to_end).should_not eq(emb_png)
+
+      # Enforce syncs the stale sibling in place without touching the LOD sibling.
+      stdout_io.clear
+      code = Geode::CLI.run(["imports", "-m", manifest_path, "--json"], stdout_io, stderr_io)
+      code.should eq(0)
+      sync_json = JSON.parse(stdout_io.to_s)
+      sync_json["glb_textures_stale"].as_i.should eq(1)
+      sync_json["glb_textures_synced"].as_i.should eq(1)
+      sync_json["glb_texture_leftovers"].as_i.should eq(1)
+      File.open(stale_sibling, "rb", &.getb_to_end).should eq(emb_png)
+      File.open(lod_sibling, "rb", &.getb_to_end).should eq(lod_initial_bytes)
+
+      # Removing the leftover makes --check pass cleanly.
+      File.delete(leftover_webp)
+      stdout_io.clear
+      code = Geode::CLI.run(["imports", "-m", manifest_path, "--check", "--json"], stdout_io, stderr_io)
+      code.should eq(0), "Expected exit 0, got #{code} with output: #{stdout_io}"
+
+      # Also verify geode build runs GLB sync when sync_glb_textures: true and enforce_imports_on_build: false.
+      write_solid_png(stale_sibling, 4, 4, 0.2_f32, 0.2_f32, 0.2_f32)
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        pipelines: []
+        godot:
+          enforce_imports_on_build: false
+          sync_glb_textures: true
+        YAML
+      stdout_io.clear
+      Geode::CLI.run(["build", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(0)
+      build_json = JSON.parse(stdout_io.to_s)
+      build_json["target_report"]["glb_textures_synced"].as_i.should eq(1)
+      File.open(stale_sibling, "rb", &.getb_to_end).should eq(emb_png)
+    end
+  end
 end

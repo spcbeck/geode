@@ -81,10 +81,16 @@ module Geode
         paths = existing_outputs(unit)
         return [] of Core::Diagnostic if paths.empty?
 
-        cfg = build_check_config(unit.pipeline, ctx)
+        base_cfg = build_check_config(unit.pipeline, ctx)
+        imported_budgets = ctx.manifest.imported_facet_budgets
+        explicit_keys = Set(String).new(unit.pipeline.budgets.keys)
+        explicit_keys << "check_animation_overlaps" if explicit_keys.includes?("no_anim_overlaps")
+        explicit_keys << "strict" if ctx.strict?
+
         diagnostics = [] of Core::Diagnostic
 
         paths.each do |path|
+          cfg = resolve_check_config_for(path, base_cfg, explicit_keys, imported_budgets)
           result = Facet.check(path, cfg)
           result.issues.each do |issue|
             sev = case issue.severity.downcase
@@ -225,6 +231,33 @@ module Geode
           compress: pick_bool(pipeline.option_bool("compress"), false),
           output_dir: output_dir
         )
+      end
+
+      private def resolve_check_config_for(
+        path : String,
+        base_cfg : Facet::Checker::CheckConfig,
+        explicit_keys : Set(String),
+        imported_budgets : Array(Facet::BudgetConfig::BudgetConfigFile),
+      ) : Facet::Checker::CheckConfig
+        return base_cfg if imported_budgets.empty?
+        if imported_budgets.size == 1
+          return Facet::BudgetConfig.resolve_for(path, imported_budgets[0], base_cfg, explicit_keys)
+        end
+
+        combined_rules = [] of Facet::BudgetConfig::RuleConfig
+        imported_budgets.each do |budget_file|
+          if defs = budget_file.defaults
+            cloned_def = Facet::BudgetConfig::RuleConfig.from_json(defs.to_json)
+            cloned_def.match = "**/*"
+            combined_rules << cloned_def
+          end
+          if rules = budget_file.rules
+            combined_rules.concat(rules)
+          end
+        end
+
+        combined = Facet::BudgetConfig::BudgetConfigFile.new(rules: combined_rules)
+        Facet::BudgetConfig.resolve_for(path, combined, base_cfg, explicit_keys)
       end
 
       private def build_check_config(pipeline : Manifest::PipelineEntry, ctx : Core::BuildContext) : Facet::Checker::CheckConfig
