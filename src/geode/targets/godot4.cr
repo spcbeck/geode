@@ -157,7 +157,8 @@ module Geode
                           check_only: check_only,
                           dry_run: dry_run,
                           strict: effective_strict,
-                          diagnostics: diagnostics
+                          diagnostics: diagnostics,
+                          prune_leftovers: effective_prune
                         )
                       else
                         GlbTextureSyncReport.new
@@ -320,8 +321,14 @@ module Geode
         dry_run : Bool,
         strict : Bool,
         diagnostics : Array(Core::Diagnostic),
+        prune_leftovers : Bool = false,
       ) : GlbTextureSyncReport
-        sync_report = Godot4GlbSync.sync(res_root, fix: !check_only, dry_run: dry_run)
+        sync_report = Godot4GlbSync.sync(
+          res_root,
+          fix: !check_only,
+          dry_run: dry_run,
+          prune_leftovers: prune_leftovers
+        )
 
         if check_only || dry_run
           sync_report.stale_paths.each do |stale_path|

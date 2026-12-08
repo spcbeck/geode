@@ -180,6 +180,7 @@ module Geode
         collider_mode = nil if collider_mode.try(&.empty?)
 
         artifacts = [] of Core::Artifact
+        warnings = [] of Core::Diagnostic
 
         if lod_opts
           base_doc = Facet.load(input_path, strict: true)
@@ -208,6 +209,16 @@ module Geode
           )
           lod_report.tiers.each do |tier|
             append_output_artifacts(artifacts, tier.output, unit.pipeline.name, ctx, kind: "lod")
+            if tier.ratio < 1.0 && tier.triangles_before > 0 && tier.triangles_after >= tier.triangles_before
+              warnings << Core::Diagnostic.new(
+                severity: Core::Severity::Warning,
+                provider: name,
+                pipeline: unit.pipeline.name,
+                path: tier.output,
+                rule: "facet.lod_no_reduction",
+                message: "LOD tier ratio #{tier.ratio} achieved 0% triangle reduction (#{tier.triangles_after} triangles); try increasing lod_error or enabling weld"
+              )
+            end
           end
         elsif !replacements.empty? || collider_mode
           doc = Facet.load(input_path, strict: true)
@@ -221,7 +232,7 @@ module Geode
         end
 
         elapsed = (Time.instant - started).total_milliseconds
-        Core::CookOutcome.new(unit_id: unit.id, artifacts: artifacts, duration_ms: elapsed)
+        Core::CookOutcome.new(unit_id: unit.id, artifacts: artifacts, warnings: warnings, duration_ms: elapsed)
       rescue ex : Facet::Error
         raise ProviderError.new("facet.3d failed on '#{unit.inputs.first?}': #{ex.message}")
       end

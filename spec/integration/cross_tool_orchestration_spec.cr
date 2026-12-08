@@ -323,4 +323,108 @@ describe "Cross-tool orchestration and provider parity" do
       dup_rep["diagnostics"].as_a.map(&.["rule"].as_s).should contain("budget.duplicate_image")
     end
   end
+
+  it "warns on godot4 compress, caches in-place cooks immediately, prunes GLB leftovers, and warns on 0% LOD reduction" do
+    with_temp_dir do |dir|
+      models_dir = File.join(dir, "models")
+      sprites_dir = File.join(dir, "sprites")
+      FileUtils.mkdir_p(models_dir)
+      FileUtils.mkdir_p(sprites_dir)
+      File.write(File.join(dir, "project.godot"), "config_version=5\n")
+
+      # In-place sprite + minimal 2-tri bordered quad mesh
+      write_noisy_png(File.join(sprites_dir, "badge.png"), 32, 32)
+      tmp_gltf = File.join(dir, "_quad.gltf")
+      write_grid_gltf(tmp_gltf, cols: 1, rows: 1)
+      doc = Facet.load(tmp_gltf)
+      png_bytes = File.open(File.join(sprites_dir, "badge.png"), "rb", &.getb_to_end)
+      buf0 = doc.buffers[0].not_nil!
+      combined = Bytes.new(buf0.size + png_bytes.size)
+      buf0.copy_to(combined)
+      png_bytes.copy_to(combined + buf0.size)
+      doc.buffers = [combined.as(Bytes?)]
+      doc.root.buffers.not_nil![0].uri = nil
+      doc.root.buffers.not_nil![0].byte_length = combined.size
+      views = doc.root.buffer_views.not_nil!
+      views << Facet::Schema::BufferView.new(buffer: 0, byte_offset: buf0.size, byte_length: png_bytes.size)
+      doc.root.images = [Facet::Schema::Image.new(name: "BadgeTex", mime_type: "image/png", buffer_view: views.size - 1)]
+      doc.root.textures = [Facet::Schema::Texture.new(source: 0)]
+      doc.root.materials = [Facet::Schema::Material.new(
+        name: "Mat",
+        pbr_metallic_roughness: Facet::Schema::PBRMetallicRoughness.new(
+          base_color_texture: Facet::Schema::TextureInfo.new(index: 0)
+        )
+      )]
+      doc.root.meshes.not_nil![0].primitives[0].material = 0
+      glb_path = File.join(models_dir, "quad.glb")
+      Facet::Packer.save_document(doc, glb_path)
+      File.delete?(tmp_gltf)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: .
+        res_root: .
+        pipelines:
+          - name: inplace_sprites
+            provider: strata.sprite
+            source: sprites
+            output: sprites
+            options:
+              format: png
+          - name: quad_mesh
+            provider: facet.3d
+            source: models
+            output: models
+            match: ["quad.glb"]
+            options:
+              format: webp
+              compress: true
+              lod_tiers: "0.5"
+              lod_lock_border: true
+        YAML
+
+      stdout_io = IO::Memory.new
+      stderr_io = IO::Memory.new
+
+      # 1. check warns on EXT_meshopt_compression under godot4 (but not under generic)
+      Geode::CLI.run(["check", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(0)
+      check_rules = JSON.parse(stdout_io.to_s)["diagnostics"].as_a.map(&.["rule"].as_s)
+      check_rules.should contain("manifest.godot4_unsupported_extension")
+
+      generic_manifest = File.join(dir, "geode_generic.yml")
+      File.write(generic_manifest, File.read(manifest_path).sub("target: godot4", "target: generic"))
+      stdout_io.clear
+      Geode::CLI.run(["check", "-m", generic_manifest, "--json"], stdout_io, stderr_io).should eq(0)
+      JSON.parse(stdout_io.to_s)["diagnostics"].as_a.map(&.["rule"].as_s).should_not contain("manifest.godot4_unsupported_extension")
+
+      # Seed an older extracted .png sidecar + .import leftover before cooking GLB to WebP
+      leftover_png = File.join(models_dir, "quad_BadgeTex.png")
+      File.write(leftover_png, png_bytes)
+      File.write("#{leftover_png}.import", "[remap]\nimporter=\"texture\"\n")
+      stale_time = Time.utc - 10.minutes
+      File.utime(stale_time, stale_time, leftover_png)
+
+      # 2. Run 1 cooks in-place and warns on 0% LOD reduction; Run 2 hits 100% cache immediately!
+      stdout_io.clear
+      Geode::CLI.run(["build", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(0)
+      b1 = JSON.parse(stdout_io.to_s)
+      b1["cooked_units"].as_i.should eq(2)
+      b1["warnings"].as_a.map(&.["rule"].as_s).should contain("facet.lod_no_reduction")
+
+      stdout_io.clear
+      Geode::CLI.run(["build", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(0)
+      b2 = JSON.parse(stdout_io.to_s)
+      b2["cooked_units"].as_i.should eq(0)
+      b2["cached_units"].as_i.should eq(2)
+
+      # 3. Godot4 imports --prune-orphans removes older cross-ext .png leftover + its .import sidecar
+      File.file?(leftover_png).should be_true
+      stdout_io.clear
+      Geode::CLI.run(["imports", "-m", manifest_path, "--prune-orphans", "--json"], stdout_io, stderr_io).should eq(0)
+      File.exists?(leftover_png).should be_false
+      File.exists?("#{leftover_png}.import").should be_false
+    end
+  end
 end

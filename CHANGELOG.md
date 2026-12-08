@@ -4,6 +4,15 @@ All notable changes to `geode` are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-08
+
+### Fixed
+* `Manifest::Loader.audit`: Warn (`manifest.godot4_unsupported_extension`) when `target: godot4` uses `facet.3d` with `compress: true` (`EXT_meshopt_compression`), which Godot 4's built-in GLTF importer rejects.
+* `Engine::Executor`: Record post-cook cache entries when an in-place pipeline (`source == output`) overwrites one of its own inputs so subsequent builds hit cache immediately instead of re-cooking once.
+* `Targets::Godot4GlbSync` & `Targets::Godot4`: Remove superseded cross-extension extracted GLB texture leftovers and sibling `.import` sidecars when pruning orphans (`--prune-orphans`).
+* `Providers::Facet3D`: Emit `facet.lod_no_reduction` warnings when an LOD tier with `ratio < 1.0` achieves `0%` triangle reduction.
+* Bumped `facet` dependency to `~> 0.3.2` (preserving live Godot 4 `.md5` sidecars during orphan import pruning).
+
 ## [0.4.0] - 2026-12-08
 
 ### Added

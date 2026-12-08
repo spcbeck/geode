@@ -349,6 +349,11 @@ module Geode
         end
 
         cache.store(key, unit.id, outcome.artifacts)
+        input_set = unit.inputs.map { |inp| File.expand_path(inp) }.to_set
+        if outcome.artifacts.any? { |art| input_set.includes?(File.expand_path(art.path)) }
+          post_key = cache.compute_key(unit, provider, ctx, upstream_hashes)
+          cache.store(post_key, unit.id, outcome.artifacts) if post_key != key
+        end
         outcome
       end
 

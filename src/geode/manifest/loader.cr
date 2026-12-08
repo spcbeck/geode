@@ -163,6 +163,17 @@ module Geode
               )
             end
           end
+
+          if config.target == "godot4" && pipeline.provider == "facet.3d" && pipeline.option_bool("compress") == true
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Warning,
+              provider: "geode.manifest",
+              pipeline: pipeline.name,
+              path: manifest_path,
+              rule: "manifest.godot4_unsupported_extension",
+              message: "Pipeline '#{pipeline.name}' enables compress (EXT_meshopt_compression), which Godot 4's built-in GLTF importer does not support; use format: webp or compress: false for godot4 targets"
+            )
+          end
         end
 
         diagnostics

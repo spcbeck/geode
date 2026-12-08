@@ -17,6 +17,7 @@ module Geode
       getter stale_paths : Array(String)
       getter synced_paths : Array(String)
       getter cross_ext_leftovers : Array(String)
+      getter leftovers_removed : Int32
 
       def initialize(
         @glbs_scanned : Int32 = 0,
@@ -27,6 +28,7 @@ module Geode
         @stale_paths : Array(String) = [] of String,
         @synced_paths : Array(String) = [] of String,
         @cross_ext_leftovers : Array(String) = [] of String,
+        @leftovers_removed : Int32 = 0,
       )
       end
     end
@@ -37,7 +39,7 @@ module Geode
       IMAGE_EXTS = {".png", ".webp", ".jpg", ".jpeg", ".ktx2"}
       LOD_REGEX  = /_lod\d+\.glb\z/i
 
-      def self.sync(root : String, fix : Bool = false, dry_run : Bool = false) : GlbTextureSyncReport
+      def self.sync(root : String, fix : Bool = false, dry_run : Bool = false, prune_leftovers : Bool = false) : GlbTextureSyncReport
         return GlbTextureSyncReport.new unless Dir.exists?(root)
 
         glbs_scanned = 0
@@ -48,6 +50,7 @@ module Geode
         stale_paths = [] of String
         synced_paths = [] of String
         cross_ext_leftovers = [] of String
+        leftovers_removed = 0
 
         collect_glb_files(root).each do |glb_path|
           doc = begin
@@ -102,7 +105,13 @@ module Geode
               other_cand = File.join(parent, "#{stem}_#{img_name}#{other_ext}")
               next unless File.file?(other_cand)
               if File.info(other_cand).modification_time < glb_mtime - 1.second
-                cross_ext_leftovers << other_cand
+                if fix && !dry_run && prune_leftovers
+                  File.delete?(other_cand)
+                  File.delete?("#{other_cand}.import")
+                  leftovers_removed += 1
+                else
+                  cross_ext_leftovers << other_cand
+                end
               end
             end
           end
@@ -116,7 +125,8 @@ module Geode
           missing_extracted: missing_extracted,
           stale_paths: stale_paths,
           synced_paths: synced_paths,
-          cross_ext_leftovers: cross_ext_leftovers
+          cross_ext_leftovers: cross_ext_leftovers,
+          leftovers_removed: leftovers_removed
         )
       end
 
