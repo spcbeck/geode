@@ -371,21 +371,14 @@ describe "Godot 4 imports enforcement and auditing" do
       loop_diags = chk_json["diagnostics"].as_a.select { |diag| diag["rule"].as_s == "godot4.loop_disabled" }
       loop_diags.size.should eq(1)
 
-      # geode imports enforces 2d_ui (compress/mode=0, mipmaps/generate=false) on the 512x512 sprite.
+      # geode imports enforces 2d_ui (compress/mode=0, mipmaps/generate=false) on the 512x512 sprite
+      # and fixes audio .import (loop=true for *_loop.ogg).
       stdout_io.clear
       Geode::CLI.run(["imports", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(0)
       ui_imp_content = File.read(ui_imp)
       ui_imp_content.should contain("compress/mode=0")
       ui_imp_content.should contain("mipmaps/generate=false")
-
-      # Fix audio .import loop=true and verify geode check --strict passes cleanly with zero Luster conflicts.
-      File.write(audio_imp, <<-IMP + "\n")
-        [remap]
-        importer="oggvorbisstr"
-
-        [params]
-        loop=true
-        IMP
+      File.read(audio_imp).should contain("loop=true")
 
       stdout_io.clear
       code = Geode::CLI.run(["check", "-m", manifest_path, "--strict", "--json"], stdout_io, stderr_io)

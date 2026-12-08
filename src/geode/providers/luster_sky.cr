@@ -17,6 +17,10 @@ module Geode
         "quality",
         "pixel_format",
         "supercompression",
+        "width",
+        "height",
+        "color_space",
+        "bit_depth",
       }
 
       KNOWN_BUDGETS = Set{
@@ -44,7 +48,7 @@ module Geode
       end
 
       def discover(pipeline : Manifest::PipelineEntry, ctx : Core::BuildContext) : Array(Core::WorkUnit)
-        source_path = ctx.resolve_source(pipeline.source)
+        source_path = ctx.resolve_pipeline_source(pipeline)
         files = Helpers.collect_matching_files(source_path, DEFAULT_GLOBS, pipeline.match, pipeline.exclude)
         out_base = ctx.resolve_output(pipeline.output)
         out_fmt = Luster::Format.parse(pipeline.option_string("format") || "ktx2")
@@ -83,41 +87,107 @@ module Geode
 
         Helpers.ensure_dir(File.dirname(out_path))
 
-        img = Luster.read(input_path)
-        if exposure = p.option_float("exposure")
-          img = Luster::Transforms::Sky.adjust_exposure(img, exposure.to_f32)
-        end
-        if tm = p.option_string("tonemap")
-          img = Luster::Transforms::Sky.tonemap(img, Luster::Transforms::Sky::ToneMap.parse(tm))
-        end
-
         to_mode = (p.option_string("to") || "cubemap").strip.downcase
         face_size = p.option_int("face_size")
+        out_width = p.option_int("width")
+        out_height = p.option_int("height")
         mips = p.option_bool("mips") == true
         fmt = Luster::Format.parse(p.option_string("format") || "ktx2")
         quality = p.option_int("quality") || 90
+        bit_depth = p.option_int("bit_depth") || 8
         pixel_fmt = p.option_string("pixel_format").try { |str| Luster::GPUPixelFormat.parse(str) }
         supercomp = Luster::Codec::KTX2::Supercompression.parse(p.option_string("supercompression") || "none")
+        requested_cs = p.option_string("color_space").try { |cs_str| Luster::ColorSpace.parse(cs_str) }
+
+        info = Luster.inspect_file(input_path)
+        cube_in : Luster::Cubemap? = nil
+        img_in : Luster::Image? = nil
+
+        if info.format.gpu_container? && info.face_count == 6
+          container = Luster.read_container(input_path)
+          c = Luster::Cubemap.new(container.mip_levels[0])
+          if cs = requested_cs
+            c.color_space = cs
+          end
+          cube_in = c
+        else
+          loaded = requested_cs ? Luster.read(input_path, color_space: requested_cs) : Luster.read(input_path)
+          if to_mode == "equirect" && Luster::Transforms::Sky.detect_cross_layout?(loaded.width, loaded.height)
+            cube_in = Luster::Transforms::Sky.cross_to_cubemap(loaded, layout: Luster::Transforms::Sky::CrossLayout::Auto)
+          else
+            img_in = loaded
+          end
+        end
+
+        if exposure = p.option_float("exposure")
+          exp_f = exposure.to_f32
+          if c = cube_in
+            cube_in = Luster::Cubemap.new(c.faces.map { |face| Luster::Transforms::Sky.adjust_exposure(face, exp_f) })
+          elsif i = img_in
+            img_in = Luster::Transforms::Sky.adjust_exposure(i, exp_f)
+          end
+        end
+
+        if tm = p.option_string("tonemap")
+          mode = Luster::Transforms::Sky::ToneMap.parse(tm)
+          if c = cube_in
+            cube_in = Luster::Cubemap.new(c.faces.map { |face| Luster::Transforms::Sky.tonemap(face, mode) })
+          elsif i = img_in
+            img_in = Luster::Transforms::Sky.tonemap(i, mode)
+          end
+        end
 
         case to_mode
         when "cubemap"
           unless fmt.gpu_container?
             raise ProviderError.new("luster.sky cubemap output requires ktx2 or dds format (got '#{fmt.label}')")
           end
-          cube = Luster::Transforms::Sky.equirect_to_cubemap(img, face_size: face_size)
+          cube = if existing_cube = cube_in
+                   existing_cube
+                 elsif base_img = img_in
+                   if Luster::Transforms::Sky.detect_cross_layout?(base_img.width, base_img.height)
+                     Luster::Transforms::Sky.cross_to_cubemap(base_img, layout: Luster::Transforms::Sky::CrossLayout::Auto)
+                   else
+                     Luster::Transforms::Sky.equirect_to_cubemap(base_img, face_size: face_size)
+                   end
+                 else
+                   raise ProviderError.new("Missing skybox image input for '#{unit.id}'")
+                 end
           levels = mips ? Luster::Transforms::Mips.generate_cubemap(cube) : [cube.faces]
-          encode_gpu_container(out_path, levels, fmt, pixel_fmt, supercomp)
+          Luster.write_gpu_container(out_path, levels, format: fmt, pixel_format: pixel_fmt, supercompression: supercomp)
         when "cross", "hcross", "horizontal", "vcross", "vertical", "strip"
-          cube = Luster::Transforms::Sky.equirect_to_cubemap(img, face_size: face_size)
+          cube = if existing_cube = cube_in
+                   existing_cube
+                 elsif base_img = img_in
+                   Luster::Transforms::Sky.equirect_to_cubemap(base_img, face_size: face_size)
+                 else
+                   raise ProviderError.new("Missing skybox image input for '#{unit.id}'")
+                 end
           layout = Luster::Transforms::Sky::CrossLayout.parse(to_mode)
           cross_img = Luster::Transforms::Sky.cubemap_to_cross(cube, layout: layout)
-          Luster.write(out_path, cross_img, format: fmt, quality: quality)
-        when "equirect"
           if fmt.gpu_container?
-            levels = mips ? Luster::Transforms::Mips.generate(img).map { |lvl| [lvl] } : [[img]]
-            encode_gpu_container(out_path, levels, fmt, pixel_fmt, supercomp)
+            levels = mips ? Luster::Transforms::Mips.generate(cross_img).map { |lvl| [lvl] } : [[cross_img]]
+            Luster.write_gpu_container(out_path, levels, format: fmt, pixel_format: pixel_fmt, supercompression: supercomp)
           else
-            Luster.write(out_path, img, format: fmt, quality: quality)
+            Luster.write(out_path, cross_img, format: fmt, quality: quality, bit_depth: bit_depth)
+          end
+        when "equirect"
+          eq_img = if c = cube_in
+                     Luster::Transforms::Sky.cubemap_to_equirect(c, width: out_width, height: out_height)
+                   elsif base = img_in
+                     if out_width || out_height
+                       Luster::Transforms::Resize.call(base, width: out_width, height: out_height)
+                     else
+                       base
+                     end
+                   else
+                     raise ProviderError.new("Missing skybox image input for '#{unit.id}'")
+                   end
+          if fmt.gpu_container?
+            levels = mips ? Luster::Transforms::Mips.generate(eq_img).map { |lvl| [lvl] } : [[eq_img]]
+            Luster.write_gpu_container(out_path, levels, format: fmt, pixel_format: pixel_fmt, supercompression: supercomp)
+          else
+            Luster.write(out_path, eq_img, format: fmt, quality: quality, bit_depth: bit_depth)
           end
         else
           raise ProviderError.new("Unsupported luster.sky target layout '#{to_mode}' (expected cubemap, cross, vcross, strip, or equirect)")
@@ -178,7 +248,16 @@ module Geode
                    end
 
         info = Luster.inspect_file(out_path)
-        vram = Luster::VramEstimate.from_dimensions(info.width, info.height, info.has_alpha?, info.face_count)
+        eff_mips = info.format.gpu_container? ? info.mip_levels : nil
+        eff_depth = (info.format.hdr? || info.gpu_format.try(&.ends_with?("FLOAT"))) ? info.bit_depth : 8
+        vram = Luster::VramEstimate.from_dimensions(
+          info.width,
+          info.height,
+          info.has_alpha?,
+          info.face_count,
+          mip_levels: eff_mips,
+          bit_depth: eff_depth
+        )
         [
           Core::AssetRecord.new(
             path: out_path,
@@ -197,22 +276,6 @@ module Geode
         ]
       rescue ex : Luster::Error
         raise ProviderError.new("luster.sky inspect failed for '#{unit.id}': #{ex.message}")
-      end
-
-      private def encode_gpu_container(
-        out_path : String,
-        levels : Array(Array(Luster::Image)),
-        fmt : Luster::Format,
-        pixel_fmt : Luster::GPUPixelFormat?,
-        supercomp : Luster::Codec::KTX2::Supercompression,
-      ) : Nil
-        File.open(out_path, "wb") do |file_io|
-          if fmt.ktx2?
-            Luster::Codec::KTX2.encode(levels, file_io, pixel_format: pixel_fmt, supercompression: supercomp)
-          else
-            Luster::Codec::DDS.encode(levels, file_io, pixel_format: pixel_fmt)
-          end
-        end
       end
     end
   end

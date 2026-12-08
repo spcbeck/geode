@@ -63,6 +63,9 @@ module Geode
         luster_manifest = File.file?(File.join(base_dir, "luster.yml")) ? "./luster.yml" : nil
         detected_imports << luster_manifest if luster_manifest
 
+        chime_manifest = File.file?(File.join(base_dir, "chime.yml")) ? "./chime.yml" : nil
+        detected_imports << chime_manifest if chime_manifest
+
         facet_pipeline = File.file?(File.join(base_dir, "facet_pipeline.json")) ? "./facet_pipeline.json" : nil
         detected_imports << facet_pipeline if facet_pipeline
 
@@ -80,6 +83,7 @@ module Geode
           source_root: options.source_root,
           res_root: res_root,
           luster_manifest: luster_manifest,
+          chime_manifest: chime_manifest,
           facet_pipeline: facet_pipeline,
           facet_budget: facet_budget,
           godot_import_cfg: godot_import_cfg,
@@ -122,6 +126,7 @@ module Geode
         source_root : String,
         res_root : String,
         luster_manifest : String?,
+        chime_manifest : String?,
         facet_pipeline : String?,
         facet_budget : String?,
         godot_import_cfg : String?,
@@ -135,12 +140,16 @@ module Geode
           io.puts "res_root: #{res_root}"
           io.puts "cache_dir: .geode-cache"
 
-          if luster_manifest || facet_pipeline || facet_budget
+          if luster_manifest || chime_manifest || facet_pipeline || facet_budget
             io.puts ""
             io.puts "imports:"
             if lm = luster_manifest
               io.puts "  luster_manifests:"
               io.puts "    - #{lm}"
+            end
+            if cm = chime_manifest
+              io.puts "  chime_manifests:"
+              io.puts "    - #{cm}"
             end
             if fp = facet_pipeline
               io.puts "  facet_pipelines:"
@@ -252,32 +261,34 @@ module Geode
               #     emit_godot_atlas: true
             YAML
 
-          if src = audio_source
-            io.puts <<-YAML
-                - name: audio
-                  provider: chime.audio
-                  source: #{src}
-                  output: assets/audio
-                  options:
-                    format: ogg
-                    quality: 0.6
-                    target_lufs: -16.0
-                  budgets:
-                    forbid_clipping: true
-              YAML
-          else
-            io.puts <<-YAML
-                # - name: audio
-                #   provider: chime.audio
-                #   source: audio
-                #   output: assets/audio
-                #   options:
-                #     format: ogg
-                #     quality: 0.6
-                #     target_lufs: -16.0
-                #   budgets:
-                #     forbid_clipping: true
-              YAML
+          unless chime_manifest
+            if src = audio_source
+              io.puts <<-YAML
+                  - name: audio
+                    provider: chime.audio
+                    source: #{src}
+                    output: assets/audio
+                    options:
+                      format: ogg
+                      quality: 0.6
+                      target_lufs: -16.0
+                    budgets:
+                      forbid_clipping: true
+                YAML
+            else
+              io.puts <<-YAML
+                  # - name: audio
+                  #   provider: chime.audio
+                  #   source: audio
+                  #   output: assets/audio
+                  #   options:
+                  #     format: ogg
+                  #     quality: 0.6
+                  #     target_lufs: -16.0
+                  #   budgets:
+                  #     forbid_clipping: true
+                YAML
+            end
           end
 
           io.puts <<-YAML

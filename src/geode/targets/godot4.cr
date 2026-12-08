@@ -164,6 +164,7 @@ module Geode
                       end
 
         cfg_path, in_memory_cfg = resolve_import_config(ctx)
+        effective_cfg = in_memory_cfg || cfg_path.try { |path| Facet::GodotImports.load_config(path) }
         opts = Facet::GodotImports::GodotImportOptions.new(
           config_path: cfg_path,
           dry_run: dry_run,
@@ -239,14 +240,65 @@ module Geode
           )
         end
 
-        effective_cfg = in_memory_cfg || cfg_path.try { |path| Facet::GodotImports.load_config(path) }
+        audio_import_paths = collect_audio_import_files(ctx.res_root, ctx, effective_cfg)
+        audio_report = if audio_import_paths.empty?
+                         Chime::Godot::ImportEnforcer::Report.new(
+                           total_files: 0,
+                           modified_files: 0,
+                           compliant_files: 0,
+                           missing_asset_files: 0,
+                           modified_paths: [] of String,
+                           missing_asset_paths: [] of String,
+                           duration_ms: 0.0,
+                           passed: true
+                         )
+                       else
+                         Chime::Godot::ImportEnforcer.run(
+                           audio_import_paths,
+                           Chime::Godot::ImportEnforcer::Options.new(
+                             dry_run: dry_run,
+                             check: check_only,
+                             jobs: ctx.jobs
+                           )
+                         )
+                       end
+
+        if check_only && audio_report.modified_files > 0
+          audio_report.modified_paths.each do |imp_path|
+            rel_path = Providers::Helpers.relative_posix(imp_path, ctx.res_root)
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: "target.godot4",
+              pipeline: "*",
+              path: imp_path,
+              rule: "godot4.import_noncompliant",
+              message: "Godot audio .import file does not match configured import rules: #{rel_path}"
+            )
+          end
+        end
+
+        if audio_report.missing_asset_files > 0
+          audio_missing_sev = (check_only || effective_strict) ? Core::Severity::Error : Core::Severity::Warning
+          audio_report.missing_asset_paths.each do |imp_path|
+            rel_path = Providers::Helpers.relative_posix(imp_path, ctx.res_root)
+            diagnostics << Core::Diagnostic.new(
+              severity: audio_missing_sev,
+              provider: "target.godot4",
+              pipeline: "*",
+              path: imp_path,
+              rule: "godot4.import_missing_asset",
+              message: "Dangling Godot audio .import file has no backing asset: #{rel_path}"
+            )
+          end
+        end
+
         run_semantic_import_audit(ctx, effective_strict, diagnostics, effective_cfg)
 
         passed = diagnostics.none?(&.error?) && (!effective_strict || diagnostics.none?(&.warning?))
         GodotImportsOutcome.new(
-          total_files: report.total_files,
-          modified_files: report.modified_files,
-          compliant_files: report.compliant_files,
+          total_files: report.total_files + audio_report.total_files,
+          modified_files: report.modified_files + audio_report.modified_files,
+          compliant_files: report.compliant_files + audio_report.compliant_files,
           unknown_files: report.unknown_files,
           unknown_paths: report.unknown_paths,
           orphans_found: report.orphans_found,
@@ -300,13 +352,23 @@ module Geode
       end
 
       private def resolve_import_config(ctx : Core::BuildContext) : {String?, Facet::GodotImports::GodotImportConfigFile?}
+        auto_2d_rules = build_auto_2d_import_rules(ctx)
+
         if cfg_path = ctx.manifest.godot.try(&.import_config)
           expanded = File.expand_path(cfg_path, ctx.base_dir)
           raise ConfigError.new("Godot import_config not found: #{expanded}") unless File.file?(expanded)
-          return {expanded, nil}
-        end
+          return {expanded, nil} if auto_2d_rules.empty?
 
-        auto_2d_rules = build_auto_2d_import_rules(ctx)
+          loaded = Facet::GodotImports.load_config(expanded)
+          merged_rules = merge_auto_2d_rules(loaded.rules, loaded.exclude, auto_2d_rules)
+          merged_cfg = Facet::GodotImports::GodotImportConfigFile.new(
+            defaults: loaded.defaults,
+            rules: merged_rules,
+            exclude: loaded.exclude,
+            extensions: loaded.extensions
+          )
+          return {nil, merged_cfg}
+        end
 
         facet_cfg = if rules_cfg = ctx.manifest.godot.try(&.import_rules)
                       build_facet_import_config(rules_cfg, auto_2d_rules)
@@ -326,8 +388,8 @@ module Geode
       end
 
       private def build_auto_2d_import_rules(ctx : Core::BuildContext) : Array(Facet::GodotImports::GodotImportRule)
-        rules = [] of Facet::GodotImports::GodotImportRule
-        seen_patterns = Set(String).new
+        by_pattern = {} of String => Bool
+        pattern_order = [] of String
 
         ctx.manifest.pipelines.each do |pipeline|
           next unless pipeline.provider.in?("strata.sprite", "strata.atlas")
@@ -336,19 +398,64 @@ module Geode
           next if rel.starts_with?("..")
 
           pattern = rel.empty? ? "/**/*.import" : "/#{rel.strip('/')}/**/*.import"
-          next if seen_patterns.includes?(pattern)
-          seen_patterns << pattern
+          premult = pipeline.option_bool("premultiply_alpha") == true
+          if by_pattern.has_key?(pattern)
+            by_pattern[pattern] = by_pattern[pattern] || premult
+          else
+            by_pattern[pattern] = premult
+            pattern_order << pattern
+          end
+        end
 
-          rules << Facet::GodotImports::GodotImportRule.new(
+        pattern_order.map do |pattern|
+          extra_params = {
+            "detect_3d/compress_to"    => "0",
+            "process/fix_alpha_border" => "true",
+          }
+          if by_pattern[pattern]
+            extra_params["process/premult_alpha"] = "true"
+          end
+
+          Facet::GodotImports::GodotImportRule.new(
             match: pattern,
             kind: "2d_ui",
             compress_mode: 0,
             mipmaps: false,
-            normal_map: 0
+            normal_map: 0,
+            extra_params: extra_params
           )
         end
+      end
 
-        rules
+      private def merge_auto_2d_rules(
+        user_rules : Array(Facet::GodotImports::GodotImportRule)?,
+        excludes : Array(String)?,
+        auto_2d_rules : Array(Facet::GodotImports::GodotImportRule),
+      ) : Array(Facet::GodotImports::GodotImportRule)?
+        return user_rules if auto_2d_rules.empty?
+
+        ignored_or_excluded_patterns = Set(String).new
+        (excludes || [] of String).each { |pat| ignored_or_excluded_patterns << pat }
+        (user_rules || [] of Facet::GodotImports::GodotImportRule).each do |rule|
+          if normalize_kind(rule.kind) == "ignore"
+            if pat = rule.match
+              ignored_or_excluded_patterns << pat
+            end
+          end
+        end
+
+        filtered_auto = auto_2d_rules.reject do |auto_rule|
+          pat = auto_rule.match || ""
+          probe = pat.sub("/**/*.import", "/__probe.png.import")
+          ignored_or_excluded_patterns.any? { |ignore_pat| ignore_pat == pat || Facet::Glob.match?(ignore_pat, probe) }
+        end
+
+        return user_rules if filtered_auto.empty?
+        if user_rules
+          user_rules + filtered_auto
+        else
+          filtered_auto
+        end
       end
 
       private def build_facet_import_config(
@@ -357,13 +464,7 @@ module Geode
       ) : Facet::GodotImports::GodotImportConfigFile
         defaults = rules_cfg.defaults.try { |rule| map_import_rule(rule, default_kind: "3d_auto") }
         user_rules = rules_cfg.rules.try(&.map { |rule| map_import_rule(rule, default_kind: nil) })
-        combined_rules = if auto_2d_rules.empty?
-                           user_rules
-                         elsif user_rules
-                           auto_2d_rules + user_rules
-                         else
-                           auto_2d_rules
-                         end
+        combined_rules = merge_auto_2d_rules(user_rules, rules_cfg.exclude, auto_2d_rules)
         Facet::GodotImports::GodotImportConfigFile.new(
           defaults: defaults,
           rules: combined_rules,
@@ -413,6 +514,8 @@ module Geode
           {
             File.expand_path(ctx.resolve_output(pipeline.output)),
             pipeline.budget_bool("require_lossless") == true,
+            pipeline.provider == "strata.atlas",
+            pipeline.option_bool("premultiply_alpha") == true,
           }
         end
 
@@ -422,25 +525,39 @@ module Geode
           import_path = "#{img_path}.import"
           next unless File.file?(import_path)
 
-          matched_strata = strata_outputs.select do |(out_dir, _)|
+          matched_strata = strata_outputs.select do |(out_dir, _, _, _)|
             img_path == out_dir || img_path.starts_with?(out_dir + File::SEPARATOR)
           end
           rule_kind = resolve_image_rule_kind(img_path, ctx, import_cfg)
-          next if matched_strata.empty? && rule_kind.in?("excluded", "ignore")
+          next if rule_kind.in?("excluded", "ignore")
 
           info = Luster.inspect_file(img_path)
 
           if !matched_strata.empty? || rule_kind == "2d_ui"
             req_lossless = matched_strata.any?(&.[1])
-            img = Luster.read(img_path, color_space: Luster::ColorSpace::SRGB)
-            uses_transparency = Strata::Transforms::Trim.analyze(
-              img,
-              file_size: info.file_size,
-              has_alpha_channel: info.has_alpha?
-            ).uses_transparency?
+            is_atlas = matched_strata.any?(&.[2])
+            expect_premult = matched_strata.any?(&.[3]) ? true : nil
+            uses_transparency = if info.format.jpeg?
+                                  false
+                                else
+                                  img = Luster.read(img_path, color_space: Luster::ColorSpace::SRGB)
+                                  Strata::Transforms::Trim.analyze(
+                                    img,
+                                    file_size: info.file_size,
+                                    has_alpha_channel: info.has_alpha?
+                                  ).uses_transparency?
+                                end
 
-            Strata::Godot::ImportAuditor.audit(img_path, uses_transparency, require_lossless: req_lossless).each do |issue|
-              append_audit_issue(diagnostics, issue.path, issue.rule, issue.severity, issue.message, strict)
+            Strata::Godot::ImportAuditor.audit(
+              img_path,
+              uses_transparency,
+              require_lossless: req_lossless,
+              width: info.width,
+              height: info.height,
+              is_atlas: is_atlas,
+              expect_premultiplied: expect_premult
+            ).each do |issue|
+              append_audit_issue(diagnostics, issue.path, issue.rule, issue.severity.label, issue.message, strict)
             end
           else
             Luster::Godot::ImportAuditor.audit(img_path, info).each do |issue|
@@ -452,10 +569,41 @@ module Geode
         audio_files.each do |audio_path|
           import_path = "#{audio_path}.import"
           next unless File.file?(import_path)
+          next if resolve_image_rule_kind(audio_path, ctx, import_cfg).in?("excluded", "ignore")
 
           info = Chime.inspect_file(audio_path)
           Chime::Godot::ImportAuditor.audit(audio_path, info).each do |issue|
-            append_audit_issue(diagnostics, issue.path, issue.rule, issue.severity, issue.message, strict)
+            append_audit_issue(diagnostics, issue.path, issue.rule, issue.severity.label, issue.message, strict)
+          end
+        end
+      end
+
+      private def collect_audio_import_files(
+        root : String,
+        ctx : Core::BuildContext,
+        import_cfg : Facet::GodotImports::GodotImportConfigFile?,
+      ) : Array(String)
+        collected = [] of String
+        walk_audio_imports(root, collected)
+        collected.reject! do |imp_path|
+          asset_path = imp_path.rchop(".import")
+          resolve_image_rule_kind(asset_path, ctx, import_cfg).in?("excluded", "ignore")
+        end
+        collected.sort!
+      end
+
+      private def walk_audio_imports(dir : String, out_imports : Array(String)) : Nil
+        Dir.children(dir).sort!.each do |entry|
+          next if entry.starts_with?('.') || SKIP_DIRS.includes?(entry)
+          full = File.join(dir, entry)
+          next if File.symlink?(full)
+          if File.directory?(full)
+            walk_audio_imports(full, out_imports)
+          elsif File.file?(full)
+            le = entry.downcase
+            if Chime::Godot::ImportEnforcer::IMPORT_SUFFIXES.any? { |sfx| le.ends_with?(sfx) }
+              out_imports << full
+            end
           end
         end
       end

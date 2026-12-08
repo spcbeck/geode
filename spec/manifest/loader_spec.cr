@@ -249,13 +249,14 @@ describe Geode::Manifest::Loader do
     defs = schema["$defs"].as_h
 
     provider_defs = {
-      "facet.3d"      => {"facet3dOptions", "facet3dBudgets"},
-      "luster.pbr"    => {"lusterPbrOptions", "lusterBudgets"},
-      "luster.sky"    => {"lusterSkyOptions", "lusterBudgets"},
-      "chime.audio"   => {"chimeAudioOptions", "chimeAudioBudgets"},
-      "strata.sprite" => {"strataSpriteOptions", "strataSpriteBudgets"},
-      "strata.atlas"  => {"strataAtlasOptions", "strataAtlasBudgets"},
-      "exec"          => {"execOptions", "execBudgets"},
+      "facet.3d"         => {"facet3dOptions", "facet3dBudgets"},
+      "luster.pbr"       => {"lusterPbrOptions", "lusterBudgets"},
+      "luster.sky"       => {"lusterSkyOptions", "lusterBudgets"},
+      "chime.audio"      => {"chimeAudioOptions", "chimeAudioBudgets"},
+      "chime.randomizer" => {"chimeRandomizerOptions", "chimeRandomizerBudgets"},
+      "strata.sprite"    => {"strataSpriteOptions", "strataSpriteBudgets"},
+      "strata.atlas"     => {"strataAtlasOptions", "strataAtlasBudgets"},
+      "exec"             => {"execOptions", "execBudgets"},
     }
 
     registry = Geode.default_registry

@@ -73,19 +73,51 @@ module Geode
         all_failures = [] of UnitFailure
         failed_pipelines = Set(String).new
         unit_outputs = {} of String => Array(String)
-        pipeline_hashes = {} of String => String
+        pipeline_hashes = cache.load_ledger.pipeline_hashes.dup
+        total_units_executed = 0
         cooked_count = 0
         cached_count = 0
         log_mutex = Mutex.new
         verbose = ctx.verbosity.verbose? && !progress_io.nil?
 
         plan.waves.each do |wave|
-          next if wave.units.empty?
+          pre_by_pipeline = Hash(String, Array(Core::WorkUnit)).new { |hash, key| hash[key] = [] of Core::WorkUnit }
+          wave.units.each { |unit| pre_by_pipeline[unit.pipeline.name] << unit }
 
-          log_progress(progress_io, log_mutex, "[wave #{wave.wave_index}/#{plan.waves.size}] #{wave.units.size} unit(s)") if verbose
+          wave_units = [] of Core::WorkUnit
+          wave.pipelines.each do |pipeline|
+            if !pipeline.depends_on.empty?
+              failed_dep = pipeline.depends_on.find { |dep| failed_pipelines.includes?(dep) }
+              provider = registry.fetch(pipeline.provider)
+              begin
+                wave_units.concat(provider.discover(pipeline, ctx))
+              rescue ex : ProviderError
+                if failed_dep && ctx.keep_going?
+                  reason = "Skipped because upstream pipeline '#{failed_dep}' failed"
+                  all_failures << UnitFailure.new(
+                    unit_id: "#{pipeline.name}:*",
+                    pipeline: pipeline.name,
+                    provider: pipeline.provider,
+                    message: reason
+                  )
+                  failed_pipelines << pipeline.name
+                  log_progress(progress_io, log_mutex, "  [skipped] #{pipeline.name}: #{reason}") if verbose
+                  next
+                end
+                raise ex
+              end
+            else
+              wave_units.concat(pre_by_pipeline[pipeline.name])
+            end
+          end
+
+          next if wave_units.empty?
+          total_units_executed += wave_units.size
+
+          log_progress(progress_io, log_mutex, "[wave #{wave.wave_index}/#{plan.waves.size}] #{wave_units.size} unit(s)") if verbose
 
           runnable = [] of Core::WorkUnit
-          wave.units.each do |unit|
+          wave_units.each do |unit|
             if ctx.keep_going?
               failed_dep = unit.depends_on_pipelines.find { |dep| failed_pipelines.includes?(dep) }
               if failed_dep
@@ -143,7 +175,7 @@ module Geode
           end
         end
 
-        cache.record_outputs(unit_outputs)
+        cache.record_outputs(unit_outputs, pipeline_hashes)
         target_report = target.post_build(ctx, all_artifacts)
         warnings.concat(target_report.diagnostics)
 
@@ -151,7 +183,7 @@ module Geode
         BuildReport.new(
           profile: ctx.profile,
           target: target.name,
-          total_units: plan.total_units,
+          total_units: total_units_executed,
           cooked_units: cooked_count,
           cached_units: cached_count,
           failed_units: all_failures.size,

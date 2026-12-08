@@ -4,6 +4,18 @@ All notable changes to `geode` are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-08
+
+### Added
+* Built-in `chime.randomizer` (`Providers::ChimeRandomizer`) provider for generating Godot 4 `AudioStreamRandomizer` `.tres` variation resources from upstream `chime.audio` outputs, plus `.wave`/`.oga`/conditional `.mp3` support and per-set `budgets.strict` checks.
+* Full sub-tool feature parity across providers: `luster` v0.5.0 KTX2 options (`mips`, `pixel_format`, `supercompression`, `bit_depth`) on `luster.pbr` and `luster.sky`; `facet.3d` `replace_images`, `collider`, and `.gltf` external `.bin`/texture sidecar artifact caching; `strata.atlas` `nine_slice_config`, spritesheet slicing (`tile_width`, `tile_height`, `columns`, `rows`, `sheet_margin`, `sheet_spacing`, `sheet_prefix`, `skip_empty`), and `min_width`/`min_height`/`forbid_fully_transparent` budgets.
+* Wave-by-wave lazy DAG discovery for `depends_on` pipelines (`Executor.run`, `build`, and `clean --stale`), persisted `pipeline_hashes` in `Cache::Ledger` for stable `--only`/partial cache keys, and `res://` source fallback resolution.
+
+### Fixed
+* Merged `strata.*` auto-2D Godot 4 import rules cleanly over both external `godot.import_config` and inline `godot.import_rules` while honoring user exclusions; filtered audio `.import` enforcement/auditing by `exclude`/`ignore` rules.
+* Fixed duplicate budget false positives across `_lodN` variants of the same model in `Reporting::Checker` (`canonical_dup_asset_key`).
+* Updated `Watcher` stale-output cleanup ordering and config file watching (`anim_config`, `nine_slice_config`, `godot.import_config`, and legacy manifests), legacy `facet_pipeline.json`/`chime.yml`/`luster` import edge cases, and `Godot4GlbSync` image name sanitization.
+
 ## [0.3.1] - 2026-12-08
 
 ### Fixed

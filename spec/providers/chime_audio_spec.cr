@@ -76,6 +76,68 @@ describe Geode::Providers::ChimeAudio do
       records[0].format.should eq("ogg")
       records[0].meta["sample_rate"].should eq("44100")
       records[0].meta["channels"].should eq("1")
+      records[0].meta["has_loop"].should eq("true")
+    end
+  end
+
+  it "supports AIFF inputs, new DSP/budget options, chime.randomizer, and imports.chime_manifests" do
+    with_temp_dir do |dir|
+      raw_sfx = File.join(dir, "raw", "sfx")
+      res_dir = File.join(dir, "game")
+      FileUtils.mkdir_p(raw_sfx)
+      FileUtils.mkdir_p(res_dir)
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+      # Dual-mono AIFF variation pair
+      tone = Chime::AudioBuffer.sine(frames: 22050, sample_rate: 44100, channels: 2, frequency: 440.0, amplitude: 0.25_f32)
+      Chime.write(File.join(raw_sfx, "step_01.aiff"), tone, format: Chime::Format::AIFF, bit_depth: 16)
+      Chime.write(File.join(raw_sfx, "step_02.aiff"), tone, format: Chime::Format::AIFF, bit_depth: 16)
+
+      chime_yml = File.join(dir, "chime.yml")
+      File.write(chime_yml, <<-YAML)
+        version: 1
+        target: godot4
+        res_root: ./game
+        sets:
+          - name: footsteps
+            source: raw/sfx
+            output: game/assets/audio/steps
+            format: ogg
+            auto_mono: true
+            highpass_hz: 40.0
+            no_limiter: true
+            emit_randomizer: true
+            random_pitch: 1.15
+            budgets:
+              require_mono: true
+              forbid_fake_stereo: true
+              max_true_peak_dbtp: 0.0
+        YAML
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        imports:
+          chime_manifests:
+            - ./chime.yml
+        YAML
+
+      stdout_io = IO::Memory.new
+      stderr_io = IO::Memory.new
+      Geode::CLI.run(["build", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(0)
+
+      tres_path = File.join(res_dir, "assets", "audio", "steps", "step.tres")
+      File.file?(tres_path).should be_true
+      tres = File.read(tres_path)
+      tres.should contain("[gd_resource type=\"AudioStreamRandomizer\" load_steps=3 format=3]")
+      tres.should contain("res://assets/audio/steps/step_01.ogg")
+      tres.should contain("random_pitch = 1.15")
+
+      stdout_io.clear
+      Geode::CLI.run(["check", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(0)
     end
   end
 end

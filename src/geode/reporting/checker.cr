@@ -1,3 +1,4 @@
+require "chime"
 require "facet"
 require "json"
 
@@ -202,7 +203,11 @@ module Geode
           .uniq!
 
         tex_dirs = plan.all_units
-          .select { |unit| unit.provider_name.in?("luster.pbr", "luster.sky", "strata.sprite", "strata.atlas") && Dir.exists?(unit.output_dir) }
+          .select do |unit|
+            (unit.provider_name.in?("luster.pbr", "luster.sky", "strata.sprite", "strata.atlas") ||
+              (unit.provider_name == "exec" && unit.pipeline.option_string("category").in?("texture", "sprite"))) &&
+              Dir.exists?(unit.output_dir)
+          end
           .map(&.output_dir)
           .uniq!
 
@@ -218,6 +223,8 @@ module Geode
           )
 
           report.image_groups.each do |grp|
+            next if lod_sibling_only_group?(grp.occurrences.map(&.file))
+            dup_img_groups += 1
             locs = grp.occurrences.map { |occ| ctx.logical_path(occ.file) }.uniq!.join(", ")
             diagnostics << Core::Diagnostic.new(
               severity: Core::Severity::Error,
@@ -230,6 +237,8 @@ module Geode
           end
 
           report.mesh_groups.each do |grp|
+            next if lod_sibling_only_group?(grp.occurrences.map(&.file))
+            dup_mesh_groups += 1
             locs = grp.occurrences.map { |occ| ctx.logical_path(occ.file) }.uniq!.join(", ")
             diagnostics << Core::Diagnostic.new(
               severity: Core::Severity::Error,
@@ -240,9 +249,6 @@ module Geode
               message: "Duplicate mesh primitive (#{Formatters.format_bytes(grp.byte_size)}, #{grp.occurrences.size} copies, #{Formatters.format_bytes(grp.wasted_bytes)} wasted) across: #{locs}"
             )
           end
-
-          dup_img_groups = report.duplicate_image_groups
-          dup_mesh_groups = report.duplicate_mesh_groups
         end
 
         dup_audio_groups = check_duplicate_audio(snapshot, ctx, min_dup_bytes, diagnostics)
@@ -251,40 +257,59 @@ module Geode
         raise ProviderError.new("Duplicate audit failed: #{ex.message}")
       end
 
+      private def self.lod_sibling_only_group?(files : Array(String)) : Bool
+        canonical_keys = files.map { |file| canonical_dup_asset_key(file) }.uniq!
+        canonical_keys.size <= 1
+      end
+
+      private def self.canonical_dup_asset_key(path : String) : String
+        expanded = File.expand_path(path)
+        ext = File.extname(expanded)
+        return expanded unless ext.downcase.in?(".glb", ".gltf")
+        dir = File.dirname(expanded)
+        stem = File.basename(expanded, ext).sub(/_lod\d+\z/, "")
+        File.join(dir, "#{stem}#{ext}")
+      end
+
       private def self.check_duplicate_audio(
         snapshot : InventorySnapshot,
         ctx : Core::BuildContext,
         min_dup_bytes : Int64,
         diagnostics : Array(Core::Diagnostic),
       ) : Int32
-        buckets = Hash(String, Array(Core::AssetRecord)).new { |hash, key| hash[key] = [] of Core::AssetRecord }
+        audio_paths = snapshot.assets
+          .select do |rec|
+            rec.category == "audio" &&
+              File.file?(rec.path) &&
+              rec.disk_bytes >= min_dup_bytes &&
+              (File.extname(rec.path).downcase != ".mp3" || Chime::Codec::MP3.decode_supported?)
+          end
+          .map(&.path)
+          .uniq!
+        return 0 if audio_paths.size < 2
 
-        snapshot.assets.each do |rec|
-          next unless rec.category == "audio" && File.file?(rec.path) && rec.disk_bytes >= min_dup_bytes
-          sha = Engine::CacheStore.hash_file(rec.path)
-          buckets[sha] << rec
-        end
+        dup_report = Chime::Deduplicator.run(
+          audio_paths,
+          mode: Chime::Deduplicator::Mode::Acoustic,
+          min_bytes: min_dup_bytes,
+          jobs: ctx.jobs
+        )
 
-        dup_groups = 0
-        buckets.each_value do |records|
-          distinct = records.uniq(&.path)
-          next if distinct.size < 2
-
-          dup_groups += 1
-          byte_size = distinct.first.disk_bytes
-          wasted = byte_size * (distinct.size.to_i64 - 1_i64)
-          locs = distinct.map(&.logical_path).sort!.join(", ")
+        dup_report.groups.each do |grp|
+          locs = grp.occurrences.map { |occ| ctx.logical_path(occ.path) }.sort!.join(", ")
           diagnostics << Core::Diagnostic.new(
             severity: Core::Severity::Error,
             provider: "geode.budget",
             pipeline: "*",
-            path: distinct.first.path,
+            path: grp.occurrences.first.path,
             rule: "budget.duplicate_audio",
-            message: "Duplicate audio (#{Formatters.format_bytes(byte_size)}, #{distinct.size} copies, #{Formatters.format_bytes(wasted)} wasted) across: #{locs}"
+            message: "Duplicate audio (#{grp.occurrences.size} copies, #{Formatters.format_bytes(grp.wasted_disk_bytes)} wasted) across: #{locs}"
           )
         end
 
-        dup_groups
+        dup_report.duplicate_groups
+      rescue ex : Chime::Error
+        raise ProviderError.new("Duplicate audio audit failed: #{ex.message}")
       end
     end
   end

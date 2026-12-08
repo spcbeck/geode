@@ -1,9 +1,10 @@
+require "chime"
 require "facet"
 require "luster"
 
 module Geode
   module Manifest
-    # Composes legacy `luster.yml` and `facet` pipeline/budget JSON configs into a `Manifest::Config`.
+    # Composes legacy `luster.yml`, `chime.yml`, and `facet` pipeline/budget JSON configs into a `Manifest::Config`.
     module LegacyImports
       def self.apply(config : Config, base_dir : String) : Config
         imports = config.imports
@@ -15,6 +16,11 @@ module Geode
         imports.luster_manifests.each do |rel_path|
           abs_path = File.expand_path(rel_path, base_dir)
           import_luster_manifest(result, abs_path, existing_names)
+        end
+
+        imports.chime_manifests.each do |rel_path|
+          abs_path = File.expand_path(rel_path, base_dir)
+          import_chime_manifest(result, abs_path, existing_names)
         end
 
         imports.facet_pipelines.each do |rel_path|
@@ -54,6 +60,10 @@ module Geode
           set_opt_int(opts, "bleed_radius", entry.bleed_radius || defs.try(&.bleed_radius))
           set_opt_bool(opts, "emit_material", pick_bool(entry.emit_material?, defs.try(&.emit_material?)))
           set_opt_bool(opts, "strict", pick_bool(entry.strict?, defs.try(&.strict?)))
+          set_opt_bool(opts, "mips", pick_bool(entry.mips?, defs.try(&.mips?)))
+          set_opt_str(opts, "pixel_format", entry.pixel_format || defs.try(&.pixel_format))
+          set_opt_str(opts, "supercompression", entry.supercompression || defs.try(&.supercompression))
+          set_opt_int(opts, "bit_depth", entry.bit_depth || defs.try(&.bit_depth))
 
           pipeline = PipelineEntry.new(
             name: entry.name,
@@ -69,16 +79,120 @@ module Geode
         raise ConfigError.new("Failed to import luster manifest '#{manifest_path}': #{ex.message}")
       end
 
+      private def self.import_chime_manifest(
+        config : Config,
+        manifest_path : String,
+        existing_names : Set(String),
+      ) : Nil
+        chime_manifest = Chime::Manifest.load(manifest_path)
+        chime_dir = File.dirname(manifest_path)
+        defs = chime_manifest.defaults
+
+        chime_manifest.sets.each do |entry|
+          if existing_names.includes?(entry.name)
+            raise ConfigError.new("Imported chime set '#{entry.name}' from '#{manifest_path}' collides with an existing pipeline name")
+          end
+
+          opts = {} of String => YAML::Any
+          set_opt_str(opts, "format", entry.format || defs.try(&.format))
+          set_opt_float(opts, "quality", entry.quality || defs.try(&.quality))
+          set_opt_int(opts, "bit_depth", entry.bit_depth || defs.try(&.bit_depth))
+          set_opt_int(opts, "sample_rate", entry.sample_rate || defs.try(&.sample_rate))
+          set_opt_int(opts, "channels", entry.channels || defs.try(&.channels))
+          set_opt_bool(opts, "mono", pick_bool(entry.mono?, defs.try(&.mono?)))
+          set_opt_bool(opts, "auto_mono", pick_bool(entry.auto_mono?, defs.try(&.auto_mono?)))
+          set_opt_float(opts, "highpass_hz", entry.highpass_hz || defs.try(&.highpass_hz))
+          set_opt_bool(opts, "remove_dc", pick_bool(entry.remove_dc?, defs.try(&.remove_dc?)))
+          set_opt_bool(opts, "trim_silence", pick_bool(entry.trim_silence?, defs.try(&.trim_silence?)))
+          set_opt_float(opts, "trim_threshold_db", entry.trim_threshold_db || defs.try(&.trim_threshold_db))
+          set_opt_float(opts, "trim_pad_ms", entry.trim_pad_ms || defs.try(&.trim_pad_ms))
+          set_opt_float(opts, "trim_fade_ms", entry.trim_fade_ms || defs.try(&.trim_fade_ms))
+          set_opt_float(opts, "fade_in_ms", entry.fade_in_ms || defs.try(&.fade_in_ms))
+          set_opt_float(opts, "fade_out_ms", entry.fade_out_ms || defs.try(&.fade_out_ms))
+          set_opt_float(opts, "loop_crossfade_ms", entry.loop_crossfade_ms || defs.try(&.loop_crossfade_ms))
+          set_opt_float(opts, "auto_loop_crossfade_ms", entry.auto_loop_crossfade_ms || defs.try(&.auto_loop_crossfade_ms))
+          set_opt_float(opts, "target_lufs", entry.target_lufs || defs.try(&.target_lufs))
+          set_opt_float(opts, "target_peak_db", entry.target_peak_db || defs.try(&.target_peak_db))
+          set_opt_float(opts, "ceiling_db", entry.ceiling_db || defs.try(&.ceiling_db))
+          set_opt_bool(opts, "no_limiter", pick_bool(entry.no_limiter?, defs.try(&.no_limiter?)))
+          set_opt_bool(opts, "dither", pick_bool(entry.dither?, defs.try(&.dither?)))
+          set_opt_bool(opts, "preserve_loop_markers", pick_bool(entry.preserve_loop_markers?, defs.try(&.preserve_loop_markers?)))
+          set_opt_bool(opts, "verify_encoded", pick_bool(entry.verify_encoded?, defs.try(&.verify_encoded?)))
+
+          budgets = {} of String => YAML::Any
+          sb = entry.budgets
+          db = defs.try(&.budgets)
+          set_opt_float(budgets, "max_duration", sb.try(&.max_duration) || db.try(&.max_duration))
+          set_opt_float(budgets, "min_duration", sb.try(&.min_duration) || db.try(&.min_duration))
+          set_opt_int64(budgets, "max_file_size", sb.try(&.max_file_size) || db.try(&.max_file_size))
+          set_opt_int64(budgets, "max_ram", sb.try(&.max_ram) || db.try(&.max_ram))
+          set_opt_int(budgets, "sample_rate", sb.try(&.sample_rate) || db.try(&.sample_rate))
+          set_opt_int(budgets, "channels", sb.try(&.channels) || db.try(&.channels))
+          set_opt_bool(budgets, "require_mono", pick_bool(sb.try(&.require_mono?), db.try(&.require_mono?)))
+          set_opt_float(budgets, "max_peak_db", sb.try(&.max_peak_db) || db.try(&.max_peak_db))
+          set_opt_float(budgets, "max_true_peak_dbtp", sb.try(&.max_true_peak_dbtp) || db.try(&.max_true_peak_dbtp))
+          set_opt_float(budgets, "min_lufs", sb.try(&.min_lufs) || db.try(&.min_lufs))
+          set_opt_float(budgets, "max_lufs", sb.try(&.max_lufs) || db.try(&.max_lufs))
+          set_opt_float(budgets, "min_rms_db", sb.try(&.min_rms_db) || db.try(&.min_rms_db))
+          set_opt_float(budgets, "max_rms_db", sb.try(&.max_rms_db) || db.try(&.max_rms_db))
+          set_opt_bool(budgets, "forbid_clipping", pick_bool(sb.try(&.forbid_clipping?), db.try(&.forbid_clipping?)))
+          set_opt_float(budgets, "max_dc_offset", sb.try(&.max_dc_offset) || db.try(&.max_dc_offset))
+          set_opt_float(budgets, "max_leading_silence_ms", sb.try(&.max_leading_silence_ms) || db.try(&.max_leading_silence_ms))
+          set_opt_float(budgets, "max_trailing_silence_ms", sb.try(&.max_trailing_silence_ms) || db.try(&.max_trailing_silence_ms))
+          set_opt_bool(budgets, "forbid_fake_stereo", pick_bool(sb.try(&.forbid_fake_stereo?), db.try(&.forbid_fake_stereo?)))
+          set_opt_float(budgets, "min_stereo_correlation", sb.try(&.min_stereo_correlation) || db.try(&.min_stereo_correlation))
+          set_opt_float(budgets, "max_loop_seam_db", sb.try(&.max_loop_seam_db) || db.try(&.max_loop_seam_db))
+          set_opt_float(budgets, "max_lra_lu", sb.try(&.max_lra_lu) || db.try(&.max_lra_lu))
+          set_opt_bool(budgets, "strict", pick_bool(sb.try(&.strict?), db.try(&.strict?)))
+
+          src_abs = File.expand_path(entry.source, chime_dir)
+          raw_out_abs = File.expand_path(entry.output, chime_dir)
+          is_single_file = File.file?(src_abs)
+          out_abs = if is_single_file && !Dir.exists?(raw_out_abs) && Chime::Format.from_extension?(raw_out_abs)
+                      File.dirname(raw_out_abs)
+                    else
+                      raw_out_abs
+                    end
+
+          pipeline = PipelineEntry.new(
+            name: entry.name,
+            provider: "chime.audio",
+            source: src_abs,
+            output: out_abs,
+            options: opts,
+            budgets: budgets
+          )
+          config.pipelines << pipeline
+          existing_names << entry.name
+
+          if !is_single_file && pick_bool(entry.emit_randomizer?, defs.try(&.emit_randomizer?)) == true
+            rand_name = "#{entry.name}_randomizer"
+            if existing_names.includes?(rand_name)
+              raise ConfigError.new("Imported chime randomizer '#{rand_name}' from '#{manifest_path}' collides with an existing pipeline name")
+            end
+            rand_opts = {} of String => YAML::Any
+            set_opt_str(rand_opts, "playback_mode", entry.randomizer_mode || defs.try(&.randomizer_mode))
+            set_opt_float(rand_opts, "random_pitch", entry.random_pitch || defs.try(&.random_pitch))
+            set_opt_float(rand_opts, "random_volume_offset_db", entry.random_volume_offset_db || defs.try(&.random_volume_offset_db))
+
+            config.pipelines << PipelineEntry.new(
+              name: rand_name,
+              provider: "chime.randomizer",
+              source: out_abs,
+              output: out_abs,
+              depends_on: [entry.name],
+              options: rand_opts
+            )
+            existing_names << rand_name
+          end
+        end
+      rescue ex : Chime::Error
+        raise ConfigError.new("Failed to import chime manifest '#{manifest_path}': #{ex.message}")
+      end
+
       private def self.import_facet_pipeline(config : Config, json_path : String) : Nil
         facet_cfg = Facet::PipelineConfig.load(json_path)
         config.imported_facet_pipelines << facet_cfg
-
-        if defs = facet_cfg.defaults
-          config.pipelines.each do |pipeline|
-            next unless pipeline.provider == "facet.3d"
-            apply_facet_pipeline_defaults(pipeline.options, defs)
-          end
-        end
       rescue ex : Facet::Error
         raise ConfigError.new("Failed to import facet pipeline config '#{json_path}': #{ex.message}")
       end
@@ -90,52 +204,6 @@ module Geode
         raise ConfigError.new("Failed to import facet budget config '#{json_path}': #{ex.message}")
       end
 
-      private def self.apply_facet_pipeline_defaults(
-        opts : Hash(String, YAML::Any),
-        defs : Facet::PipelineConfig::PipelineRule,
-      ) : Nil
-        set_default_bool(opts, "dedup", defs.dedup)
-        set_default_bool(opts, "weld", defs.weld)
-        set_default_float(opts, "weld_tolerance", defs.weld_tolerance)
-        set_default_bool(opts, "reorder", defs.reorder)
-        set_default_bool(opts, "join", defs.join)
-        set_default_bool(opts, "join_keep_nodes", defs.join_keep_nodes)
-        set_default_bool(opts, "join_keep_largest_name", defs.join_keep_largest_name)
-        set_default_str_array(opts, "preserve_prefixes", defs.preserve_prefixes)
-        set_default_str_array(opts, "preserve_nodes", defs.preserve_nodes)
-        set_default_str_array(opts, "preserve_globs", defs.preserve_globs)
-        set_default_str_array(opts, "preserve_markers", defs.preserve_markers)
-        set_default_str_array(opts, "preserve_materials", defs.preserve_materials)
-        set_default_bool(opts, "merge_identical_anims", defs.merge_identical_anims)
-        set_default_bool(opts, "anim_resample", defs.anim_resample)
-        set_default_float(opts, "anim_tolerance", defs.anim_tolerance)
-        set_default_float(opts, "simplify_ratio", defs.simplify_ratio)
-        set_default_float(opts, "simplify_error", defs.simplify_error)
-        set_default_bool(opts, "simplify_lock_border", defs.simplify_lock_border)
-        set_default_bool(opts, "tangents", defs.tangents)
-        set_default_bool(opts, "prune", defs.prune)
-        set_default_bool(opts, "strip_default_extensions", defs.strip_default_extensions)
-        set_default_int(opts, "max_texture_size", defs.max_texture_size)
-        set_default_int(opts, "color_max_size", defs.color_max_size)
-        set_default_int(opts, "normal_max_size", defs.normal_max_size)
-        set_default_int(opts, "orm_max_size", defs.orm_max_size)
-        set_default_int(opts, "emissive_max_size", defs.emissive_max_size)
-        set_default_str(opts, "format", defs.format)
-        set_default_int(opts, "quality", defs.quality)
-        set_default_str(opts, "filter", defs.filter)
-        set_default_bool(opts, "pow2", defs.pow2)
-        set_default_bool(opts, "lossless", defs.lossless)
-        set_default_bool(opts, "lossless_data", defs.lossless_data)
-        set_default_str(opts, "ktx2_mode", defs.ktx2_mode)
-        set_default_bool(opts, "renormalize_normals", defs.renormalize_normals)
-        set_default_bool(opts, "quantize", defs.quantize)
-        set_default_bool(opts, "compress", defs.compress)
-        set_default_str(opts, "lod_tiers", defs.lod_tiers)
-        set_default_float(opts, "lod_error", defs.lod_error)
-        set_default_bool(opts, "lod_lock_border", defs.lod_lock_border)
-        set_default_bool(opts, "lod_join", defs.lod_join)
-      end
-
       private def self.pick_bool(primary : Bool?, fallback : Bool?) : Bool?
         primary.nil? ? fallback : primary
       end
@@ -144,37 +212,20 @@ module Geode
         opts[key] = YAML::Any.new(val.to_i64) if val
       end
 
+      private def self.set_opt_int64(opts : Hash(String, YAML::Any), key : String, val : Int64?) : Nil
+        opts[key] = YAML::Any.new(val) if val
+      end
+
+      private def self.set_opt_float(opts : Hash(String, YAML::Any), key : String, val : Float64?) : Nil
+        opts[key] = YAML::Any.new(val) if val
+      end
+
       private def self.set_opt_str(opts : Hash(String, YAML::Any), key : String, val : String?) : Nil
         opts[key] = YAML::Any.new(val) if val
       end
 
       private def self.set_opt_bool(opts : Hash(String, YAML::Any), key : String, val : Bool?) : Nil
         opts[key] = YAML::Any.new(val) unless val.nil?
-      end
-
-      private def self.set_default_bool(opts : Hash(String, YAML::Any), key : String, val : Bool?) : Nil
-        return if opts.has_key?(key) || val.nil?
-        opts[key] = YAML::Any.new(val)
-      end
-
-      private def self.set_default_int(opts : Hash(String, YAML::Any), key : String, val : Int32?) : Nil
-        return if opts.has_key?(key) || val.nil?
-        opts[key] = YAML::Any.new(val.to_i64)
-      end
-
-      private def self.set_default_float(opts : Hash(String, YAML::Any), key : String, val : Float64?) : Nil
-        return if opts.has_key?(key) || val.nil?
-        opts[key] = YAML::Any.new(val)
-      end
-
-      private def self.set_default_str(opts : Hash(String, YAML::Any), key : String, val : String?) : Nil
-        return if opts.has_key?(key) || val.nil?
-        opts[key] = YAML::Any.new(val)
-      end
-
-      private def self.set_default_str_array(opts : Hash(String, YAML::Any), key : String, val : Array(String)?) : Nil
-        return if opts.has_key?(key) || val.nil?
-        opts[key] = YAML::Any.new(val.map { |str| YAML::Any.new(str) })
       end
     end
   end

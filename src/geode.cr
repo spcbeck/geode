@@ -31,6 +31,7 @@ require "./geode/providers/facet_3d"
 require "./geode/providers/luster_pbr"
 require "./geode/providers/luster_sky"
 require "./geode/providers/chime_audio"
+require "./geode/providers/chime_randomizer"
 require "./geode/providers/strata_sprite"
 require "./geode/providers/strata_atlas"
 require "./geode/providers/exec_cli"
@@ -47,7 +48,7 @@ require "./geode/cli"
 
 # Unified Crystal asset pipeline orchestrator for `facet`, `luster`, `chime`, `strata`, and `exec` tools.
 module Geode
-  VERSION = "0.3.1"
+  VERSION = "0.4.0"
 
   # Loads, composes, and validates a `geode.yml` manifest.
   def self.load_manifest(path : String = "geode.yml", profile : String? = nil) : Manifest::Config
@@ -61,6 +62,7 @@ module Geode
     registry.register(Providers::LusterPBR.new)
     registry.register(Providers::LusterSky.new)
     registry.register(Providers::ChimeAudio.new)
+    registry.register(Providers::ChimeRandomizer.new)
     registry.register(Providers::StrataSprite.new)
     registry.register(Providers::StrataAtlas.new)
     registry.register(Providers::ExecCLI.new)

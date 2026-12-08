@@ -17,6 +17,10 @@ module Geode
         "bleed_radius",
         "emit_material",
         "strict",
+        "mips",
+        "pixel_format",
+        "supercompression",
+        "bit_depth",
       }
 
       KNOWN_BUDGETS = Set{
@@ -44,7 +48,7 @@ module Geode
       end
 
       def discover(pipeline : Manifest::PipelineEntry, ctx : Core::BuildContext) : Array(Core::WorkUnit)
-        source_dir = ctx.resolve_source(pipeline.source)
+        source_dir = ctx.resolve_pipeline_source(pipeline)
         unless Dir.exists?(source_dir)
           raise ProviderError.new("Source directory does not exist for pipeline '#{pipeline.name}': #{source_dir}")
         end
@@ -220,6 +224,12 @@ module Geode
                     else
                       Luster::PBR::NormalConvention::Auto
                     end
+        pixel_fmt = p.option_string("pixel_format").try { |pf_str| Luster::GPUPixelFormat.parse(pf_str) }
+        supercomp = if sc_str = p.option_string("supercompression")
+                      Luster::Codec::KTX2::Supercompression.parse(sc_str)
+                    else
+                      Luster::Codec::KTX2::Supercompression::None
+                    end
 
         Luster::PBR::CookOptions.new(
           output_dir: unit.output_dir,
@@ -235,7 +245,11 @@ module Geode
           emit_material: p.option_bool("emit_material").nil? ? true : (p.option_bool("emit_material") == true),
           strict: ctx.strict? || (p.option_bool("strict") == true),
           force: true,
-          jobs: 1
+          jobs: 1,
+          mips: p.option_bool("mips") == true,
+          pixel_format: pixel_fmt,
+          supercompression: supercomp,
+          bit_depth: p.option_int("bit_depth") || 8
         )
       end
 
@@ -243,12 +257,15 @@ module Geode
         set_name = unit.meta["set_name"]
         set_dir = File.dirname(File.join(unit.output_dir, "#{set_name}_probe"))
         return [] of String unless Dir.exists?(set_dir)
-        prefix = "#{File.basename(set_name)}_"
-        Dir.children(set_dir).sort!.compact_map do |entry|
-          next unless entry.starts_with?(prefix)
-          ext = File.extname(entry).downcase
-          next unless IMAGE_EXTS.includes?(ext)
-          full = File.join(set_dir, entry)
+        fmt = if str = unit.pipeline.option_string("format")
+                Luster::Format.parse(str)
+              else
+                Luster::Format::PNG
+              end
+        ext = fmt.extension
+        base = File.basename(set_name)
+        {"_albedo", "_orm", "_normal", "_emissive"}.compact_map do |suffix|
+          full = File.join(set_dir, "#{base}#{suffix}#{ext}")
           File.file?(full) ? full : nil
         end
       end

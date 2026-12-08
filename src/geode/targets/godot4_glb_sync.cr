@@ -74,12 +74,12 @@ module Geode
             next if emb_bytes.nil? || emb_bytes.empty?
 
             raw_name = image.name
-            img_name = (raw_name && !raw_name.empty?) ? raw_name : "image_#{idx}"
+            img_name = sanitize_image_name(raw_name, idx)
             mime = image.mime_type || Facet::ImageInfo.inspect(emb_bytes).mime_type
             ext = Facet::ImageInfo.extension_for_mime(mime)
             next if ext == ".bin"
 
-            target = File.join(parent, "#{stem}_#{img_name}#{ext}")
+            target = resolve_target_path(parent, stem, img_name, ext)
             if File.file?(target)
               disk_bytes = File.open(target, "rb", &.getb_to_end)
               if Digest::SHA256.hexdigest(emb_bytes) != Digest::SHA256.hexdigest(disk_bytes)
@@ -98,7 +98,7 @@ module Geode
             end
 
             IMAGE_EXTS.each do |other_ext|
-              next if other_ext == ext
+              next if equivalent_extensions?(other_ext, ext)
               other_cand = File.join(parent, "#{stem}_#{img_name}#{other_ext}")
               next unless File.file?(other_cand)
               if File.info(other_cand).modification_time < glb_mtime - 1.second
@@ -118,6 +118,28 @@ module Geode
           synced_paths: synced_paths,
           cross_ext_leftovers: cross_ext_leftovers
         )
+      end
+
+      private def self.sanitize_image_name(raw_name : String?, idx : Int32) : String
+        return "image_#{idx}" if raw_name.nil? || raw_name.empty?
+        sanitized = raw_name.gsub('\\', '_').gsub('/', '_').gsub("..", "_")
+        base_ext = File.extname(sanitized).downcase
+        if IMAGE_EXTS.includes?(base_ext)
+          sanitized = sanitized[0...(sanitized.size - base_ext.size)]
+        end
+        sanitized.empty? ? "image_#{idx}" : sanitized
+      end
+
+      private def self.resolve_target_path(parent : String, stem : String, img_name : String, ext : String) : String
+        primary = File.join(parent, "#{stem}_#{img_name}#{ext}")
+        return primary if File.file?(primary) || ext != ".jpg"
+        alt = File.join(parent, "#{stem}_#{img_name}.jpeg")
+        File.file?(alt) ? alt : primary
+      end
+
+      private def self.equivalent_extensions?(ext_a : String, ext_b : String) : Bool
+        return true if ext_a == ext_b
+        (ext_a == ".jpg" && ext_b == ".jpeg") || (ext_a == ".jpeg" && ext_b == ".jpg")
       end
 
       private def self.collect_glb_files(root : String) : Array(String)

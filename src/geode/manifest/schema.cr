@@ -8,11 +8,13 @@ module Geode
       include YAML::Serializable
 
       property luster_manifests : Array(String) = [] of String
+      property chime_manifests : Array(String) = [] of String
       property facet_pipelines : Array(String) = [] of String
       property facet_budgets : Array(String) = [] of String
 
       def initialize(
         @luster_manifests : Array(String) = [] of String,
+        @chime_manifests : Array(String) = [] of String,
         @facet_pipelines : Array(String) = [] of String,
         @facet_budgets : Array(String) = [] of String,
       )
@@ -21,6 +23,7 @@ module Geode
       def clone : LegacyImportsConfig
         LegacyImportsConfig.new(
           luster_manifests: @luster_manifests.dup,
+          chime_manifests: @chime_manifests.dup,
           facet_pipelines: @facet_pipelines.dup,
           facet_budgets: @facet_budgets.dup
         )

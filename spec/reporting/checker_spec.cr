@@ -176,6 +176,53 @@ describe Geode::Reporting::Checker do
     end
   end
 
+  it "detects cross-format acoustic duplicate audio (WAV vs OGG) when forbid_duplicates is true" do
+    with_temp_dir do |dir|
+      sfx_wav = File.join(dir, "raw", "sfx_wav")
+      sfx_ogg = File.join(dir, "raw", "sfx_ogg")
+      res_dir = File.join(dir, "game")
+      [sfx_wav, sfx_ogg, res_dir].each { |path| FileUtils.mkdir_p(path) }
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+      buf = Chime::AudioBuffer.sine(frames: 22050, sample_rate: 44100, channels: 1, frequency: 440.0, amplitude: 0.25_f32)
+      Chime.write(File.join(sfx_wav, "ping.wav"), buf, format: Chime::Format::WAV, bit_depth: 16)
+      Chime.write(File.join(sfx_ogg, "ping_copy.wav"), buf, format: Chime::Format::WAV, bit_depth: 16)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        pipelines:
+          - name: sfx_wav
+            provider: chime.audio
+            source: sfx_wav
+            output: assets/sfx_wav
+            options:
+              format: wav
+          - name: sfx_ogg
+            provider: chime.audio
+            source: sfx_ogg
+            output: assets/sfx_ogg
+            options:
+              format: ogg
+        budgets:
+          forbid_duplicates: true
+        YAML
+
+      stdout_io = IO::Memory.new
+      stderr_io = IO::Memory.new
+      Geode::CLI.run(["build", "-m", manifest_path], stdout_io, stderr_io).should eq(0)
+
+      stdout_io.clear
+      Geode::CLI.run(["check", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(2)
+      dup_json = JSON.parse(stdout_io.to_s)
+      dup_json["duplicate_audio_groups"].as_i.should eq(1)
+      dup_json["diagnostics"].as_a.map(&.["rule"].as_s).should contain("budget.duplicate_audio")
+    end
+  end
+
   it "rolls up audio RAM and duration in inspect and enforces max_total_audio_ram / max_total_audio_duration" do
     with_temp_dir do |dir|
       sfx_dir = File.join(dir, "raw", "sfx")

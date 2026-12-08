@@ -59,6 +59,8 @@ module Geode
         "lod_preserve_markers",
         "lod_preserve_materials",
         "lod_merge_identical_anims",
+        "replace_images",
+        "collider",
       }
 
       KNOWN_BUDGETS = Set{
@@ -109,13 +111,16 @@ module Geode
       end
 
       def discover(pipeline : Manifest::PipelineEntry, ctx : Core::BuildContext) : Array(Core::WorkUnit)
-        source_path = ctx.resolve_source(pipeline.source)
+        source_path = ctx.resolve_pipeline_source(pipeline)
         files = Helpers.collect_matching_files(source_path, DEFAULT_GLOBS, pipeline.match, pipeline.exclude)
         out_base = ctx.resolve_output(pipeline.output)
         out_ext = pipeline.option_string("output_ext") || ".glb"
         out_ext = ".#{out_ext}" unless out_ext.starts_with?('.')
 
         imported_pipelines = ctx.manifest.imported_facet_pipelines
+        replacement_paths = resolve_replace_images(pipeline, ctx).compact_map do |rep|
+          File.file?(rep.file_path) ? rep.file_path : nil
+        end
 
         files.compact_map do |input_path|
           if imported_pipelines.any? { |cfg| Facet::PipelineConfig.excluded?(input_path, cfg) }
@@ -133,7 +138,7 @@ module Geode
           rescue Facet::Error
             [] of String
           end
-          inputs = ([input_path] + ext_deps).uniq
+          inputs = ([input_path] + ext_deps + replacement_paths).uniq
 
           Core::WorkUnit.new(
             id: "#{pipeline.name}:#{rel_path}",
@@ -170,12 +175,16 @@ module Geode
 
         opt_opts = build_optimize_options(unit.pipeline, input_path, ctx)
         lod_opts = build_lod_options(unit.pipeline, unit.output_dir, input_path, opt_opts, ctx)
+        replacements = resolve_replace_images(unit.pipeline, ctx)
+        collider_mode = unit.pipeline.option_string("collider").try(&.strip).try(&.downcase)
+        collider_mode = nil if collider_mode.try(&.empty?)
 
         artifacts = [] of Core::Artifact
 
         if lod_opts
           base_doc = Facet.load(input_path, strict: true)
           input_bytes = File.size(input_path).to_i64
+          apply_pre_optimize_transforms!(base_doc, replacements, collider_mode)
 
           # Prepare geometry/scene transforms without texture encoding, quantization, or meshopt compression
           # so both LOD0 and simplified LOD tiers branch from full-precision float geometry & raw textures.
@@ -186,7 +195,7 @@ module Geode
           finalize_opts = build_finalize_optimize_options(opt_opts)
           Facet::Transforms::Optimize.apply(lod0_doc, finalize_opts)
           Facet::Packer.save_document(lod0_doc, out_path)
-          artifacts << Helpers.build_artifact(out_path, name, unit.pipeline.name, ctx, kind: "mesh")
+          append_output_artifacts(artifacts, out_path, unit.pipeline.name, ctx, kind: "mesh")
 
           effective_lod_opts = adjust_lod_options_after_prep(lod_opts, prep_opts)
           lod_report = Facet::Transforms::Lod.generate(
@@ -198,11 +207,17 @@ module Geode
             input_bytes: input_bytes
           )
           lod_report.tiers.each do |tier|
-            artifacts << Helpers.build_artifact(tier.output, name, unit.pipeline.name, ctx, kind: "lod")
+            append_output_artifacts(artifacts, tier.output, unit.pipeline.name, ctx, kind: "lod")
           end
+        elsif !replacements.empty? || collider_mode
+          doc = Facet.load(input_path, strict: true)
+          apply_pre_optimize_transforms!(doc, replacements, collider_mode)
+          Facet::Transforms::Optimize.apply(doc, opt_opts)
+          Facet::Packer.save_document(doc, out_path)
+          append_output_artifacts(artifacts, out_path, unit.pipeline.name, ctx, kind: "mesh")
         else
           Facet.optimize(input_path, out_path, opt_opts, cache_dir: nil)
-          artifacts << Helpers.build_artifact(out_path, name, unit.pipeline.name, ctx, kind: "mesh")
+          append_output_artifacts(artifacts, out_path, unit.pipeline.name, ctx, kind: "mesh")
         end
 
         elapsed = (Time.instant - started).total_milliseconds
@@ -602,11 +617,126 @@ module Geode
         end
         cli_set << "strict" if ctx.strict?
 
-        resolved = explicit
-        imported.each do |cfg|
-          resolved = Facet::BudgetConfig.resolve_for(file_path, cfg, resolved, cli_set)
+        merged_cfg = merge_budget_configs(imported)
+        Facet::BudgetConfig.resolve_for(file_path, merged_cfg, explicit, cli_set)
+      end
+
+      private def merge_budget_configs(
+        configs : Array(Facet::BudgetConfig::BudgetConfigFile),
+      ) : Facet::BudgetConfig::BudgetConfigFile
+        return configs[0] if configs.size == 1
+
+        merged_defs : Facet::BudgetConfig::RuleConfig? = nil
+        merged_rules = [] of Facet::BudgetConfig::RuleConfig
+        configs.each do |cfg|
+          if defs = cfg.defaults
+            cur = merged_defs ||= Facet::BudgetConfig::RuleConfig.new
+            copy_non_nil_budget_fields(cur, defs)
+          end
+          if rules = cfg.rules
+            merged_rules.concat(rules)
+          end
         end
-        resolved
+
+        Facet::BudgetConfig::BudgetConfigFile.new(
+          defaults: merged_defs,
+          rules: merged_rules.empty? ? nil : merged_rules
+        )
+      end
+
+      private def copy_non_nil_budget_fields(
+        dst : Facet::BudgetConfig::RuleConfig,
+        src : Facet::BudgetConfig::RuleConfig,
+      ) : Nil
+        dst.max_triangles = src.max_triangles unless src.max_triangles.nil?
+        dst.min_triangles = src.min_triangles unless src.min_triangles.nil?
+        dst.max_draw_calls = src.max_draw_calls unless src.max_draw_calls.nil?
+        dst.max_texture_size = src.max_texture_size unless src.max_texture_size.nil?
+        dst.max_file_size = src.max_file_size unless src.max_file_size.nil?
+        dst.require_pow2 = src.require_pow2 unless src.require_pow2.nil?
+        dst.strict = src.strict unless src.strict.nil?
+        dst.deep = src.deep unless src.deep.nil?
+        dst.require_nodes = src.require_nodes unless src.require_nodes.nil?
+        dst.require_animations = src.require_animations unless src.require_animations.nil?
+        dst.require_normals = src.require_normals unless src.require_normals.nil?
+        dst.require_uvs = src.require_uvs unless src.require_uvs.nil?
+        dst.target_length = src.target_length unless src.target_length.nil?
+        dst.length_axis = src.length_axis unless src.length_axis.nil?
+        dst.length_tol = src.length_tol unless src.length_tol.nil?
+        dst.no_anim_overlaps = src.no_anim_overlaps unless src.no_anim_overlaps.nil?
+        dst.forbid_node_prefixes = src.forbid_node_prefixes unless src.forbid_node_prefixes.nil?
+        dst.require_node_prefixes = src.require_node_prefixes unless src.require_node_prefixes.nil?
+        dst.check_uv_bounds = src.check_uv_bounds unless src.check_uv_bounds.nil?
+        dst.min_uv_utilization = src.min_uv_utilization unless src.min_uv_utilization.nil?
+        dst.check_degenerate_tris = src.check_degenerate_tris unless src.check_degenerate_tris.nil?
+        dst.check_textures = src.check_textures unless src.check_textures.nil?
+        dst.check_normal_maps = src.check_normal_maps unless src.check_normal_maps.nil?
+        dst.min_texture_std = src.min_texture_std unless src.min_texture_std.nil?
+        dst.max_uv_overlap = src.max_uv_overlap unless src.max_uv_overlap.nil?
+        dst.min_texel_density = src.min_texel_density unless src.min_texel_density.nil?
+        dst.max_texel_density = src.max_texel_density unless src.max_texel_density.nil?
+        dst.check_non_manifold = src.check_non_manifold unless src.check_non_manifold.nil?
+      end
+
+      private def resolve_replace_images(
+        pipeline : Manifest::PipelineEntry,
+        ctx : Core::BuildContext,
+      ) : Array(Facet::Transforms::ImageReplacement)
+        val = pipeline.options["replace_images"]?
+        return [] of Facet::Transforms::ImageReplacement unless val
+        raw = val.raw
+        unless raw.is_a?(Hash)
+          raise ConfigError.new("Pipeline '#{pipeline.name}' options.replace_images must be a map of target => path")
+        end
+
+        replacements = [] of Facet::Transforms::ImageReplacement
+        raw.each do |target_any, path_any|
+          target_key = target_any.raw.try(&.to_s)
+          path_raw = path_any.raw.try(&.to_s)
+          next if target_key.nil? || path_raw.nil? || target_key.empty? || path_raw.empty?
+          resolved = resolve_asset_reference(path_raw, ctx)
+          replacements << Facet::Transforms::ImageReplacement.new(target_key, resolved)
+        end
+        replacements
+      end
+
+      private def resolve_asset_reference(raw : String, ctx : Core::BuildContext) : String
+        return File.expand_path(raw.lchop("res://"), ctx.res_root) if raw.starts_with?("res://")
+        out_cand = ctx.resolve_output(raw)
+        return out_cand if File.file?(out_cand)
+        src_cand = ctx.resolve_source(raw)
+        return src_cand if File.file?(src_cand)
+        File.expand_path(raw, ctx.base_dir)
+      end
+
+      private def apply_pre_optimize_transforms!(
+        doc : Facet::Document,
+        replacements : Array(Facet::Transforms::ImageReplacement),
+        collider_mode : String?,
+      ) : Nil
+        unless replacements.empty?
+          Facet::Transforms::ReplaceImage.apply(doc, Facet::Transforms::ReplaceImageOptions.new(replacements))
+        end
+        if mode = collider_mode
+          Facet::Transforms::Collider.apply(doc, Facet::Transforms::ColliderOptions.new(mode: mode, embed: true))
+        end
+      end
+
+      private def append_output_artifacts(
+        artifacts : Array(Core::Artifact),
+        main_path : String,
+        pipeline_name : String,
+        ctx : Core::BuildContext,
+        kind : String,
+      ) : Nil
+        artifacts << Helpers.build_artifact(main_path, name, pipeline_name, ctx, kind: kind)
+        return unless File.extname(main_path).downcase == ".gltf" && File.file?(main_path)
+
+        Facet.external_dependencies(main_path).each do |dep|
+          next unless File.file?(dep)
+          dep_kind = File.extname(dep).downcase == ".bin" ? "bin" : "texture"
+          artifacts << Helpers.build_artifact(dep, name, pipeline_name, ctx, kind: dep_kind)
+        end
       end
 
       private def parse_length_axis(val : YAML::Any?) : Int32

@@ -256,7 +256,7 @@ puts "Cooked #{report.cooked_units}, cached #{report.cached_units}"
 
 ## Documentation
 
-- [Provider Reference](docs/providers.md) — options, budgets, and Godot 4 `.import` rules for all 7 built-in providers
+- [Provider Reference](docs/providers.md) — options, budgets, and Godot 4 `.import` rules for all 8 built-in providers
 - [CI Asset-Gating Guide](docs/ci-guide.md) — GitHub Actions workflow, `.geode-cache/` caching, and `geode diff` PR regression gates
 - [Manifest JSON Schema](schemas/geode.schema.json) — Draft 2020-12 schema for `geode.yml` validation and editor autocomplete
 - [Changelog](CHANGELOG.md) — release history and unreleased changes

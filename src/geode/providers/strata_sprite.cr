@@ -12,24 +12,33 @@ module Geode
         "max_size",
         "width",
         "height",
+        "scale",
         "filter",
         "trim",
         "alpha_threshold",
         "bleed",
         "bleed_radius",
         "pot",
+        "pot_mode",
+        "margin",
+        "premultiply_alpha",
       }
 
       KNOWN_BUDGETS = Set{
         "max_width",
         "max_height",
+        "min_width",
+        "min_height",
         "max_size",
         "max_file_size",
         "max_ram",
         "require_pot",
+        "require_even_dimensions",
         "max_transparent_ratio",
         "max_wasted_margin_ratio",
         "forbid_unused_alpha",
+        "forbid_fully_transparent",
+        "forbid_semitransparent",
         "require_lossless",
         "strict",
       }
@@ -51,10 +60,10 @@ module Geode
       end
 
       def discover(pipeline : Manifest::PipelineEntry, ctx : Core::BuildContext) : Array(Core::WorkUnit)
-        source_path = ctx.resolve_source(pipeline.source)
+        source_path = ctx.resolve_pipeline_source(pipeline)
         files = Helpers.collect_matching_files(source_path, DEFAULT_GLOBS, pipeline.match, pipeline.exclude)
         out_base = ctx.resolve_output(pipeline.output)
-        out_fmt = Luster::Format.parse(pipeline.option_string("format") || "png")
+        out_fmt = Strata.parse_output_format(pipeline.option_string("format") || "png")
 
         files.map do |input_path|
           rel_path = File.file?(source_path) ? File.basename(input_path) : Helpers.relative_posix(input_path, source_path)
@@ -115,7 +124,7 @@ module Geode
         report = Strata::Checker.run([out_path], cfg)
         report.issues.map do |issue|
           Core::Diagnostic.new(
-            severity: Core::Severity.parse(issue.severity),
+            severity: Core::Severity.parse(issue.severity.label),
             provider: name,
             pipeline: unit.pipeline.name,
             path: issue.path,
@@ -132,7 +141,7 @@ module Geode
         return [] of Core::AssetRecord unless File.file?(out_path)
 
         info = Strata.inspect_file(out_path)
-        ram_bytes = info.width.to_i64 * info.height.to_i64 * 4_i64
+        ram_bytes = estimate_2d_vram_bytes(out_path, info, ctx)
         [
           Core::AssetRecord.new(
             path: out_path,
@@ -145,7 +154,8 @@ module Geode
             width: info.width,
             height: info.height,
             mip_levels: info.mip_levels,
-            format: info.format.label
+            format: info.format.label,
+            meta: {"has_alpha" => info.has_alpha?.to_s}
           ),
         ]
       rescue ex : Strata::Error | Luster::Error
@@ -159,29 +169,63 @@ module Geode
           max_size: pipeline.option_int("max_size"),
           width: pipeline.option_int("width"),
           height: pipeline.option_int("height"),
+          scale: pipeline.option_float("scale"),
           filter: pipeline.option_string("filter") || "lanczos",
           trim: pipeline.option_bool("trim") == true,
           alpha_threshold: (pipeline.option_float("alpha_threshold") || 0.0).to_f32,
           bleed: pipeline.option_bool("bleed") == true,
           bleed_radius: pipeline.option_int("bleed_radius") || 4,
-          pot: pipeline.option_bool("pot") == true
+          pot: pipeline.option_bool("pot") == true,
+          pot_mode: pipeline.option_string("pot_mode") || "stretch",
+          margin: pipeline.option_int("margin") || 0,
+          premultiply_alpha: pipeline.option_bool("premultiply_alpha") == true
         )
       end
 
       private def build_check_config(pipeline : Manifest::PipelineEntry, ctx : Core::BuildContext) : Strata::Checker::Config
+        expect_premult = pipeline.option_bool("premultiply_alpha") == true ? true : nil
         Strata::Checker::Config.new(
           max_width: pipeline.budget_int("max_width"),
           max_height: pipeline.budget_int("max_height"),
+          min_width: pipeline.budget_int("min_width"),
+          min_height: pipeline.budget_int("min_height"),
           max_size: pipeline.budget_int("max_size"),
           max_file_size: parse_optional_bytes(pipeline.budgets["max_file_size"]?),
           max_ram_bytes: parse_optional_bytes(pipeline.budgets["max_ram"]?),
           require_pot: pipeline.budget_bool("require_pot") == true,
+          require_even_dimensions: pipeline.budget_bool("require_even_dimensions") == true,
           max_transparent_ratio: pipeline.budget_float("max_transparent_ratio"),
           max_wasted_margin_ratio: pipeline.budget_float("max_wasted_margin_ratio"),
           forbid_unused_alpha: pipeline.budget_bool("forbid_unused_alpha") == true,
+          forbid_fully_transparent: pipeline.budget_bool("forbid_fully_transparent") == true,
+          forbid_semitransparent: pipeline.budget_bool("forbid_semitransparent") == true,
           require_lossless: pipeline.budget_bool("require_lossless") == true,
           target: ctx.manifest.target,
-          strict: ctx.strict? || (pipeline.budget_bool("strict") == true)
+          strict: ctx.strict? || (pipeline.budget_bool("strict") == true),
+          expect_premultiplied: expect_premult
+        )
+      end
+
+      private def estimate_2d_vram_bytes(path : String, info : Luster::ImageInfo, ctx : Core::BuildContext) : Int64
+        import_path = "#{path}.import"
+        vram_fmt : Luster::VramFormat? = nil
+        mipmaps = false
+
+        if File.file?(import_path)
+          parsed = Strata::Godot::ImportAuditor.parse(File.read(import_path))
+          if parsed.param("compress/mode") == "2"
+            vram_str = ctx.manifest.budgets.try(&.vram_format) || "bc7"
+            vram_fmt = Luster::VramFormat.parse(vram_str)
+          end
+          mipmaps = (parsed.param("mipmaps/generate") == "true")
+        end
+
+        Strata.estimate_vram_bytes(
+          info.width,
+          info.height,
+          has_alpha: info.has_alpha?,
+          vram_format: vram_fmt,
+          mipmaps: mipmaps
         )
       end
 

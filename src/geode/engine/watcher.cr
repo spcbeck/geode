@@ -191,9 +191,20 @@ module Geode
                 rebuild_only = affected
               end
 
+              if options.clean_stale? && !removed_paths.empty?
+                cleaned = clean_stale_outputs(config, expanded_manifest, profile, jobs, registry, cache)
+                if !cleaned.stale_files_removed.empty?
+                  stale_files_removed += cleaned.stale_files_removed.size
+                  unless quiet
+                    stdout.puts "[watch] Pruned #{cleaned.stale_files_removed.size} stale output(s)"
+                    stdout.flush
+                  end
+                end
+              end
+
               unless rebuild_only.try(&.empty?)
                 rebuild_ctx = build_context(config, expanded_manifest, profile, rebuild_only, jobs, options)
-                plan = Planner.plan(rebuild_ctx, registry)
+                plan = Planner.plan(rebuild_ctx, registry, defer_dependent_waves: true)
                 report = Executor.run(plan, rebuild_ctx, registry, target, cache, progress_io: progress_io)
 
                 rebuilds += 1
@@ -207,17 +218,6 @@ module Geode
                 if options.keep_going? && report.failed_units > 0
                   report.failures.each { |fail| stderr.puts "[watch] Unit failed (#{fail.unit_id}): #{fail.message}" }
                   stderr.flush
-                end
-              end
-
-              if options.clean_stale? && !removed_paths.empty?
-                cleaned = clean_stale_outputs(config, expanded_manifest, profile, jobs, registry, cache)
-                if !cleaned.stale_files_removed.empty?
-                  stale_files_removed += cleaned.stale_files_removed.size
-                  unless quiet
-                    stdout.puts "[watch] Pruned #{cleaned.stale_files_removed.size} stale output(s)"
-                    stdout.flush
-                  end
                 end
               end
             rescue ex : Error | File::Error
@@ -293,7 +293,7 @@ module Geode
         cache : CacheStore,
       ) : CleanReport
         full_ctx = Core::BuildContext.new(manifest: config, manifest_path: manifest_path, profile: profile, only: nil, jobs: jobs)
-        full_plan = Planner.plan(full_ctx, registry)
+        full_plan = Planner.plan(full_ctx, registry, defer_dependent_waves: true)
         ledger = cache.load_ledger
         active_outputs = Set(String).new
 
@@ -301,6 +301,26 @@ module Geode
           unit.expected_outputs.each { |path| active_outputs << File.expand_path(path) }
           if recorded = ledger.units[unit.id]?
             recorded.each { |path| active_outputs << File.expand_path(path) }
+          end
+        end
+        full_plan.waves.each do |wave|
+          wave.pipelines.each do |pipeline|
+            next if pipeline.depends_on.empty?
+            begin
+              units = registry.fetch(pipeline.provider).discover(pipeline, full_ctx)
+              units.each do |unit|
+                unit.expected_outputs.each { |path| active_outputs << File.expand_path(path) }
+                if recorded = ledger.units[unit.id]?
+                  recorded.each { |path| active_outputs << File.expand_path(path) }
+                end
+              end
+            rescue ProviderError
+              prefix = "#{pipeline.name}:"
+              ledger.units.each do |uid, paths|
+                next unless uid.starts_with?(prefix)
+                paths.each { |path| active_outputs << File.expand_path(path) }
+              end
+            end
           end
         end
 
@@ -324,11 +344,22 @@ module Geode
 
         config.pipelines.each do |pipeline|
           next if only && !only.includes?(pipeline.name)
-          src = File.expand_path(ctx.resolve_source(pipeline.source))
+          src = File.expand_path(ctx.resolve_pipeline_source(pipeline))
 
           hit = changed_paths.any? do |changed_file|
             expanded = File.expand_path(changed_file)
             expanded == src || expanded.starts_with?(src + File::SEPARATOR)
+          end
+          unless hit
+            ["anim_config", "nine_slice_config"].each do |opt_key|
+              if rel = pipeline.option_string(opt_key)
+                sidecar = File.expand_path(rel, ctx.base_dir)
+                if changed_paths.any? { |c| File.expand_path(c) == sidecar }
+                  hit = true
+                  break
+                end
+              end
+            end
           end
           direct << pipeline.name if hit
         end
@@ -362,13 +393,27 @@ module Geode
         snap = {} of String => FileStamp
         record_file_stamp(snap, manifest_path)
 
+        if cfg_path = config.godot.try(&.import_config)
+          record_file_stamp(snap, File.expand_path(cfg_path, ctx.base_dir))
+        end
+        if imports = config.imports
+          (imports.luster_manifests + imports.chime_manifests + imports.facet_pipelines + imports.facet_budgets).each do |rel|
+            record_file_stamp(snap, File.expand_path(rel, ctx.base_dir))
+          end
+        end
+
         config.pipelines.each do |pipeline|
           next if only && !only.includes?(pipeline.name)
-          src = File.expand_path(ctx.resolve_source(pipeline.source))
+          src = File.expand_path(ctx.resolve_pipeline_source(pipeline))
           if File.file?(src)
             record_file_stamp(snap, src)
           elsif Dir.exists?(src)
             walk_source_stamps(src, snap)
+          end
+          ["anim_config", "nine_slice_config"].each do |opt_key|
+            if rel = pipeline.option_string(opt_key)
+              record_file_stamp(snap, File.expand_path(rel, ctx.base_dir))
+            end
           end
         end
 

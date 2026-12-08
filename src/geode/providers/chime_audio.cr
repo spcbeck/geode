@@ -4,7 +4,11 @@ module Geode
   module Providers
     # Built-in game audio cooker and validator backed in-process by the `chime` shard.
     class ChimeAudio < Provider
-      DEFAULT_GLOBS = ["**/*.wav", "**/*.ogg"]
+      {% if flag?(:with_mpg123) %}
+        DEFAULT_GLOBS = ["**/*.wav", "**/*.wave", "**/*.ogg", "**/*.oga", "**/*.flac", "**/*.aiff", "**/*.aif", "**/*.aifc", "**/*.mp3"]
+      {% else %}
+        DEFAULT_GLOBS = ["**/*.wav", "**/*.wave", "**/*.ogg", "**/*.oga", "**/*.flac", "**/*.aiff", "**/*.aif", "**/*.aifc"]
+      {% end %}
 
       KNOWN_OPTIONS = Set{
         "format",
@@ -12,17 +16,25 @@ module Geode
         "bit_depth",
         "mono",
         "channels",
+        "auto_mono",
         "sample_rate",
+        "highpass_hz",
         "remove_dc",
         "trim_silence",
         "trim_threshold_db",
         "trim_pad_ms",
         "trim_fade_ms",
+        "fade_in_ms",
+        "fade_out_ms",
         "loop_crossfade_ms",
         "auto_loop_crossfade_ms",
         "target_lufs",
         "target_peak_db",
         "ceiling_db",
+        "no_limiter",
+        "dither",
+        "preserve_loop_markers",
+        "verify_encoded",
       }
 
       KNOWN_BUDGETS = Set{
@@ -34,12 +46,19 @@ module Geode
         "channels",
         "require_mono",
         "max_peak_db",
+        "max_true_peak_dbtp",
         "min_lufs",
         "max_lufs",
         "min_rms_db",
         "max_rms_db",
         "forbid_clipping",
         "max_dc_offset",
+        "max_leading_silence_ms",
+        "max_trailing_silence_ms",
+        "forbid_fake_stereo",
+        "min_stereo_correlation",
+        "max_loop_seam_db",
+        "max_lra_lu",
         "strict",
       }
 
@@ -60,10 +79,13 @@ module Geode
       end
 
       def discover(pipeline : Manifest::PipelineEntry, ctx : Core::BuildContext) : Array(Core::WorkUnit)
-        source_path = ctx.resolve_source(pipeline.source)
+        source_path = ctx.resolve_pipeline_source(pipeline)
         files = Helpers.collect_matching_files(source_path, DEFAULT_GLOBS, pipeline.match, pipeline.exclude)
         out_base = ctx.resolve_output(pipeline.output)
         out_fmt = Chime::Format.parse(pipeline.option_string("format") || "ogg")
+        unless out_fmt.writable?
+          raise ProviderError.new("chime.audio output format '#{out_fmt.label}' for pipeline '#{pipeline.name}' is read-only (expected ogg, wav, or aiff)")
+        end
 
         files.map do |input_path|
           rel_path = File.file?(source_path) ? File.basename(input_path) : Helpers.relative_posix(input_path, source_path)
@@ -122,9 +144,15 @@ module Geode
 
         cfg = build_check_config(unit.pipeline, ctx)
         report = Chime::Checker.run([out_path], cfg)
+        eff_strict = ctx.strict? || (unit.pipeline.budget_bool("strict") == true)
         report.issues.map do |issue|
+          sev = if eff_strict && issue.severity.warning?
+                  Core::Severity::Error
+                else
+                  Core::Severity.parse(issue.severity.label)
+                end
           Core::Diagnostic.new(
-            severity: Core::Severity.parse(issue.severity),
+            severity: sev,
             provider: name,
             pipeline: unit.pipeline.name,
             path: issue.path,
@@ -141,6 +169,20 @@ module Geode
         return [] of Core::AssetRecord unless File.file?(out_path)
 
         info = Chime.inspect_file(out_path)
+        stem = File.basename(out_path, File.extname(out_path)).downcase
+        has_loop = !info.loop_region.nil? || stem.ends_with?("_loop")
+        meta = {
+          "sample_rate"       => info.sample_rate.to_s,
+          "channels"          => info.channels.to_s,
+          "bit_depth"         => info.bit_depth.to_s,
+          "duration_sec"      => info.duration_sec.round(4).to_s,
+          "decoded_ram_bytes" => info.decoded_ram_bytes.to_s,
+          "has_loop"          => has_loop.to_s,
+        }
+        if br = info.bitrate_bps
+          meta["bitrate_bps"] = br.to_s
+        end
+
         [
           Core::AssetRecord.new(
             path: out_path,
@@ -149,15 +191,10 @@ module Geode
             pipeline: unit.pipeline.name,
             category: "audio",
             disk_bytes: info.file_size,
-            format: info.format,
+            format: info.format.label,
             audio_ram_bytes: info.decoded_ram_bytes,
             duration_sec: info.duration_sec.round(4),
-            meta: {
-              "sample_rate"       => info.sample_rate.to_s,
-              "channels"          => info.channels.to_s,
-              "duration_sec"      => info.duration_sec.round(4).to_s,
-              "decoded_ram_bytes" => info.decoded_ram_bytes.to_s,
-            }
+            meta: meta
           ),
         ]
       rescue ex : Chime::Error
@@ -173,6 +210,9 @@ module Geode
                    else
                      pipeline.option_int("channels")
                    end
+        no_limiter = (pipeline.option_bool("no_limiter") == true) ||
+                     (pipeline.options.has_key?("ceiling_db") && pipeline.options["ceiling_db"].raw.nil?)
+        ceiling_db = no_limiter ? nil : (pipeline.option_float("ceiling_db") || -1.0)
 
         Chime::CookOptions.new(
           format: fmt,
@@ -180,16 +220,23 @@ module Geode
           bit_depth: bit_depth,
           sample_rate: pipeline.option_int("sample_rate"),
           channels: channels,
+          auto_mono: pipeline.option_bool("auto_mono") == true,
+          highpass_hz: pipeline.option_float("highpass_hz"),
           remove_dc: pipeline.option_bool("remove_dc").nil? ? true : (pipeline.option_bool("remove_dc") == true),
           trim_silence: pipeline.option_bool("trim_silence") == true,
           trim_threshold_db: pipeline.option_float("trim_threshold_db") || -60.0,
           trim_pad_ms: pipeline.option_float("trim_pad_ms") || 10.0,
           trim_fade_ms: pipeline.option_float("trim_fade_ms") || 5.0,
+          fade_in_ms: pipeline.option_float("fade_in_ms"),
+          fade_out_ms: pipeline.option_float("fade_out_ms"),
           loop_crossfade_ms: pipeline.option_float("loop_crossfade_ms"),
           auto_loop_crossfade_ms: pipeline.option_float("auto_loop_crossfade_ms"),
           target_lufs: pipeline.option_float("target_lufs"),
           target_peak_db: pipeline.option_float("target_peak_db"),
-          ceiling_db: pipeline.option_float("ceiling_db").nil? ? -1.0 : pipeline.option_float("ceiling_db")
+          ceiling_db: ceiling_db,
+          dither: pipeline.option_bool("dither") == true,
+          preserve_loop_markers: pipeline.option_bool("preserve_loop_markers").nil? ? true : (pipeline.option_bool("preserve_loop_markers") == true),
+          verify_encoded: pipeline.option_bool("verify_encoded").nil? ? true : (pipeline.option_bool("verify_encoded") == true)
         )
       end
 
@@ -203,13 +250,20 @@ module Geode
           expected_channels: pipeline.budget_int("channels"),
           require_mono: pipeline.budget_bool("require_mono") == true,
           max_peak_db: pipeline.budget_float("max_peak_db"),
+          max_true_peak_dbtp: pipeline.budget_float("max_true_peak_dbtp"),
           min_lufs: pipeline.budget_float("min_lufs"),
           max_lufs: pipeline.budget_float("max_lufs"),
           min_rms_db: pipeline.budget_float("min_rms_db"),
           max_rms_db: pipeline.budget_float("max_rms_db"),
           forbid_clipping: pipeline.budget_bool("forbid_clipping") == true,
           max_dc_offset: pipeline.budget_float("max_dc_offset"),
-          target: ctx.manifest.target,
+          max_leading_silence_ms: pipeline.budget_float("max_leading_silence_ms"),
+          max_trailing_silence_ms: pipeline.budget_float("max_trailing_silence_ms"),
+          forbid_fake_stereo: pipeline.budget_bool("forbid_fake_stereo") == true,
+          min_stereo_correlation: pipeline.budget_float("min_stereo_correlation"),
+          max_loop_seam_db: pipeline.budget_float("max_loop_seam_db"),
+          max_lra_lu: pipeline.budget_float("max_lra_lu"),
+          target: ctx.manifest.target == "godot4" ? Chime::Target::Godot4 : nil,
           strict: ctx.strict? || (pipeline.budget_bool("strict") == true)
         )
       end

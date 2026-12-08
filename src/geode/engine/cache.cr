@@ -28,11 +28,13 @@ module Geode
       property version : Int32
       property units : Hash(String, Array(String))
       property tracked_files : Array(String)
+      property pipeline_hashes : Hash(String, String) = {} of String => String
 
       def initialize(
         @version : Int32 = 1,
         @units : Hash(String, Array(String)) = {} of String => Array(String),
         @tracked_files : Array(String) = [] of String,
+        @pipeline_hashes : Hash(String, String) = {} of String => String,
       )
       end
     end
@@ -166,7 +168,10 @@ module Geode
         atomic_write(ledger_path, ledger.to_json.to_slice)
       end
 
-      def record_outputs(unit_outputs : Hash(String, Array(String))) : Nil
+      def record_outputs(
+        unit_outputs : Hash(String, Array(String)),
+        pipeline_hashes : Hash(String, String)? = nil,
+      ) : Nil
         ledger = load_ledger
         tracked = Set(String).new(ledger.tracked_files)
 
@@ -174,6 +179,10 @@ module Geode
           expanded = paths.map { |path| File.expand_path(path) }.uniq!
           ledger.units[unit_id] = expanded
           expanded.each { |path| tracked << path }
+        end
+
+        if hashes = pipeline_hashes
+          hashes.each { |k, v| ledger.pipeline_hashes[k] = v }
         end
 
         ledger.tracked_files = tracked.to_a.sort!

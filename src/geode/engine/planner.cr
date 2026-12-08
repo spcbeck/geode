@@ -32,7 +32,11 @@ module Geode
 
     # Discovers `WorkUnit`s across topological waves for a `BuildContext`.
     module Planner
-      def self.plan(ctx : Core::BuildContext, registry : Providers::Registry) : BuildPlan
+      def self.plan(
+        ctx : Core::BuildContext,
+        registry : Providers::Registry,
+        defer_dependent_waves : Bool = false,
+      ) : BuildPlan
         raw_waves = Manifest::Loader.topological_order(ctx.manifest.pipelines)
         only = ctx.only
 
@@ -45,6 +49,7 @@ module Geode
 
           units = [] of Core::WorkUnit
           selected.each do |pipeline|
+            next if defer_dependent_waves && !pipeline.depends_on.empty?
             provider = registry.fetch(pipeline.provider)
             units.concat(provider.discover(pipeline, ctx))
           end

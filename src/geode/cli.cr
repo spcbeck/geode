@@ -209,7 +209,7 @@ module Geode
 
       target = Targets.resolve(config.target)
       cache = Engine::CacheStore.new(ctx.cache_dir)
-      plan = Engine::Planner.plan(ctx, registry)
+      plan = Engine::Planner.plan(ctx, registry, defer_dependent_waves: true)
       progress_io = (verbose && !json_output) ? stdout : nil
       report = Engine::Executor.run(plan, ctx, registry, target, cache, progress_io: progress_io)
 
@@ -580,10 +580,23 @@ module Geode
       active_outputs = Set(String).new
       if clean_stale
         registry = Geode.default_registry
-        plan = Engine::Planner.plan(ctx, registry)
+        plan = Engine::Planner.plan(ctx, registry, defer_dependent_waves: true)
         ledger = cache.load_ledger
 
-        plan.all_units.each do |unit|
+        units = [] of Core::WorkUnit
+        plan.waves.each do |wave|
+          units.concat(wave.units)
+          wave.pipelines.each do |pipeline|
+            next if pipeline.depends_on.empty?
+            begin
+              units.concat(registry.fetch(pipeline.provider).discover(pipeline, ctx))
+            rescue ProviderError
+              # Dependent pipeline output directory has not been cooked yet.
+            end
+          end
+        end
+
+        units.each do |unit|
           unit.expected_outputs.each { |path| active_outputs << File.expand_path(path) }
           if recorded = ledger.units[unit.id]?
             recorded.each { |path| active_outputs << File.expand_path(path) }

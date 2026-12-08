@@ -49,6 +49,21 @@ module Geode
         results
       end
 
+      def self.filter_files_by_globs(
+        files : Array(String),
+        base_dir : String,
+        default_globs : Array(String),
+        match_globs : Array(String)? = nil,
+        exclude_globs : Array(String)? = nil,
+      ) : Array(String)
+        effective_match = (match_globs && !match_globs.empty?) ? match_globs : default_globs
+        effective_exclude = exclude_globs || [] of String
+        files.select do |file_path|
+          rel = relative_posix(file_path, base_dir)
+          matches_filters?(rel, effective_match, effective_exclude)
+        end
+      end
+
       def self.relative_posix(path : String, root : String) : String
         rel = Path[File.expand_path(path)].relative_to(File.expand_path(root)).to_s.gsub('\\', '/')
         rel == "." ? "" : rel

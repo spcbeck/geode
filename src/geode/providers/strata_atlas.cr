@@ -23,17 +23,41 @@ module Geode
         "emit_json",
         "emit_godot_atlas",
         "emit_godot_sprite_frames",
+        "godot_filter_clip",
+        "anim_config",
+        "preserve_subdirs",
+        "heuristic",
+        "compact",
+        "deduplicate",
+        "allow_rotation",
+        "clean_stale",
+        "debug_overlay",
         "fps",
+        "nine_slice_config",
+        "tile_width",
+        "tile_height",
+        "columns",
+        "rows",
+        "sheet_margin",
+        "sheet_spacing",
+        "sheet_prefix",
+        "skip_empty",
       }
 
       KNOWN_BUDGETS = Set{
         "max_width",
         "max_height",
+        "min_width",
+        "min_height",
         "max_size",
         "max_file_size",
         "max_ram",
         "require_pot",
+        "require_even_dimensions",
         "require_lossless",
+        "forbid_fully_transparent",
+        "max_pages",
+        "min_fill_ratio",
         "strict",
       }
 
@@ -54,13 +78,13 @@ module Geode
       end
 
       def discover(pipeline : Manifest::PipelineEntry, ctx : Core::BuildContext) : Array(Core::WorkUnit)
-        source_path = ctx.resolve_source(pipeline.source)
+        source_path = ctx.resolve_pipeline_source(pipeline)
         files = Helpers.collect_matching_files(source_path, DEFAULT_GLOBS, pipeline.match, pipeline.exclude)
         return [] of Core::WorkUnit if files.empty?
 
         atlas_name = pipeline.option_string("name") || pipeline.name
         out_dir = File.expand_path(ctx.resolve_output(pipeline.output))
-        out_fmt = Luster::Format.parse(pipeline.option_string("format") || "png")
+        out_fmt = Strata.parse_output_format(pipeline.option_string("format") || "png")
         expected = [File.join(out_dir, "#{atlas_name}_0#{out_fmt.extension}")]
 
         [
@@ -84,25 +108,45 @@ module Geode
 
       def fingerprint(unit : Core::WorkUnit, ctx : Core::BuildContext) : String
         rel_out = Helpers.relative_posix(unit.output_dir, ctx.res_root)
-        "strata.atlas|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|target=#{ctx.manifest.target}|rel_out=#{rel_out}"
+        anim_hash = sidecar_hash(unit.pipeline.option_string("anim_config"), ctx)
+        ns_hash = sidecar_hash(unit.pipeline.option_string("nine_slice_config"), ctx)
+        "strata.atlas|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|target=#{ctx.manifest.target}|rel_out=#{rel_out}|anim_cfg=#{anim_hash}|ns_cfg=#{ns_hash}"
       end
 
       def cook(unit : Core::WorkUnit, ctx : Core::BuildContext) : Core::CookOutcome
         started = Time.instant
-        source_dir = unit.meta["source_dir"]
-        inputs = unit.inputs.map do |path|
-          stem = if File.file?(source_dir)
-                   File.basename(path, File.extname(path))
-                 else
-                   rel = Helpers.relative_posix(path, source_dir)
-                   rel.sub(/\.[^.\/]+\z/, "")
-                 end
-          img = Luster.read(path, color_space: Luster::ColorSpace::SRGB)
-          {stem, img}
-        end
-
+        p = unit.pipeline
         opts = build_pack_options(unit, ctx)
-        result = Strata::Atlas::Packer.pack(inputs, opts)
+        has_slice_opts = !(p.option_int("tile_width").nil? && p.option_int("tile_height").nil? &&
+                           p.option_int("columns").nil? && p.option_int("rows").nil?)
+
+        result = if unit.inputs.size == 1 && has_slice_opts
+                   slice_opts = Strata::Transforms::Slice::SliceOptions.new(
+                     tile_width: p.option_int("tile_width"),
+                     tile_height: p.option_int("tile_height"),
+                     columns: p.option_int("columns"),
+                     rows: p.option_int("rows"),
+                     margin: p.option_int("sheet_margin") || 0,
+                     spacing: p.option_int("sheet_spacing") || 0,
+                     prefix: p.option_string("sheet_prefix"),
+                     skip_empty: p.option_bool("skip_empty").nil? ? true : (p.option_bool("skip_empty") == true)
+                   )
+                   Strata::Atlas::Packer.pack_sheet(unit.inputs[0], slice_opts, opts)
+                 else
+                   source_dir = unit.meta["source_dir"]
+                   is_single = File.file?(source_dir)
+                   inputs = Strata::Parallel.map(unit.inputs, jobs: ctx.jobs) do |path|
+                     stem = if is_single
+                              File.basename(path, File.extname(path))
+                            else
+                              rel = Helpers.relative_posix(path, source_dir)
+                              rel.sub(/\.[^.\/]+\z/, "")
+                            end
+                     img = Luster.read(path, color_space: Luster::ColorSpace::SRGB)
+                     {stem, img}
+                   end
+                   Strata::Atlas::Packer.pack(inputs, opts)
+                 end
 
         artifacts = [] of Core::Artifact
         result.page_paths.each do |page_path|
@@ -113,6 +157,9 @@ module Geode
         end
         result.resource_paths.each do |res_path|
           artifacts << Helpers.build_artifact(res_path, name, unit.pipeline.name, ctx, kind: "resource")
+        end
+        result.debug_paths.each do |dbg_path|
+          artifacts << Helpers.build_artifact(dbg_path, name, unit.pipeline.name, ctx, kind: "debug")
         end
 
         warnings = result.warnings.map do |msg|
@@ -133,14 +180,18 @@ module Geode
       end
 
       def check(unit : Core::WorkUnit, ctx : Core::BuildContext) : Array(Core::Diagnostic)
-        pages = existing_page_paths(unit)
-        return [] of Core::Diagnostic if pages.empty?
-
         cfg = build_check_config(unit.pipeline, ctx)
-        report = Strata::Checker.run(pages, cfg)
+        manifest_path = File.join(unit.output_dir, "#{unit.meta["atlas_name"]}.json")
+        report = if File.file?(manifest_path)
+                   Strata::Checker.check_atlas_manifest(manifest_path, cfg)
+                 else
+                   pages = existing_page_paths(unit)
+                   return [] of Core::Diagnostic if pages.empty?
+                   Strata::Checker.run(pages, cfg)
+                 end
         report.issues.map do |issue|
           Core::Diagnostic.new(
-            severity: Core::Severity.parse(issue.severity),
+            severity: Core::Severity.parse(issue.severity.label),
             provider: name,
             pipeline: unit.pipeline.name,
             path: issue.path,
@@ -153,9 +204,25 @@ module Geode
       end
 
       def inspect(unit : Core::WorkUnit, ctx : Core::BuildContext) : Array(Core::AssetRecord)
-        existing_page_paths(unit).map do |page_path|
+        manifest_path = File.join(unit.output_dir, "#{unit.meta["atlas_name"]}.json")
+        manifest = Strata::Atlas::Packer.read_manifest(manifest_path)
+        pages = existing_page_paths(unit)
+
+        pages.map_with_index do |page_path, idx|
           info = Strata.inspect_file(page_path)
-          ram_bytes = info.width.to_i64 * info.height.to_i64 * 4_i64
+          ram_bytes = estimate_2d_vram_bytes(page_path, info, ctx)
+          meta = {} of String => String
+          if manifest
+            page_info = manifest.pages.find { |page| page.index == idx } || manifest.pages[idx]?
+            meta["page_index"] = (page_info ? page_info.index : idx).to_s
+            meta["page_count"] = manifest.pages.size.to_s
+            meta["deduplicated_count"] = manifest.deduplicated_count.to_s
+            if page_info
+              meta["sprite_count"] = page_info.sprite_count.to_s
+              meta["fill_ratio"] = page_info.fill_ratio.to_s
+            end
+          end
+
           Core::AssetRecord.new(
             path: page_path,
             logical_path: ctx.logical_path(page_path),
@@ -167,7 +234,8 @@ module Geode
             width: info.width,
             height: info.height,
             mip_levels: info.mip_levels,
-            format: info.format.label
+            format: info.format.label,
+            meta: meta
           )
         end
       rescue ex : Strata::Error | Luster::Error
@@ -177,6 +245,14 @@ module Geode
       private def existing_page_paths(unit : Core::WorkUnit) : Array(String)
         return [] of String unless Dir.exists?(unit.output_dir)
         atlas_name = unit.meta["atlas_name"]
+        manifest_path = File.join(unit.output_dir, "#{atlas_name}.json")
+        if manifest = Strata::Atlas::Packer.read_manifest(manifest_path)
+          return manifest.pages.compact_map do |page|
+            resolved = File.expand_path(page.path, unit.output_dir)
+            File.file?(resolved) ? resolved : nil
+          end
+        end
+
         prefix = "#{atlas_name}_"
         Dir.children(unit.output_dir).sort!.compact_map do |entry|
           next unless entry.starts_with?(prefix)
@@ -192,6 +268,21 @@ module Geode
 
       private def build_pack_options(unit : Core::WorkUnit, ctx : Core::BuildContext) : Strata::Atlas::PackOptions
         p = unit.pipeline
+        heuristic = if h = p.option_string("heuristic")
+                      Strata::Atlas::Heuristic.parse(h)
+                    else
+                      Strata::Atlas::Heuristic::Best
+                    end
+
+        anim_configs = if anim_rel = p.option_string("anim_config")
+                         anim_abs = File.expand_path(anim_rel, ctx.base_dir)
+                         Strata::Godot::AtlasEmitter.load_animation_configs(anim_abs)
+                       end
+        ns_configs = if ns_rel = p.option_string("nine_slice_config")
+                       ns_abs = File.expand_path(ns_rel, ctx.base_dir)
+                       Strata::Godot::AtlasEmitter.load_nine_slice_configs(ns_abs)
+                     end
+
         Strata::Atlas::PackOptions.new(
           output_dir: unit.output_dir,
           name: unit.meta["atlas_name"],
@@ -204,11 +295,22 @@ module Geode
           bleed: p.option_bool("bleed").nil? ? true : (p.option_bool("bleed") == true),
           bleed_radius: p.option_int("bleed_radius") || 4,
           pot: p.option_bool("pot") == true,
-          format: Luster::Format.parse(p.option_string("format") || "png"),
+          format: Strata.parse_output_format(p.option_string("format") || "png"),
           quality: p.option_int("quality") || 90,
           emit_json: p.option_bool("emit_json").nil? ? true : (p.option_bool("emit_json") == true),
           emit_godot_atlas: p.option_bool("emit_godot_atlas") == true,
           emit_godot_sprite_frames: p.option_bool("emit_godot_sprite_frames") == true,
+          preserve_subdirs: p.option_bool("preserve_subdirs") == true,
+          godot_filter_clip: p.option_bool("godot_filter_clip") == true,
+          animation_configs: anim_configs,
+          nine_slice_configs: ns_configs,
+          heuristic: heuristic,
+          compact: p.option_bool("compact").nil? ? true : (p.option_bool("compact") == true),
+          deduplicate: p.option_bool("deduplicate").nil? ? true : (p.option_bool("deduplicate") == true),
+          allow_rotation: p.option_bool("allow_rotation") == true,
+          clean_stale: p.option_bool("clean_stale").nil? ? true : (p.option_bool("clean_stale") == true),
+          debug_overlay: p.option_bool("debug_overlay") == true,
+          jobs: ctx.jobs,
           fps: p.option_float("fps") || 12.0,
           res_root: ctx.manifest.target == "godot4" ? ctx.res_root : nil
         )
@@ -218,13 +320,49 @@ module Geode
         Strata::Checker::Config.new(
           max_width: pipeline.budget_int("max_width"),
           max_height: pipeline.budget_int("max_height"),
+          min_width: pipeline.budget_int("min_width"),
+          min_height: pipeline.budget_int("min_height"),
           max_size: pipeline.budget_int("max_size"),
           max_file_size: parse_optional_bytes(pipeline.budgets["max_file_size"]?),
           max_ram_bytes: parse_optional_bytes(pipeline.budgets["max_ram"]?),
           require_pot: pipeline.budget_bool("require_pot") == true,
+          require_even_dimensions: pipeline.budget_bool("require_even_dimensions") == true,
           require_lossless: pipeline.budget_bool("require_lossless") == true,
+          forbid_fully_transparent: pipeline.budget_bool("forbid_fully_transparent") == true,
+          max_pages: pipeline.budget_int("max_pages"),
+          min_fill_ratio: pipeline.budget_float("min_fill_ratio"),
           target: ctx.manifest.target,
-          strict: ctx.strict? || (pipeline.budget_bool("strict") == true)
+          strict: ctx.strict? || (pipeline.budget_bool("strict") == true),
+          is_atlas: true
+        )
+      end
+
+      private def sidecar_hash(rel_path : String?, ctx : Core::BuildContext) : String
+        return "" unless rel_path
+        abs = File.expand_path(rel_path, ctx.base_dir)
+        File.file?(abs) ? Engine::CacheStore.hash_file(abs) : "missing"
+      end
+
+      private def estimate_2d_vram_bytes(path : String, info : Luster::ImageInfo, ctx : Core::BuildContext) : Int64
+        import_path = "#{path}.import"
+        vram_fmt : Luster::VramFormat? = nil
+        mipmaps = false
+
+        if File.file?(import_path)
+          parsed = Strata::Godot::ImportAuditor.parse(File.read(import_path))
+          if parsed.param("compress/mode") == "2"
+            vram_str = ctx.manifest.budgets.try(&.vram_format) || "bc7"
+            vram_fmt = Luster::VramFormat.parse(vram_str)
+          end
+          mipmaps = (parsed.param("mipmaps/generate") == "true")
+        end
+
+        Strata.estimate_vram_bytes(
+          info.width,
+          info.height,
+          has_alpha: info.has_alpha?,
+          vram_format: vram_fmt,
+          mipmaps: mipmaps
         )
       end
 
