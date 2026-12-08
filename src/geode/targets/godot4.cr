@@ -239,7 +239,8 @@ module Geode
           )
         end
 
-        run_semantic_import_audit(ctx, effective_strict, diagnostics)
+        effective_cfg = in_memory_cfg || cfg_path.try { |path| Facet::GodotImports.load_config(path) }
+        run_semantic_import_audit(ctx, effective_strict, diagnostics, effective_cfg)
 
         passed = diagnostics.none?(&.error?) && (!effective_strict || diagnostics.none?(&.warning?))
         GodotImportsOutcome.new(
@@ -396,6 +397,7 @@ module Geode
         when "color", "3d_color"   then "3d_color"
         when "ui", "2d", "2d_ui"   then "2d_ui"
         when "auto", "3d_auto"     then "3d_auto"
+        when "ignore"              then "ignore"
         else                            kind
         end
       end
@@ -404,6 +406,7 @@ module Geode
         ctx : Core::BuildContext,
         strict : Bool,
         diagnostics : Array(Core::Diagnostic),
+        import_cfg : Facet::GodotImports::GodotImportConfigFile? = nil,
       ) : Nil
         strata_outputs = ctx.manifest.pipelines.compact_map do |pipeline|
           next unless pipeline.provider.in?("strata.sprite", "strata.atlas")
@@ -419,12 +422,15 @@ module Geode
           import_path = "#{img_path}.import"
           next unless File.file?(import_path)
 
-          info = Luster.inspect_file(img_path)
           matched_strata = strata_outputs.select do |(out_dir, _)|
             img_path == out_dir || img_path.starts_with?(out_dir + File::SEPARATOR)
           end
+          rule_kind = resolve_image_rule_kind(img_path, ctx, import_cfg)
+          next if matched_strata.empty? && rule_kind.in?("excluded", "ignore")
 
-          if !matched_strata.empty? || rule_is_2d?(img_path, ctx)
+          info = Luster.inspect_file(img_path)
+
+          if !matched_strata.empty? || rule_kind == "2d_ui"
             req_lossless = matched_strata.any?(&.[1])
             img = Luster.read(img_path, color_space: Luster::ColorSpace::SRGB)
             uses_transparency = Strata::Transforms::Trim.analyze(
@@ -477,16 +483,23 @@ module Geode
         )
       end
 
-      private def rule_is_2d?(img_path : String, ctx : Core::BuildContext) : Bool
-        rules_cfg = ctx.manifest.godot.try(&.import_rules)
-        return false unless rules_cfg
+      private def resolve_image_rule_kind(
+        img_path : String,
+        ctx : Core::BuildContext,
+        import_cfg : Facet::GodotImports::GodotImportConfigFile?,
+      ) : String?
+        return unless import_cfg
 
         rel_no_slash = Providers::Helpers.relative_posix("#{img_path}.import", ctx.res_root)
-        return false if rel_no_slash.starts_with?("..")
+        return if rel_no_slash.starts_with?("..")
         rel_posix = "/" + rel_no_slash.lstrip('/')
 
-        resolved_kind = normalize_kind(rules_cfg.defaults.try(&.kind))
-        if rules = rules_cfg.rules
+        if excludes = import_cfg.exclude
+          return "excluded" if excludes.any? { |pat| Facet::Glob.match?(pat, rel_posix) }
+        end
+
+        resolved_kind = normalize_kind(import_cfg.defaults.try(&.kind))
+        if rules = import_cfg.rules
           rules.each do |rule|
             if pat = rule.match
               if Facet::Glob.match?(pat, rel_posix)
@@ -498,7 +511,7 @@ module Geode
           end
         end
 
-        resolved_kind == "2d_ui"
+        resolved_kind
       end
 
       private def collect_res_media(root : String) : {Array(String), Array(String)}

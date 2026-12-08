@@ -4,6 +4,11 @@ All notable changes to `geode` are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-08
+
+### Fixed
+* Respect `2d_ui`, `ignore`, and `exclude` rules from external `godot.import_config` JSON files during Godot 4 semantic import auditing (`Targets::Godot4#resolve_image_rule_kind`).
+
 ## [0.3.0] - 2026-12-07
 
 ### Added

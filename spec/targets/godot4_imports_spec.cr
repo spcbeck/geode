@@ -457,4 +457,117 @@ describe "Godot 4 imports enforcement and auditing" do
       stderr_io.to_s.should contain("Unknown profile 'bogus'")
     end
   end
+
+  it "respects 2d_ui, ignore, and exclude rules from external godot.import_config JSON" do
+    with_temp_dir do |dir|
+      res_dir = File.join(dir, "game")
+      portraits_dir = File.join(res_dir, "assets", "textures", "portraits")
+      raw_lut_dir = File.join(res_dir, "core", "assets", "textures")
+      excluded_dir = File.join(res_dir, "assets", "textures", "excluded")
+      ships_dir = File.join(res_dir, "assets", "textures", "ships")
+      [portraits_dir, raw_lut_dir, excluded_dir, ships_dir].each { |sub_dir| FileUtils.mkdir_p(sub_dir) }
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+      portrait_png = File.join(portraits_dir, "pilot.png")
+      write_solid_png(portrait_png, 512, 512, 0.2_f32, 0.4_f32, 0.8_f32)
+      portrait_imp = "#{portrait_png}.import"
+      File.write(portrait_imp, <<-IMP + "\n")
+        [remap]
+        importer="texture"
+
+        [params]
+        compress/mode=0
+        compress/normal_map=0
+        mipmaps/generate=false
+        process/size_limit=0
+        IMP
+
+      lut_png = File.join(raw_lut_dir, "raw_lut.png")
+      write_solid_png(lut_png, 512, 512, 0.1_f32, 0.2_f32, 0.3_f32)
+      File.write("#{lut_png}.import", <<-IMP + "\n")
+        [remap]
+        importer="texture"
+
+        [params]
+        compress/mode=0
+        compress/normal_map=0
+        mipmaps/generate=false
+        IMP
+
+      excluded_png = File.join(excluded_dir, "skip_me.png")
+      write_solid_png(excluded_png, 512, 512, 0.9_f32, 0.1_f32, 0.1_f32)
+      File.write("#{excluded_png}.import", <<-IMP + "\n")
+        [remap]
+        importer="texture"
+
+        [params]
+        compress/mode=0
+        compress/normal_map=0
+        mipmaps/generate=false
+        IMP
+
+      ship_png = File.join(ships_dir, "hull_albedo.png")
+      write_solid_png(ship_png, 512, 512, 0.5_f32, 0.5_f32, 0.5_f32)
+      File.write("#{ship_png}.import", <<-IMP + "\n")
+        [remap]
+        importer="texture"
+
+        [params]
+        compress/mode=2
+        compress/normal_map=0
+        mipmaps/generate=true
+        process/size_limit=0
+        IMP
+
+      import_cfg_path = File.join(dir, "godot_imports.json")
+      File.write(import_cfg_path, <<-JSON)
+        {
+          "exclude": ["/assets/textures/excluded/**"],
+          "rules": [
+            {"match": "/core/assets/textures/**", "kind": "ignore"},
+            {"match": "**/assets/textures/portraits/**", "kind": "2d_ui"},
+            {"match": "**/assets/textures/ships/**", "kind": "3d_auto", "max_size": 2048}
+          ]
+        }
+        JSON
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        pipelines: []
+        godot:
+          import_config: ./godot_imports.json
+        YAML
+
+      stdout_io = IO::Memory.new
+      stderr_io = IO::Memory.new
+      code = Geode::CLI.run(["imports", "-m", manifest_path, "--check", "--strict", "--json"], stdout_io, stderr_io)
+      code.should eq(0), "Expected exit 0, got #{code} with output: #{stdout_io}"
+      check_json = JSON.parse(stdout_io.to_s)
+      check_json["diagnostics"].as_a.should be_empty
+
+      # Breaking the 2d_ui .import flags import_noncompliant and routes through Strata::Godot::ImportAuditor
+      File.write(portrait_imp, <<-IMP + "\n")
+        [remap]
+        importer="texture"
+
+        [params]
+        compress/mode=2
+        compress/normal_map=0
+        mipmaps/generate=true
+        process/size_limit=0
+        IMP
+
+      stdout_io.clear
+      code = Geode::CLI.run(["imports", "-m", manifest_path, "--check", "--strict", "--json"], stdout_io, stderr_io)
+      code.should eq(2)
+      broken_rules = JSON.parse(stdout_io.to_s)["diagnostics"].as_a.map(&.["rule"].as_s)
+      broken_rules.should contain("godot4.import_noncompliant")
+      broken_rules.should_not contain("godot4.missing_mipmaps")
+      broken_rules.should_not contain("godot4.uncompressed_vram")
+    end
+  end
 end
