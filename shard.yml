@@ -1,5 +1,5 @@
 name: geode
-version: 0.4.1
+version: 0.4.2
 authors:
   - Sean Beck <spbeck@gmail.com>
 
@@ -20,7 +20,7 @@ dependencies:
     version: ~> 0.3.2
   luster:
     github: spcbeck/luster
-    version: ~> 0.5.1
+    version: ~> 0.5.2
   chime:
     github: spcbeck/chime
     version: ~> 0.3.1

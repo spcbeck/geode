@@ -544,7 +544,7 @@ module Geode
             req_lossless = matched_strata.any?(&.[1])
             is_atlas = matched_strata.any?(&.[2])
             expect_premult = matched_strata.any?(&.[3]) ? true : nil
-            uses_transparency = if info.format.jpeg?
+            uses_transparency = if info.format.jpeg? || !info.has_alpha?
                                   false
                                 else
                                   img = Luster.read(img_path, color_space: Luster::ColorSpace::SRGB)

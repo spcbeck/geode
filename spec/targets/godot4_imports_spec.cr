@@ -563,4 +563,84 @@ describe "Godot 4 imports enforcement and auditing" do
       broken_rules.should_not contain("godot4.uncompressed_vram")
     end
   end
+
+  it "audits lossy VP8 .webp files and .webp.import sidecars without pixel decoding errors" do
+    with_temp_dir do |dir|
+      res_dir = File.join(dir, "game")
+      ships_dir = File.join(res_dir, "assets", "models", "ships")
+      ui_dir = File.join(res_dir, "assets", "ui")
+      FileUtils.mkdir_p(ships_dir)
+      FileUtils.mkdir_p(ui_dir)
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+      # Minimal valid RIFF/WEBP/VP8 lossy header (1024x1024 opaque)
+      vp8 = Bytes.new(30, 0_u8)
+      "RIFF".to_slice.copy_to(vp8[0, 4])
+      IO::ByteFormat::LittleEndian.encode(22_u32, vp8[4, 4])
+      "WEBP".to_slice.copy_to(vp8[8, 4])
+      "VP8 ".to_slice.copy_to(vp8[12, 4])
+      IO::ByteFormat::LittleEndian.encode(10_u32, vp8[16, 4])
+      vp8[23] = 0x9D_u8
+      vp8[24] = 0x01_u8
+      vp8[25] = 0x2A_u8
+      IO::ByteFormat::LittleEndian.encode(1024_u16, vp8[26, 2])
+      IO::ByteFormat::LittleEndian.encode(1024_u16, vp8[28, 2])
+
+      ship_webp = File.join(ships_dir, "fighter_hull_albedo.webp")
+      File.write(ship_webp, vp8)
+      File.write("#{ship_webp}.import", <<-IMP + "\n")
+        [remap]
+        importer="texture"
+        path="res://.godot/imported/fighter_hull_albedo.webp-111.ctex"
+
+        [params]
+        compress/mode=2
+        compress/normal_map=0
+        mipmaps/generate=true
+        process/size_limit=0
+        IMP
+
+      # Also test an opaque VP8 WebP routed through 2d_ui (skips pixel decoding)
+      ui_webp = File.join(ui_dir, "banner.webp")
+      File.write(ui_webp, vp8)
+      File.write("#{ui_webp}.import", <<-IMP + "\n")
+        [remap]
+        importer="texture"
+        path="res://.godot/imported/banner.webp-222.ctex"
+
+        [params]
+        compress/mode=0
+        compress/normal_map=0
+        mipmaps/generate=false
+        process/size_limit=0
+        detect_3d/compress_to=0
+        IMP
+
+      import_cfg_path = File.join(dir, "godot_imports.json")
+      File.write(import_cfg_path, <<-JSON)
+        {
+          "rules": [
+            {"match": "**/assets/ui/**", "kind": "2d_ui"}
+          ]
+        }
+        JSON
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        pipelines: []
+        godot:
+          import_config: ./godot_imports.json
+        YAML
+
+      stdout_io = IO::Memory.new
+      stderr_io = IO::Memory.new
+      code = Geode::CLI.run(["imports", "-m", manifest_path, "--check", "--strict", "--json"], stdout_io, stderr_io)
+      code.should eq(0), "Expected exit 0, got #{code} with output: #{stdout_io}"
+      JSON.parse(stdout_io.to_s)["diagnostics"].as_a.should be_empty
+    end
+  end
 end
