@@ -49,8 +49,16 @@ module Geode
         end
 
         base_dir = File.dirname(dest)
+        source_root_abs = File.expand_path(options.source_root, base_dir)
         res_root, detected_godot = detect_res_root(base_dir, options.res_root)
         detected_imports = [] of String
+
+        audio_source = Dir.exists?(File.join(source_root_abs, "audio")) ? "audio" : nil
+        sprite_source = if Dir.exists?(File.join(source_root_abs, "ui"))
+                          "ui"
+                        elsif Dir.exists?(File.join(source_root_abs, "sprites"))
+                          "sprites"
+                        end
 
         luster_manifest = File.file?(File.join(base_dir, "luster.yml")) ? "./luster.yml" : nil
         detected_imports << luster_manifest if luster_manifest
@@ -74,7 +82,9 @@ module Geode
           luster_manifest: luster_manifest,
           facet_pipeline: facet_pipeline,
           facet_budget: facet_budget,
-          godot_import_cfg: godot_import_cfg
+          godot_import_cfg: godot_import_cfg,
+          audio_source: audio_source,
+          sprite_source: sprite_source
         )
 
         Providers::Helpers.ensure_dir(base_dir)
@@ -115,6 +125,8 @@ module Geode
         facet_pipeline : String?,
         facet_budget : String?,
         godot_import_cfg : String?,
+        audio_source : String? = nil,
+        sprite_source : String? = nil,
       ) : String
         String.build do |io|
           io.puts "version: 1"
@@ -199,6 +211,76 @@ module Geode
                   max_triangles: "50k"
                   max_draw_calls: 20
                   require_pow2: true
+            YAML
+
+          if src = sprite_source
+            io.puts <<-YAML
+                - name: #{src}_sprites
+                  provider: strata.sprite
+                  source: #{src}
+                  output: assets/#{src}
+                  options:
+                    format: png
+                    trim: true
+                    bleed: true
+                  budgets:
+                    require_lossless: true
+              YAML
+          else
+            io.puts <<-YAML
+                # - name: ui_sprites
+                #   provider: strata.sprite
+                #   source: ui
+                #   output: assets/ui
+                #   options:
+                #     format: png
+                #     trim: true
+                #     bleed: true
+                #   budgets:
+                #     require_lossless: true
+              YAML
+          end
+
+          io.puts <<-YAML
+              # - name: sprite_atlas
+              #   provider: strata.atlas
+              #   source: sprites
+              #   output: assets/atlases
+              #   options:
+              #     name: atlas
+              #     pot: true
+              #     emit_godot_atlas: true
+            YAML
+
+          if src = audio_source
+            io.puts <<-YAML
+                - name: audio
+                  provider: chime.audio
+                  source: #{src}
+                  output: assets/audio
+                  options:
+                    format: ogg
+                    quality: 0.6
+                    target_lufs: -16.0
+                  budgets:
+                    forbid_clipping: true
+              YAML
+          else
+            io.puts <<-YAML
+                # - name: audio
+                #   provider: chime.audio
+                #   source: audio
+                #   output: assets/audio
+                #   options:
+                #     format: ogg
+                #     quality: 0.6
+                #     target_lufs: -16.0
+                #   budgets:
+                #     forbid_clipping: true
+              YAML
+          end
+
+          io.puts <<-YAML
 
             budgets:
               vram_format: bc7

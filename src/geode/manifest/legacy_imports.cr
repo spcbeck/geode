@@ -50,10 +50,10 @@ module Geode
           set_opt_int(opts, "quality", entry.quality || defs.try(&.quality))
           set_opt_str(opts, "filter", entry.filter || defs.try(&.filter))
           set_opt_str(opts, "normal_convention", entry.normal_convention || defs.try(&.normal_convention))
-          set_opt_bool(opts, "bleed", pick_bool(entry.bleed, defs.try(&.bleed)))
+          set_opt_bool(opts, "bleed", pick_bool(entry.bleed?, defs.try(&.bleed?)))
           set_opt_int(opts, "bleed_radius", entry.bleed_radius || defs.try(&.bleed_radius))
-          set_opt_bool(opts, "emit_material", pick_bool(entry.emit_material, defs.try(&.emit_material)))
-          set_opt_bool(opts, "strict", pick_bool(entry.strict, defs.try(&.strict)))
+          set_opt_bool(opts, "emit_material", pick_bool(entry.emit_material?, defs.try(&.emit_material?)))
+          set_opt_bool(opts, "strict", pick_bool(entry.strict?, defs.try(&.strict?)))
 
           pipeline = PipelineEntry.new(
             name: entry.name,

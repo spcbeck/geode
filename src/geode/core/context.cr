@@ -2,6 +2,13 @@ require "path"
 
 module Geode
   module Core
+    # Output verbosity level for build and watch commands.
+    enum Verbosity
+      Quiet
+      Normal
+      Verbose
+    end
+
     # Shared runtime execution context passed to planners, providers, and targets.
     class BuildContext
       getter manifest : Manifest::Config
@@ -16,6 +23,8 @@ module Geode
       getter? force : Bool
       getter? dry_run : Bool
       getter? strict : Bool
+      getter? keep_going : Bool
+      getter verbosity : Verbosity
 
       def initialize(
         @manifest : Manifest::Config,
@@ -26,6 +35,8 @@ module Geode
         @force : Bool = false,
         @dry_run : Bool = false,
         @strict : Bool = false,
+        @keep_going : Bool = false,
+        @verbosity : Verbosity = Verbosity::Normal,
       )
         expanded_manifest = File.expand_path(@manifest_path)
         @manifest_path = expanded_manifest

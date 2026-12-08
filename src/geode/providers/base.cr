@@ -18,5 +18,15 @@ module Geode
 
     # Extracts normalized telemetry for cooked assets.
     abstract def inspect(unit : Core::WorkUnit, ctx : Core::BuildContext) : Array(Core::AssetRecord)
+
+    # Optional set of recognized `options:` keys for manifest validation (`nil` disables key checking).
+    def known_option_keys : Set(String)?
+      nil
+    end
+
+    # Optional set of recognized `budgets:` keys for manifest validation (`nil` disables key checking).
+    def known_budget_keys : Set(String)?
+      nil
+    end
   end
 end

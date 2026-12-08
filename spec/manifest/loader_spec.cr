@@ -174,4 +174,100 @@ describe Geode::Manifest::Loader do
       end
     end
   end
+
+  it "rejects unknown providers in build --dry-run and audits unknown options/budgets without wildcard false positives" do
+    with_temp_dir do |dir|
+      bad_provider = File.join(dir, "bad_provider.yml")
+      File.write(bad_provider, <<-YAML)
+        version: 1
+        pipelines:
+          - name: broken
+            provider: facet.4d
+            source: models
+            output: assets/models
+        YAML
+
+      stdout_io = IO::Memory.new
+      stderr_io = IO::Memory.new
+      Geode::CLI.run(["build", "-m", bad_provider, "--dry-run"], stdout_io, stderr_io).should eq(1)
+      stderr_io.to_s.should contain("unknown provider 'facet.4d'")
+
+      typo_manifest = File.join(dir, "typo.yml")
+      File.write(typo_manifest, <<-YAML)
+        version: 1
+        target: generic
+        source_root: ./raw
+        res_root: ./dist
+        profiles:
+          release:
+            pipelines:
+              "*":
+                options:
+                  compress: true
+                  strict: true
+        pipelines:
+          - name: ships
+            provider: facet.3d
+            source: models
+            output: assets/models
+            options:
+              compres: true
+            budgets:
+              max_trangles: "10k"
+          - name: tex
+            provider: luster.pbr
+            source: textures
+            output: assets/textures
+        YAML
+
+      FileUtils.mkdir_p(File.join(dir, "raw", "models"))
+      FileUtils.mkdir_p(File.join(dir, "raw", "textures"))
+
+      stdout_io.clear
+      stderr_io.clear
+      Geode::CLI.run(["check", "-m", typo_manifest, "--strict", "--profile", "release", "--json"], stdout_io, stderr_io).should eq(2)
+      chk = JSON.parse(stdout_io.to_s)
+      diags = chk["diagnostics"].as_a
+      rules = diags.map(&.["rule"].as_s)
+      rules.should contain("manifest.unknown_option")
+      rules.should contain("manifest.unknown_budget")
+
+      opt_diag = diags.find! { |diag| diag["rule"].as_s == "manifest.unknown_option" }
+      opt_diag["message"].as_s.should contain("Did you mean 'compress'?")
+      bdg_diag = diags.find! { |diag| diag["rule"].as_s == "manifest.unknown_budget" }
+      bdg_diag["message"].as_s.should contain("Did you mean 'max_triangles'?")
+
+      # Wildcard profile option `compress: true` on `luster.pbr` and `strict: true` on `facet.3d` must NOT emit warnings.
+      diags.count { |diag| diag["rule"].as_s == "manifest.unknown_option" }.should eq(1)
+    end
+  end
+
+  it "keeps schemas/geode.schema.json in sync with every built-in provider's known option and budget keys" do
+    schema_path = File.expand_path(File.join(__DIR__, "..", "..", "schemas", "geode.schema.json"))
+    File.file?(schema_path).should be_true
+    schema = JSON.parse(File.read(schema_path))
+    defs = schema["$defs"].as_h
+
+    provider_defs = {
+      "facet.3d"      => {"facet3dOptions", "facet3dBudgets"},
+      "luster.pbr"    => {"lusterPbrOptions", "lusterBudgets"},
+      "luster.sky"    => {"lusterSkyOptions", "lusterBudgets"},
+      "chime.audio"   => {"chimeAudioOptions", "chimeAudioBudgets"},
+      "strata.sprite" => {"strataSpriteOptions", "strataSpriteBudgets"},
+      "strata.atlas"  => {"strataAtlasOptions", "strataAtlasBudgets"},
+      "exec"          => {"execOptions", "execBudgets"},
+    }
+
+    registry = Geode.default_registry
+    registry.names.sort.should eq(provider_defs.keys.sort!)
+
+    provider_defs.each do |prov_name, (opt_def, bdg_def)|
+      prov = registry.fetch(prov_name)
+      schema_opts = defs[opt_def]["properties"].as_h.keys.to_set
+      schema_bdgs = defs[bdg_def]["properties"].as_h.keys.to_set
+
+      schema_opts.should eq(prov.known_option_keys.not_nil!)
+      schema_bdgs.should eq(prov.known_budget_keys.not_nil!)
+    end
+  end
 end

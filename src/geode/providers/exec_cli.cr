@@ -7,6 +7,17 @@ module Geode
     class ExecCLI < Provider
       DEFAULT_GLOBS = ["**/*"]
 
+      KNOWN_OPTIONS = Set{"output_ext", "cook_cmd", "check_cmd", "category"}
+      KNOWN_BUDGETS = Set(String).new
+
+      def known_option_keys : Set(String)?
+        KNOWN_OPTIONS
+      end
+
+      def known_budget_keys : Set(String)?
+        KNOWN_BUDGETS
+      end
+
       def name : String
         "exec"
       end
@@ -61,7 +72,7 @@ module Geode
 
         Helpers.ensure_dir(unit.output_dir)
         vars = Helpers.hook_vars(unit, ctx)
-        cmd = Helpers.expand_template(cook_cmd, vars)
+        cmd = Helpers.expand_shell_template(cook_cmd, vars)
 
         stdout_io = IO::Memory.new
         stderr_io = IO::Memory.new
@@ -114,7 +125,7 @@ module Geode
         return [] of Core::Diagnostic unless check_cmd
 
         vars = Helpers.hook_vars(unit, ctx)
-        cmd = Helpers.expand_template(check_cmd, vars)
+        cmd = Helpers.expand_shell_template(check_cmd, vars)
         stdout_io = IO::Memory.new
         stderr_io = IO::Memory.new
         status = Process.run("sh", ["-c", cmd], output: stdout_io, error: stderr_io)

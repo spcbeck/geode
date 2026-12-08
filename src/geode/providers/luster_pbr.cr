@@ -6,6 +6,35 @@ module Geode
     class LusterPBR < Provider
       IMAGE_EXTS = Set{".png", ".jpg", ".jpeg", ".webp", ".tga", ".hdr", ".ktx2", ".dds"}
 
+      KNOWN_OPTIONS = Set{
+        "recursive",
+        "format",
+        "filter",
+        "normal_convention",
+        "max_size",
+        "quality",
+        "bleed",
+        "bleed_radius",
+        "emit_material",
+        "strict",
+      }
+
+      KNOWN_BUDGETS = Set{
+        "vram_format",
+        "max_vram",
+        "max_size",
+        "require_pot",
+        "strict",
+      }
+
+      def known_option_keys : Set(String)?
+        KNOWN_OPTIONS
+      end
+
+      def known_budget_keys : Set(String)?
+        KNOWN_BUDGETS
+      end
+
       def name : String
         "luster.pbr"
       end
@@ -52,7 +81,8 @@ module Geode
       end
 
       def fingerprint(unit : Core::WorkUnit, ctx : Core::BuildContext) : String
-        "luster.pbr|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|target=#{ctx.manifest.target}|res_root=#{ctx.res_root}"
+        rel_out = Helpers.relative_posix(unit.output_dir, ctx.res_root)
+        "luster.pbr|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|target=#{ctx.manifest.target}|rel_out=#{rel_out}"
       end
 
       def cook(unit : Core::WorkUnit, ctx : Core::BuildContext) : Core::CookOutcome
@@ -101,13 +131,13 @@ module Geode
           require_pot: unit.pipeline.budget_bool("require_pot") == true,
           max_vram_bytes: max_vram,
           vram_format: vram_fmt,
-          target: ctx.manifest.target,
+          target: ctx.manifest.target == "godot4" ? Luster::Target::Godot4 : nil,
           strict: ctx.strict? || (unit.pipeline.budget_bool("strict") == true)
         )
 
         report = Luster::Checker.run(images, cfg)
         report.issues.map do |issue|
-          sev = Core::Severity.parse(issue.severity)
+          sev = Core::Severity.parse(issue.severity.label)
           Core::Diagnostic.new(
             severity: sev,
             provider: name,
@@ -127,7 +157,7 @@ module Geode
 
         cooked_image_outputs(unit).each do |path|
           info = Luster.inspect_file(path)
-          vram = Luster::VramEstimate.from_dimensions(info.width, info.height, info.has_alpha, info.face_count)
+          vram = Luster::VramEstimate.from_dimensions(info.width, info.height, info.has_alpha?, info.face_count)
           records << Core::AssetRecord.new(
             path: path,
             logical_path: ctx.logical_path(path),
@@ -139,7 +169,7 @@ module Geode
             width: info.width,
             height: info.height,
             mip_levels: info.mip_levels,
-            format: info.format
+            format: info.format.label
           )
         end
 
@@ -193,7 +223,7 @@ module Geode
 
         Luster::PBR::CookOptions.new(
           output_dir: unit.output_dir,
-          target: ctx.manifest.target,
+          target: ctx.manifest.target == "godot4" ? Luster::Target::Godot4 : nil,
           res_root: ctx.res_root,
           max_size: p.option_int("max_size"),
           format: fmt,

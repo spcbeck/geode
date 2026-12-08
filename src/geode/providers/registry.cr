@@ -14,6 +14,14 @@ module Geode
         @providers[name]? || raise ConfigError.new("Unknown provider '#{name}' (registered: #{names.join(", ")})")
       end
 
+      def fetch?(name : String) : Provider?
+        @providers[name]?
+      end
+
+      def all : Array(Provider)
+        @providers.values
+      end
+
       def registered?(name : String) : Bool
         @providers.has_key?(name)
       end

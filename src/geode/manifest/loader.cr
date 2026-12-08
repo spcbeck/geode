@@ -1,3 +1,4 @@
+require "levenshtein"
 require "luster"
 
 module Geode
@@ -72,7 +73,114 @@ module Geode
           if disk = budgets.max_total_disk
             Core::Units.parse_bytes(disk)
           end
+          if audio_ram = budgets.max_total_audio_ram
+            Core::Units.parse_bytes(audio_ram)
+          end
+          if audio_dur = budgets.max_total_audio_duration
+            if audio_dur.to_f64 < 0.0
+              raise ConfigError.new("Audio duration budget cannot be negative: #{audio_dur}")
+            end
+          end
         end
+      end
+
+      # Raises `ConfigError` if any pipeline specifies an unregistered provider name.
+      def self.validate_providers!(config : Config, registry : Providers::Registry) : Nil
+        config.pipelines.each do |pipeline|
+          unless registry.registered?(pipeline.provider)
+            raise ConfigError.new(
+              "Pipeline '#{pipeline.name}' uses unknown provider '#{pipeline.provider}' (registered: #{registry.names.join(", ")})"
+            )
+          end
+        end
+      end
+
+      # Audits manifest pipelines for unknown providers and unrecognized `options:` / `budgets:` keys.
+      def self.audit(
+        config : Config,
+        registry : Providers::Registry,
+        manifest_path : String = "geode.yml",
+      ) : Array(Core::Diagnostic)
+        diagnostics = [] of Core::Diagnostic
+        all_known_options = Set(String).new
+        all_known_budgets = Set(String).new
+
+        registry.all.each do |prov|
+          if opts = prov.known_option_keys
+            all_known_options.concat(opts)
+          end
+          if bdgs = prov.known_budget_keys
+            all_known_budgets.concat(bdgs)
+          end
+        end
+
+        config.pipelines.each do |pipeline|
+          provider = registry.fetch?(pipeline.provider)
+          unless provider
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: "geode.manifest",
+              pipeline: pipeline.name,
+              path: manifest_path,
+              rule: "manifest.unknown_provider",
+              message: "Pipeline '#{pipeline.name}' references unknown provider '#{pipeline.provider}'"
+            )
+            next
+          end
+
+          if known_opts = provider.known_option_keys
+            pipeline.options.keys.sort!.each do |key|
+              next if known_opts.includes?(key)
+              next if pipeline.wildcard_option_keys.includes?(key) && all_known_options.includes?(key)
+
+              hint = suggest_key(key, known_opts)
+              suffix = hint ? " (Did you mean '#{hint}'?)" : ""
+              diagnostics << Core::Diagnostic.new(
+                severity: Core::Severity::Warning,
+                provider: "geode.manifest",
+                pipeline: pipeline.name,
+                path: manifest_path,
+                rule: "manifest.unknown_option",
+                message: "Pipeline '#{pipeline.name}' (#{pipeline.provider}) has unknown option '#{key}'#{suffix}"
+              )
+            end
+          end
+
+          if known_budgets = provider.known_budget_keys
+            pipeline.budgets.keys.sort!.each do |key|
+              next if known_budgets.includes?(key)
+              next if pipeline.wildcard_budget_keys.includes?(key) && all_known_budgets.includes?(key)
+
+              hint = suggest_key(key, known_budgets)
+              suffix = hint ? " (Did you mean '#{hint}'?)" : ""
+              diagnostics << Core::Diagnostic.new(
+                severity: Core::Severity::Warning,
+                provider: "geode.manifest",
+                pipeline: pipeline.name,
+                path: manifest_path,
+                rule: "manifest.unknown_budget",
+                message: "Pipeline '#{pipeline.name}' (#{pipeline.provider}) has unknown budget '#{key}'#{suffix}"
+              )
+            end
+          end
+        end
+
+        diagnostics
+      end
+
+      private def self.suggest_key(key : String, candidates : Set(String)) : String?
+        best : String? = nil
+        best_dist = 3
+
+        candidates.each do |cand|
+          dist = Levenshtein.distance(key, cand)
+          if dist < best_dist || (dist == best_dist && best.try { |cur| cand < cur })
+            best_dist = dist
+            best = cand
+          end
+        end
+
+        best_dist <= 2 ? best : nil
       end
 
       # Computes parallel execution waves using Kahn's algorithm and raises `PlanError` on cycles.

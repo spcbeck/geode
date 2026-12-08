@@ -1,0 +1,41 @@
+# Changelog
+
+All notable changes to `geode` are documented in this file.
+
+## [Unreleased]
+
+## [0.3.0] - 2026-12-07
+
+### Added
+* Built-in `chime.audio` provider (`Chime::Cooker`, `Chime::Checker`, `Chime::Godot::ImportAuditor`) and `strata.sprite` / `strata.atlas` providers (`Strata::Cooker`, `Strata::Atlas::Packer`, `Strata::Checker`, `Strata::Godot::ImportAuditor`).
+* Domain-aware Godot 4 `.import` enforcement: auto-generated `2d_ui` rules for `strata.*` outputs, `Strata::Godot::ImportAuditor` routing for 2D textures, `Chime::Godot::ImportAuditor` in `geode imports`, and cross-audit diagnostic deduplication.
+* `--profile` support on `geode imports` and `geode clean`.
+* Duplicate detection for `strata.sprite`, `strata.atlas`, and `chime.audio` (`budget.duplicate_audio` / `duplicate_audio_groups`).
+* Shell-safe context-aware template expansion (`Helpers.expand_shell_template`) for `exec` commands and `pre_hooks` / `post_hooks`.
+* Sibling `.import` sidecar cleanup during `geode clean --stale` on `godot4` targets.
+* Aggregate audio telemetry (`audio_ram_bytes`, `duration_sec`) in `geode inspect` / `geode diff` and project budgets (`max_total_audio_ram`, `max_total_audio_duration`).
+* CI regression gating flags on `geode diff` (`--max-vram-delta`, `--max-disk-delta`, `--max-triangles-delta`, `--max-draw-calls-delta`, `--max-audio-ram-delta`, `--fail-on-added`, exit code `2`).
+* Strict manifest validation (`Loader.validate_providers!`, `Loader.audit` with Levenshtein suggestions and wildcard profile awareness) and [`schemas/geode.schema.json`](schemas/geode.schema.json).
+* Portable relative-path cache keys and cross-workspace artifact restoration in `CacheStore`.
+* Multi-core `Engine::Parallel` execution for `geode check` and `geode inspect`.
+* Build UX flags: `--verbose`, `-q`/`--quiet`, `--keep-going`, and `--include-deps` for `--only`.
+* Resilient `geode watch`: `Signal::INT`/`Signal::TERM` traps with shutdown summary, `StopSignal`, `--settle-ms`, `--clean-stale`, `--keep-going`, and transient manifest error recovery.
+* GitHub Actions CI & release workflows, Homebrew formula (`packaging/homebrew/geode.rb`), `docs/providers.md`, and `docs/ci-guide.md`.
+
+### Changed
+* Updated `geode init` to auto-detect `audio/` and `ui/`/`sprites/` directories and scaffold `chime.audio` / `strata.*` configs.
+* Aligned `geode` with `luster` v0.3 (`Luster::Target::Godot4`, `Luster::Severity`, `Luster::Format`, `has_alpha?`, `bleed?`/`emit_material?`/`strict?`).
+* Pinned dependency version constraints in `shard.yml`.
+
+## [0.2.0] - 2026-12-07
+
+### Added
+* Godot 4 GLB extracted-texture syncing (`geode imports --sync-glb-textures`, `godot.sync_glb_textures`).
+* Recursive `luster.pbr` set discovery (`recursive: true`).
+* Per-pipeline `max_jobs` concurrency cap in `Executor`.
+* Imported `facet` pipeline/budget rule resolution (`imports.facet_pipelines`, `imports.facet_budgets`).
+
+## [0.1.0] - 2026-12-07
+
+### Added
+* Initial `geode` asset pipeline orchestrator CLI (`init`, `build`, `check`, `inspect`, `diff`, `watch`, `imports`, `clean`) with `facet.3d`, `luster.pbr`, `luster.sky`, `exec`, content-addressed `.geode-cache/`, and Godot 4 target support.

@@ -1,10 +1,10 @@
 name: geode
-version: 0.2.0
+version: 0.3.0
 authors:
   - Sean Beck <spbeck@gmail.com>
 
 description: |
-  Unified Crystal asset pipeline orchestrator for facet (3D/glTF 2.0), luster (PBR textures/skyboxes), and extensible game asset tools targeting Godot 4.
+  Unified Crystal asset pipeline orchestrator for facet (3D/glTF 2.0), luster (PBR textures/skyboxes), chime (WAV/OGG audio), strata (2D sprites/atlases), and exec CLI adapters targeting Godot 4.
 
 targets:
   geode:
@@ -16,6 +16,14 @@ license: MIT
 
 dependencies:
   facet:
-    github: spbeck/facet
+    github: spcbeck/facet
+    version: ~> 0.2.0
   luster:
-    github: spbeck/luster
+    github: spcbeck/luster
+    version: ~> 0.4.0
+  chime:
+    github: spcbeck/chime
+    version: ~> 0.1.0
+  strata:
+    github: spcbeck/strata
+    version: ~> 0.1.0

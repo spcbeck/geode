@@ -15,8 +15,11 @@ module Geode
       getter assets_inspected : Int32
       getter total_disk_bytes : Int64
       getter total_vram_bytes : Int64
+      getter total_audio_ram_bytes : Int64 = 0_i64
+      getter total_audio_duration_sec : Float64 = 0.0
       getter duplicate_image_groups : Int32
       getter duplicate_mesh_groups : Int32
+      getter duplicate_audio_groups : Int32
       getter error_count : Int32
       getter warning_count : Int32
       getter diagnostics : Array(Core::Diagnostic)
@@ -37,6 +40,9 @@ module Geode
         @warning_count : Int32,
         @diagnostics : Array(Core::Diagnostic),
         @duration_ms : Float64,
+        @duplicate_audio_groups : Int32 = 0,
+        @total_audio_ram_bytes : Int64 = 0_i64,
+        @total_audio_duration_sec : Float64 = 0.0,
       )
       end
     end
@@ -51,17 +57,19 @@ module Geode
         min_dup_bytes : Int64 = 1024_i64,
       ) : CheckReport
         started = Time.instant
-        diagnostics = [] of Core::Diagnostic
+        diagnostics = Manifest::Loader.audit(ctx.manifest, registry, ctx.manifest_path)
 
         units = plan.all_units
-        units.each do |unit|
+        per_unit_diags = Engine::Parallel.map(units, ctx.jobs) do |unit|
           provider = registry.fetch(unit.provider_name)
-          diagnostics.concat(provider.check(unit, ctx))
+          provider.check(unit, ctx)
         end
+        per_unit_diags.each { |unit_diags| diagnostics.concat(unit_diags) }
 
         snapshot = Inspector.run(plan, ctx, registry)
         dup_img_groups = 0
         dup_mesh_groups = 0
+        dup_audio_groups = 0
 
         if budgets = ctx.manifest.budgets
           if max_vram_spec = budgets.max_total_vram
@@ -92,12 +100,41 @@ module Geode
             end
           end
 
+          if max_audio_ram_spec = budgets.max_total_audio_ram
+            limit = Core::Units.parse_bytes(max_audio_ram_spec)
+            if snapshot.total_audio_ram_bytes > limit
+              diagnostics << Core::Diagnostic.new(
+                severity: Core::Severity::Error,
+                provider: "geode.budget",
+                pipeline: "*",
+                path: ctx.res_root,
+                rule: "budget.max_total_audio_ram",
+                message: "Total decoded audio PCM RAM (#{Formatters.format_bytes(snapshot.total_audio_ram_bytes)}) exceeds budget #{Formatters.format_bytes(limit)}"
+              )
+            end
+          end
+
+          if max_audio_dur_spec = budgets.max_total_audio_duration
+            limit = max_audio_dur_spec.to_f64
+            if snapshot.total_audio_duration_sec > limit
+              diagnostics << Core::Diagnostic.new(
+                severity: Core::Severity::Error,
+                provider: "geode.budget",
+                pipeline: "*",
+                path: ctx.res_root,
+                rule: "budget.max_total_audio_duration",
+                message: "Total audio duration (#{snapshot.total_audio_duration_sec.round(2)}s) exceeds budget #{limit.round(2)}s"
+              )
+            end
+          end
+
           if budgets.forbid_duplicates == true
-            dup_img_groups, dup_mesh_groups = check_duplicates(plan, snapshot, ctx, min_dup_bytes, diagnostics)
+            dup_img_groups, dup_mesh_groups, dup_audio_groups = check_duplicates(plan, snapshot, ctx, min_dup_bytes, diagnostics)
           end
         end
 
         diagnostics.concat(target.audit(ctx, ctx.strict?))
+        diagnostics = deduplicate_diagnostics(diagnostics)
 
         error_count = diagnostics.count(&.error?)
         warning_count = diagnostics.count(&.warning?)
@@ -113,13 +150,43 @@ module Geode
           assets_inspected: snapshot.total_assets,
           total_disk_bytes: snapshot.total_disk_bytes,
           total_vram_bytes: snapshot.total_vram_bytes,
+          total_audio_ram_bytes: snapshot.total_audio_ram_bytes,
+          total_audio_duration_sec: snapshot.total_audio_duration_sec,
           duplicate_image_groups: dup_img_groups,
           duplicate_mesh_groups: dup_mesh_groups,
+          duplicate_audio_groups: dup_audio_groups,
           error_count: error_count,
           warning_count: warning_count,
           diagnostics: diagnostics,
           duration_ms: elapsed
         )
+      end
+
+      private def self.deduplicate_diagnostics(diagnostics : Array(Core::Diagnostic)) : Array(Core::Diagnostic)
+        deduped = [] of Core::Diagnostic
+        index_by_key = {} of {String, String, String} => Int32
+
+        diagnostics.each do |diag|
+          key = {diag.rule, File.expand_path(diag.path), diag.message}
+          if existing_idx = index_by_key[key]?
+            existing = deduped[existing_idx]
+            if diag.error? && existing.warning?
+              deduped[existing_idx] = Core::Diagnostic.new(
+                severity: Core::Severity::Error,
+                provider: existing.provider,
+                pipeline: existing.pipeline,
+                path: existing.path,
+                rule: existing.rule,
+                message: existing.message
+              )
+            end
+          else
+            index_by_key[key] = deduped.size
+            deduped << diag
+          end
+        end
+
+        deduped
       end
 
       private def self.check_duplicates(
@@ -128,53 +195,96 @@ module Geode
         ctx : Core::BuildContext,
         min_dup_bytes : Int64,
         diagnostics : Array(Core::Diagnostic),
-      ) : {Int32, Int32}
+      ) : {Int32, Int32, Int32}
         glb_paths = snapshot.assets
           .select { |rec| rec.category == "3d" && File.file?(rec.path) }
           .map(&.path)
           .uniq!
 
         tex_dirs = plan.all_units
-          .select { |unit| unit.provider_name.in?("luster.pbr", "luster.sky") && Dir.exists?(unit.output_dir) }
+          .select { |unit| unit.provider_name.in?("luster.pbr", "luster.sky", "strata.sprite", "strata.atlas") && Dir.exists?(unit.output_dir) }
           .map(&.output_dir)
           .uniq!
 
-        return {0, 0} if glb_paths.empty? && tex_dirs.empty?
+        dup_img_groups = 0
+        dup_mesh_groups = 0
 
-        report = Facet.audit_dups(
-          paths: glb_paths,
-          min_bytes: min_dup_bytes,
-          external_dirs: tex_dirs,
-          jobs: ctx.jobs
-        )
-
-        report.image_groups.each do |grp|
-          locs = grp.occurrences.map { |occ| ctx.logical_path(occ.file) }.uniq!.join(", ")
-          diagnostics << Core::Diagnostic.new(
-            severity: Core::Severity::Error,
-            provider: "geode.budget",
-            pipeline: "*",
-            path: grp.occurrences.first.file,
-            rule: "budget.duplicate_image",
-            message: "Duplicate image (#{Formatters.format_bytes(grp.byte_size)}, #{grp.occurrences.size} copies, #{Formatters.format_bytes(grp.wasted_bytes)} wasted) across: #{locs}"
+        unless glb_paths.empty? && tex_dirs.empty?
+          report = Facet.audit_dups(
+            paths: glb_paths,
+            min_bytes: min_dup_bytes,
+            external_dirs: tex_dirs,
+            jobs: ctx.jobs
           )
+
+          report.image_groups.each do |grp|
+            locs = grp.occurrences.map { |occ| ctx.logical_path(occ.file) }.uniq!.join(", ")
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: "geode.budget",
+              pipeline: "*",
+              path: grp.occurrences.first.file,
+              rule: "budget.duplicate_image",
+              message: "Duplicate image (#{Formatters.format_bytes(grp.byte_size)}, #{grp.occurrences.size} copies, #{Formatters.format_bytes(grp.wasted_bytes)} wasted) across: #{locs}"
+            )
+          end
+
+          report.mesh_groups.each do |grp|
+            locs = grp.occurrences.map { |occ| ctx.logical_path(occ.file) }.uniq!.join(", ")
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: "geode.budget",
+              pipeline: "*",
+              path: grp.occurrences.first.file,
+              rule: "budget.duplicate_mesh",
+              message: "Duplicate mesh primitive (#{Formatters.format_bytes(grp.byte_size)}, #{grp.occurrences.size} copies, #{Formatters.format_bytes(grp.wasted_bytes)} wasted) across: #{locs}"
+            )
+          end
+
+          dup_img_groups = report.duplicate_image_groups
+          dup_mesh_groups = report.duplicate_mesh_groups
         end
 
-        report.mesh_groups.each do |grp|
-          locs = grp.occurrences.map { |occ| ctx.logical_path(occ.file) }.uniq!.join(", ")
-          diagnostics << Core::Diagnostic.new(
-            severity: Core::Severity::Error,
-            provider: "geode.budget",
-            pipeline: "*",
-            path: grp.occurrences.first.file,
-            rule: "budget.duplicate_mesh",
-            message: "Duplicate mesh primitive (#{Formatters.format_bytes(grp.byte_size)}, #{grp.occurrences.size} copies, #{Formatters.format_bytes(grp.wasted_bytes)} wasted) across: #{locs}"
-          )
-        end
-
-        {report.duplicate_image_groups, report.duplicate_mesh_groups}
+        dup_audio_groups = check_duplicate_audio(snapshot, ctx, min_dup_bytes, diagnostics)
+        {dup_img_groups, dup_mesh_groups, dup_audio_groups}
       rescue ex : Facet::Error
         raise ProviderError.new("Duplicate audit failed: #{ex.message}")
+      end
+
+      private def self.check_duplicate_audio(
+        snapshot : InventorySnapshot,
+        ctx : Core::BuildContext,
+        min_dup_bytes : Int64,
+        diagnostics : Array(Core::Diagnostic),
+      ) : Int32
+        buckets = Hash(String, Array(Core::AssetRecord)).new { |hash, key| hash[key] = [] of Core::AssetRecord }
+
+        snapshot.assets.each do |rec|
+          next unless rec.category == "audio" && File.file?(rec.path) && rec.disk_bytes >= min_dup_bytes
+          sha = Engine::CacheStore.hash_file(rec.path)
+          buckets[sha] << rec
+        end
+
+        dup_groups = 0
+        buckets.each_value do |records|
+          distinct = records.uniq(&.path)
+          next if distinct.size < 2
+
+          dup_groups += 1
+          byte_size = distinct.first.disk_bytes
+          wasted = byte_size * (distinct.size.to_i64 - 1_i64)
+          locs = distinct.map(&.logical_path).sort!.join(", ")
+          diagnostics << Core::Diagnostic.new(
+            severity: Core::Severity::Error,
+            provider: "geode.budget",
+            pipeline: "*",
+            path: distinct.first.path,
+            rule: "budget.duplicate_audio",
+            message: "Duplicate audio (#{Formatters.format_bytes(byte_size)}, #{distinct.size} copies, #{Formatters.format_bytes(wasted)} wasted) across: #{locs}"
+          )
+        end
+
+        dup_groups
       end
     end
   end

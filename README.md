@@ -1,8 +1,25 @@
 # geode
 
-Unified Crystal asset pipeline orchestrator for [`facet`](https://github.com/spbeck/facet) (3D / glTF 2.0), [`luster`](https://github.com/spbeck/luster) (PBR textures, HDR skyboxes, and Godot 4 materials), and extensible game asset tools (`exec` CLI/JSON adapters for audio, 2D sprites, and custom scripts), with first-class **Godot 4** support.
+Unified Crystal asset pipeline orchestrator for [`facet`](https://github.com/spcbeck/facet) (3D / glTF 2.0), [`luster`](https://github.com/spcbeck/luster) (PBR textures, HDR skyboxes, and Godot 4 materials), [`chime`](https://github.com/spcbeck/chime) (WAV/OGG audio DSP & Godot 4 `.import` auditing), [`strata`](https://github.com/spcbeck/strata) (2D sprites, UI art & MaxRects atlases), and extensible game asset tools (`exec` CLI/JSON adapters for custom scripts), with first-class **Godot 4** support.
 
 ## Installation & Build
+
+### Prebuilt Binaries (GitHub Releases)
+
+Download the archive for your platform (`geode-linux-x86_64.tar.gz` or `geode-macos-arm64.tar.gz`) from [GitHub Releases](https://github.com/spcbeck/geode/releases), verify against `SHA256SUMS.txt`, and place `geode` on your `PATH`.
+
+### Homebrew
+
+A formula template is provided at [`packaging/homebrew/geode.rb`](packaging/homebrew/geode.rb):
+
+```sh
+brew install --build-from-source ./packaging/homebrew/geode.rb
+```
+
+### Prerequisites (Build from source)
+
+- Crystal `>= 1.14.0` and a C/C++ toolchain + `cmake` (`facet` builds native extensions via `ext/build_all.sh` during `shards install`)
+- `libogg` and `libvorbis` development libraries (`chime` links against native Vorbis/Ogg for `.ogg` encoding/decoding)
 
 ### Build from source
 
@@ -15,7 +32,7 @@ The standalone binary is placed at `bin/geode`. Compiling with `-Dexecution_cont
 
 ### Local Co-Development (`shard.override.yml`)
 
-When developing `geode`, `facet`, and `luster` side-by-side locally, copy `shard.override.yml.example` to `shard.override.yml` (gitignored) and install with `SHARDS_OVERRIDE`:
+When developing `geode`, `facet`, `luster`, `chime`, and `strata` side-by-side locally, copy `shard.override.yml.example` to `shard.override.yml` (gitignored) and install with `SHARDS_OVERRIDE`:
 
 ```sh
 cp shard.override.yml.example shard.override.yml
@@ -28,13 +45,13 @@ shards build --release -Dexecution_context
 | Command | Purpose |
 | :--- | :--- |
 | `geode init` | Scaffold a starter `geode.yml` (auto-detecting `project.godot` and legacy configs) |
-| `geode build` | Plan DAG waves and cook pipelines incrementally via `.geode-cache/` |
-| `geode check` | Validate per-pipeline budgets, aggregate VRAM/disk limits, duplicates, and Godot `.import` rules |
+| `geode build` | Plan DAG waves and cook pipelines incrementally via `.geode-cache/` (supports `--keep-going`, `--verbose`/`--quiet`, `--include-deps`) |
+| `geode check` | Validate per-pipeline budgets, aggregate VRAM/disk/audio limits, duplicates, and Godot `.import` rules |
 | `geode inspect` | Summarize cooked asset metrics across all pipelines and optionally write a JSON snapshot |
-| `geode diff` | Compare current cooked state against a saved snapshot file or `--git-ref` |
-| `geode watch` | Watch `source_root` and `geode.yml` and incrementally re-cook affected pipelines |
-| `geode imports` | Enforce, audit (`--check`), or prune orphaned `.godot/imported/` files in Godot 4 |
-| `geode clean` | Clear `.geode-cache/` entries/blobs and/or remove stale cooked outputs (`--stale`) |
+| `geode diff` | Compare current cooked state against a saved snapshot file or `--git-ref` (supports `--max-*-delta` / `--fail-on-added` CI gates) |
+| `geode watch` | Watch `source_root` and `geode.yml` and incrementally re-cook affected pipelines (supports `--clean-stale`, `--settle-ms`, Ctrl-C summary) |
+| `geode imports` | Enforce, audit (`--check`), or prune orphaned `.godot/imported/` files in Godot 4 (supports `--profile`) |
+| `geode clean` | Clear `.geode-cache/` entries/blobs and/or remove stale cooked outputs (`--stale`, `--profile`) |
 
 Exit codes: `0` on success, `1` on config/planning/execution error, `2` on budget or hygiene check violation.
 
@@ -45,19 +62,21 @@ geode init --source-root ./assets_src --res-root ./game
 # Preview DAG execution waves without cooking
 geode build --profile dev --dry-run
 
-# Build release profile in parallel
+# Build release profile in parallel (or target a pipeline + its upstream dependencies)
 geode build --profile release --jobs 8
+geode build --only hero_ships --include-deps --verbose
+geode build --keep-going --quiet
 
 # Run all per-asset, aggregate VRAM/disk, duplicate, and Godot .import checks
 geode check --profile release --strict
 
-# Save an inventory snapshot and diff against a baseline or git ref
+# Save an inventory snapshot and diff against a baseline or git ref (failing CI on regressions)
 geode inspect --snapshot baseline.json
 geode diff baseline.json
-geode diff --git-ref main
+geode diff --git-ref main --max-vram-delta 10MB --max-triangles-delta 25k --fail-on-added
 
-# Watch for source changes
-geode watch --profile dev --debounce-ms 250
+# Watch for source changes (pruning stale outputs on delete, clean summary on Ctrl-C)
+geode watch --profile dev --debounce-ms 250 --clean-stale
 
 # Enforce Godot 4 .import rules and prune orphaned .godot/imported/ files
 geode imports --prune-orphans
@@ -67,6 +86,8 @@ geode clean --stale
 ```
 
 ## Manifest (`geode.yml`)
+
+A JSON Schema for `geode.yml` validation and editor autocomplete is available at [`schemas/geode.schema.json`](schemas/geode.schema.json).
 
 ```yaml
 version: 1
@@ -139,20 +160,62 @@ pipelines:
       max_draw_calls: 20
       require_pow2: true
 
+  - name: ui_sprites
+    provider: strata.sprite
+    source: ui
+    output: assets/ui
+    options:
+      format: png
+      trim: true
+      bleed: true
+    budgets:
+      require_lossless: true
+
+  - name: character_atlas
+    provider: strata.atlas
+    source: sprites/characters
+    output: assets/atlases
+    options:
+      name: characters
+      max_width: 2048
+      max_height: 2048
+      pot: true
+      emit_godot_atlas: true
+      emit_godot_sprite_frames: true
+    budgets:
+      require_pot: true
+      require_lossless: true
+
   - name: sfx
-    provider: exec
-    max_jobs: 1 # Optional: serialize single-instance or GPU tools
+    provider: chime.audio
     source: audio/sfx
     output: assets/audio/sfx
-    match: ["**/*.wav"]
     options:
-      output_ext: ".ogg"
-      cook_cmd: "ffmpeg -y -i {input} -c:a libvorbis -q:a 6 {output}"
+      format: ogg
+      quality: 0.6
+      mono: true
+      target_lufs: -16.0
+      ceiling_db: -1.0
+    budgets:
+      forbid_clipping: true
+      require_mono: true
+
+  - name: custom_data
+    provider: exec
+    max_jobs: 1 # Optional: serialize single-instance or GPU tools
+    source: data/raw
+    output: assets/data
+    match: ["**/*.csv"]
+    options:
+      output_ext: ".json"
+      cook_cmd: "python3 scripts/compile_table.py {input} {output}"
 
 budgets:
   vram_format: bc7
   max_total_vram: "256MB"
   max_total_disk: "512MB"
+  max_total_audio_ram: "64MB"
+  max_total_audio_duration: 180.0
   forbid_duplicates: true
   forbid_orphan_imports: true
 
@@ -161,6 +224,18 @@ godot:
   sync_glb_textures: true
   prune_orphans: false
   strict_imports: false
+  import_rules:
+    defaults:
+      kind: auto
+      compress_mode: 2
+      mipmaps: true
+      max_size: 2048
+    rules:
+      - match: "**/*_normal.png.import"
+        kind: normal
+        normal_map: 1
+        extra_params:
+          process/normal_map_invert_y: "false"
 ```
 
 ## Library Usage
@@ -178,3 +253,10 @@ plan = Geode::Engine::Planner.plan(ctx, registry)
 report = Geode::Engine::Executor.run(plan, ctx, registry, target, cache)
 puts "Cooked #{report.cooked_units}, cached #{report.cached_units}"
 ```
+
+## Documentation
+
+- [Provider Reference](docs/providers.md) — options, budgets, and Godot 4 `.import` rules for all 7 built-in providers
+- [CI Asset-Gating Guide](docs/ci-guide.md) — GitHub Actions workflow, `.geode-cache/` caching, and `geode diff` PR regression gates
+- [Manifest JSON Schema](schemas/geode.schema.json) — Draft 2020-12 schema for `geode.yml` validation and editor autocomplete
+- [Changelog](CHANGELOG.md) — release history and unreleased changes

@@ -107,9 +107,80 @@ module Geode
         result
       end
 
+      # Expands `{var}` placeholders safely for `sh -c` execution according to surrounding quote context.
+      def self.expand_shell_template(template : String, vars : Hash(String, String)) : String
+        String.build(template.bytesize + 32) do |io|
+          quote = :none
+          escaped = false
+          i = 0
+
+          while i < template.size
+            ch = template[i]
+
+            if escaped
+              io << ch
+              escaped = false
+              i += 1
+              next
+            end
+
+            if ch == '\\' && quote != :single
+              io << ch
+              escaped = true
+              i += 1
+              next
+            end
+
+            if ch == '\'' && quote != :double
+              quote = quote == :single ? :none : :single
+              io << ch
+              i += 1
+              next
+            end
+
+            if ch == '"' && quote != :single
+              quote = quote == :double ? :none : :double
+              io << ch
+              i += 1
+              next
+            end
+
+            if ch == '{'
+              close_idx = template.index('}', i + 1)
+              if close_idx
+                key = template[(i + 1)...close_idx]
+                if val = vars[key]?
+                  io << quote_shell_var(val, quote)
+                  i = close_idx + 1
+                  next
+                end
+              end
+            end
+
+            io << ch
+            i += 1
+          end
+        end
+      end
+
+      private def self.quote_shell_var(val : String, quote : Symbol) : String
+        case quote
+        when :single
+          val.gsub("'", "'\\''")
+        when :double
+          val
+            .gsub("\\", "\\\\")
+            .gsub("\"", "\\\"")
+            .gsub("$", "\\$")
+            .gsub("`", "\\`")
+        else
+          Process.quote_posix(val)
+        end
+      end
+
       def self.run_shell_hooks(hooks : Array(String), vars : Hash(String, String), label : String) : Nil
         hooks.each_with_index do |hook, idx|
-          cmd = expand_template(hook, vars)
+          cmd = expand_shell_template(hook, vars)
           stdout_io = IO::Memory.new
           stderr_io = IO::Memory.new
           status = Process.run("sh", ["-c", cmd], output: stdout_io, error: stderr_io)

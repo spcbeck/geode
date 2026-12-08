@@ -32,9 +32,9 @@ module Geode
     end
 
     # Audits and refreshes Godot-extracted `<glb_stem>_<img_name>.<ext>` sibling textures
-    # against embedded GLB2 image bufferViews.
+    # against embedded GLB2 image bufferViews and data URIs.
     module Godot4GlbSync
-      IMAGE_EXTS = {".png", ".webp", ".jpg"}
+      IMAGE_EXTS = {".png", ".webp", ".jpg", ".jpeg", ".ktx2"}
       LOD_REGEX  = /_lod\d+\.glb\z/i
 
       def self.sync(root : String, fix : Bool = false, dry_run : Bool = false) : GlbTextureSyncReport
@@ -50,45 +50,34 @@ module Geode
         cross_ext_leftovers = [] of String
 
         collect_glb_files(root).each do |glb_path|
-          raw_bytes = File.open(glb_path, "rb", &.getb_to_end)
-          container = begin
-            Facet::GLB::Reader.read(raw_bytes)
-          rescue Facet::ParseError
+          doc = begin
+            Facet::Document.load(glb_path, strict: false)
+          rescue Facet::ParseError | Facet::IOError
             next
           end
 
-          bin_bytes = container.bin_bytes
-          next if bin_bytes.nil? || bin_bytes.empty?
-
-          gltf = begin
-            JSON.parse(String.new(container.json_bytes).rstrip("\0 "))
-          rescue JSON::ParseException
-            next
-          end
-
-          images = gltf["images"]?.try(&.as_a?)
-          buffer_views = gltf["bufferViews"]?.try(&.as_a?)
-          next if images.nil? || images.empty? || buffer_views.nil?
+          images = doc.root.images
+          next if images.nil? || images.empty?
 
           glbs_scanned += 1
           stem = File.basename(glb_path, File.extname(glb_path))
           parent = File.dirname(glb_path)
           glb_mtime = File.info(glb_path).modification_time
 
-          images.each_with_index do |img, idx|
-            bv_idx = img["bufferView"]?.try(&.as_i?)
-            next unless bv_idx && bv_idx >= 0 && bv_idx < buffer_views.size
+          images.each_with_index do |image, idx|
+            # Skip external file URIs (they aren't embedded payloads)
+            if (uri = image.uri) && !Facet::Document.data_uri?(uri) && image.buffer_view.nil?
+              next
+            end
 
-            bv = buffer_views[bv_idx]
-            off = bv["byteOffset"]?.try(&.as_i64?) || 0_i64
-            len = bv["byteLength"]?.try(&.as_i64?)
-            next unless len
-            next if off < 0 || len < 0 || off + len > bin_bytes.size.to_i64
+            emb_bytes = doc.image_bytes(idx)
+            next if emb_bytes.nil? || emb_bytes.empty?
 
-            emb_bytes = bin_bytes[off.to_i, len.to_i]
-            raw_name = img["name"]?.try(&.as_s?)
+            raw_name = image.name
             img_name = (raw_name && !raw_name.empty?) ? raw_name : "image_#{idx}"
-            ext = extension_for_mime(img["mimeType"]?.try(&.as_s?))
+            mime = image.mime_type || Facet::ImageInfo.inspect(emb_bytes).mime_type
+            ext = Facet::ImageInfo.extension_for_mime(mime)
+            next if ext == ".bin"
 
             target = File.join(parent, "#{stem}_#{img_name}#{ext}")
             if File.file?(target)
@@ -140,25 +129,13 @@ module Geode
 
       private def self.walk_glb_files(dir : String, out_files : Array(String)) : Nil
         Dir.children(dir).sort!.each do |entry|
-          next if entry.starts_with?('.') || Godot4::SKIP_DIRS.includes?(entry)
+          next if Godot4::SKIP_DIRS.includes?(entry)
           full = File.join(dir, entry)
-          next if File.symlink?(full)
           if File.directory?(full)
             walk_glb_files(full, out_files)
           elsif File.file?(full) && File.extname(entry).downcase == ".glb" && !LOD_REGEX.matches?(entry)
             out_files << full
           end
-        end
-      end
-
-      private def self.extension_for_mime(mime_type : String?) : String
-        mime = (mime_type || "image/png").downcase
-        if mime.includes?("webp")
-          ".webp"
-        elsif mime.includes?("jpeg") || mime.includes?("jpg")
-          ".jpg"
-        else
-          ".png"
         end
       end
 

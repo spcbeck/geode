@@ -51,4 +51,174 @@ describe Geode::Providers::Facet3D do
       records[0].draw_calls.should eq(1)
     end
   end
+
+  it "simplifies LODs when quantize and compress are enabled, tracks external .bin inputs, and wires extended checks and VRAM formats" do
+    with_temp_dir do |dir|
+      models_dir = File.join(dir, "raw", "models")
+      FileUtils.mkdir_p(models_dir)
+
+      # Create a 10x10 wavy grid .gltf with an external .bin and embedded-capable setup
+      grid_gltf = File.join(models_dir, "fighter.gltf")
+      write_grid_gltf(grid_gltf, cols: 10, rows: 10)
+      # Convert data URI buffer into external .bin to test external_dependencies tracking
+      parsed = JSON.parse(File.read(grid_gltf)).as_h
+      data_uri = parsed["buffers"].as_a[0]["uri"].as_s
+      bin_bytes = Facet::Document.decode_data_uri(data_uri).last
+      bin_path = File.join(models_dir, "fighter.bin")
+      File.write(bin_path, bin_bytes)
+      parsed["buffers"] = JSON::Any.new([
+        JSON::Any.new({"uri" => JSON::Any.new("fighter.bin"), "byteLength" => JSON::Any.new(bin_bytes.size.to_i64)}),
+      ])
+      File.write(grid_gltf, parsed.to_json)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        pipelines:
+          - name: ships
+            provider: facet.3d
+            source: models
+            output: assets/models
+            options:
+              weld: true
+              quantize: true
+              compress: true
+              lod_tiers: "0.5"
+              lod_error: 0.05
+            budgets:
+              deep: true
+              forbid_node_prefixes: ["Grid"]
+              length_axis: x
+              target_length: 10.0
+              length_tol: 0.5
+        YAML
+
+      cfg = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path)
+      provider = Geode::Providers::Facet3D.new
+
+      units = provider.discover(cfg.pipelines[0], ctx)
+      units.size.should eq(1)
+      units[0].inputs.should contain(File.expand_path(grid_gltf))
+      units[0].inputs.should contain(File.expand_path(bin_path))
+
+      outcome = provider.cook(units[0], ctx)
+      outcome.artifacts.size.should eq(2)
+
+      records = provider.inspect(units[0], ctx)
+      records.size.should eq(2)
+      lod0_tris = records[0].triangles.not_nil!
+      lod1_tris = records[1].triangles.not_nil!
+      lod1_tris.should be < lod0_tris
+
+      diags = provider.check(units[0], ctx)
+      forbid_diag = diags.find { |diag| diag.rule == "facet.ASSERT_FORBID_NODE_PREFIX" }
+      forbid_diag.should_not be_nil
+      forbid_diag.not_nil!.message.should contain("nodes:")
+    end
+  end
+
+  it "computes 3D VRAM consistently with budgets.vram_format and applies imported facet pipeline/budget rules" do
+    with_temp_dir do |dir|
+      models_dir = File.join(dir, "raw", "models")
+      legacy_dir = File.join(dir, "legacy")
+      FileUtils.mkdir_p(models_dir)
+      FileUtils.mkdir_p(legacy_dir)
+
+      # Build a textured GLB with a 64x64 embedded PNG
+      tex_png = File.join(dir, "tex64.png")
+      write_solid_png(tex_png, 64, 64, 0.5_f32, 0.5_f32, 0.5_f32)
+      png_bytes = File.open(tex_png, "rb", &.getb_to_end)
+      src_gltf = File.join(dir, "tmp_grid.gltf")
+      write_grid_gltf(src_gltf, cols: 2, rows: 2)
+      doc = Facet.load(src_gltf)
+      buf0 = doc.buffers[0].not_nil!
+      png_off = buf0.size
+      combined = Bytes.new(png_off + png_bytes.size)
+      buf0.copy_to(combined)
+      png_bytes.copy_to(combined + png_off)
+      doc.buffers = [combined.as(Bytes?)]
+      doc.root.buffers.not_nil![0].uri = nil
+      doc.root.buffers.not_nil![0].byte_length = combined.size
+      views = doc.root.buffer_views.not_nil!
+      views << Facet::Schema::BufferView.new(buffer: 0, byte_offset: png_off, byte_length: png_bytes.size)
+      doc.root.images = [Facet::Schema::Image.new(name: "albedo", mime_type: "image/png", buffer_view: views.size - 1)]
+      doc.root.textures = [Facet::Schema::Texture.new(source: 0)]
+      doc.root.materials = [Facet::Schema::Material.new(
+        name: "Mat",
+        pbr_metallic_roughness: Facet::Schema::PBRMetallicRoughness.new(
+          base_color_texture: Facet::Schema::TextureInfo.new(index: 0)
+        )
+      )]
+      doc.root.meshes.not_nil![0].primitives[0].material = 0
+      Facet::Packer.save_document(doc, File.join(models_dir, "hero_ship.glb"))
+
+      File.write(File.join(legacy_dir, "facet_pipeline.json"), <<-JSON)
+        {
+          "rules": [
+            { "match": "**/hero_*", "max_texture_size": 32 }
+          ]
+        }
+        JSON
+
+      File.write(File.join(legacy_dir, "facet_budgets.json"), <<-JSON)
+        {
+          "rules": [
+            { "match": "**/hero_*", "max_triangles": 4 }
+          ]
+        }
+        JSON
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        imports:
+          facet_pipelines:
+            - ./legacy/facet_pipeline.json
+          facet_budgets:
+            - ./legacy/facet_budgets.json
+        budgets:
+          vram_format: bc7
+        pipelines:
+          - name: ships
+            provider: facet.3d
+            source: models
+            output: assets/models
+        YAML
+
+      cfg_bc7 = Geode.load_manifest(manifest_path)
+      ctx_bc7 = Geode::Core::BuildContext.new(cfg_bc7, manifest_path)
+      provider = Geode::Providers::Facet3D.new
+
+      units = provider.discover(cfg_bc7.pipelines[0], ctx_bc7)
+      provider.cook(units[0], ctx_bc7)
+
+      # Imported pipeline rule downscaled texture to 32x32
+      out_insp = Facet.inspect(units[0].meta["output_path"])
+      out_insp.image_summaries[0].width.should eq(32)
+
+      # Imported budget rule (max_triangles: 4) fails on the 8-triangle mesh
+      diags = provider.check(units[0], ctx_bc7)
+      diags.any? { |diag| diag.rule == "facet.BUDGET_MAX_TRIANGLES" }.should be_true
+
+      rec_bc7 = provider.inspect(units[0], ctx_bc7)[0]
+      expected_bc7 = Luster::VramEstimate.from_dimensions(32, 32, true).bytes_for(Luster::VramFormat::BC7)
+      rec_bc7.vram_bytes.should eq(expected_bc7)
+
+      # Switching vram_format to rgba8 updates reported VRAM
+      File.write(manifest_path, File.read(manifest_path).gsub("vram_format: bc7", "vram_format: rgba8"))
+      cfg_rgba = Geode.load_manifest(manifest_path)
+      ctx_rgba = Geode::Core::BuildContext.new(cfg_rgba, manifest_path)
+      rec_rgba = provider.inspect(units[0], ctx_rgba)[0]
+      expected_rgba = Luster::VramEstimate.from_dimensions(32, 32, true).bytes_for(Luster::VramFormat::RGBA8)
+      rec_rgba.vram_bytes.should eq(expected_rgba)
+      (rec_rgba.vram_bytes > rec_bc7.vram_bytes).should be_true
+    end
+  end
 end

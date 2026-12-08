@@ -4,6 +4,24 @@ require "json"
 
 module Geode
   module Engine
+    # Failure detail recorded for a unit when `BuildContext#keep_going?` is enabled.
+    struct UnitFailure
+      include JSON::Serializable
+
+      getter unit_id : String
+      getter pipeline : String
+      getter provider : String
+      getter message : String
+
+      def initialize(
+        @unit_id : String,
+        @pipeline : String,
+        @provider : String,
+        @message : String,
+      )
+      end
+    end
+
     # Summary returned by `Executor.run`.
     struct BuildReport
       include JSON::Serializable
@@ -13,6 +31,8 @@ module Geode
       getter total_units : Int32
       getter cooked_units : Int32
       getter cached_units : Int32
+      getter failed_units : Int32 = 0
+      getter failures : Array(UnitFailure) = [] of UnitFailure
       getter artifacts : Array(Core::Artifact)
       getter warnings : Array(Core::Diagnostic)
       getter target_report : Targets::TargetBuildReport
@@ -28,52 +48,98 @@ module Geode
         @warnings : Array(Core::Diagnostic),
         @target_report : Targets::TargetBuildReport,
         @duration_ms : Float64,
+        @failed_units : Int32 = 0,
+        @failures : Array(UnitFailure) = [] of UnitFailure,
       )
       end
     end
 
     # Executes a `BuildPlan` wave-by-wave using content-addressed caching and bounded worker parallelism.
     module Executor
+      private alias UnitSlotResult = {Core::CookOutcome?, Exception?}
+
       def self.run(
         plan : BuildPlan,
         ctx : Core::BuildContext,
         registry : Providers::Registry,
         target : Target,
         cache : CacheStore,
+        progress_io : IO? = nil,
       ) : BuildReport
         started = Time.instant
-        warnings = target.validate_project(ctx)
+        warnings = Manifest::Loader.audit(ctx.manifest, registry, ctx.manifest_path)
+        warnings.concat(target.validate_project(ctx))
         all_artifacts = [] of Core::Artifact
+        all_failures = [] of UnitFailure
+        failed_pipelines = Set(String).new
         unit_outputs = {} of String => Array(String)
         pipeline_hashes = {} of String => String
         cooked_count = 0
         cached_count = 0
+        log_mutex = Mutex.new
+        verbose = ctx.verbosity.verbose? && !progress_io.nil?
 
         plan.waves.each do |wave|
           next if wave.units.empty?
 
-          upstream_snapshot = pipeline_hashes.dup
-          outcomes = run_wave(wave.units, ctx, registry, cache, upstream_snapshot)
+          log_progress(progress_io, log_mutex, "[wave #{wave.wave_index}/#{plan.waves.size}] #{wave.units.size} unit(s)") if verbose
 
-          by_pipeline = Hash(String, Array(Core::Artifact)).new { |hash, key| hash[key] = [] of Core::Artifact }
-
-          wave.units.each_with_index do |unit, idx|
-            outcome = outcomes[idx]
-            if outcome.cached?
-              cached_count += 1
-            else
-              cooked_count += 1
+          runnable = [] of Core::WorkUnit
+          wave.units.each do |unit|
+            if ctx.keep_going?
+              failed_dep = unit.depends_on_pipelines.find { |dep| failed_pipelines.includes?(dep) }
+              if failed_dep
+                reason = "Skipped because upstream pipeline '#{failed_dep}' failed"
+                all_failures << UnitFailure.new(
+                  unit_id: unit.id,
+                  pipeline: unit.pipeline.name,
+                  provider: unit.provider_name,
+                  message: reason
+                )
+                failed_pipelines << unit.pipeline.name
+                log_progress(progress_io, log_mutex, "  [skipped] #{unit.id}: #{reason}") if verbose
+                next
+              end
             end
-
-            warnings.concat(outcome.warnings)
-            all_artifacts.concat(outcome.artifacts)
-            unit_outputs[unit.id] = outcome.artifacts.map(&.path)
-            by_pipeline[unit.pipeline.name].concat(outcome.artifacts)
+            runnable << unit
           end
 
-          wave.pipelines.each do |pipeline|
-            arts = by_pipeline[pipeline.name]? || [] of Core::Artifact
-            pipeline_hashes[pipeline.name] = hash_pipeline_artifacts(arts)
+          unless runnable.empty?
+            upstream_snapshot = pipeline_hashes.dup
+            results = run_wave(runnable, ctx, registry, cache, upstream_snapshot, progress_io, log_mutex, verbose)
+
+            by_pipeline = Hash(String, Array(Core::Artifact)).new { |hash, key| hash[key] = [] of Core::Artifact }
+
+            runnable.each_with_index do |unit, idx|
+              outcome, err = results[idx]
+              if err
+                all_failures << UnitFailure.new(
+                  unit_id: unit.id,
+                  pipeline: unit.pipeline.name,
+                  provider: unit.provider_name,
+                  message: err.message || err.class.name
+                )
+                failed_pipelines << unit.pipeline.name
+                next
+              end
+
+              next unless outcome
+              if outcome.cached?
+                cached_count += 1
+              else
+                cooked_count += 1
+              end
+
+              warnings.concat(outcome.warnings)
+              all_artifacts.concat(outcome.artifacts)
+              unit_outputs[unit.id] = outcome.artifacts.map(&.path)
+              by_pipeline[unit.pipeline.name].concat(outcome.artifacts)
+            end
+
+            wave.pipelines.each do |pipeline|
+              arts = by_pipeline[pipeline.name]? || [] of Core::Artifact
+              pipeline_hashes[pipeline.name] = hash_pipeline_artifacts(arts)
+            end
           end
         end
 
@@ -88,6 +154,8 @@ module Geode
           total_units: plan.total_units,
           cooked_units: cooked_count,
           cached_units: cached_count,
+          failed_units: all_failures.size,
+          failures: all_failures,
           artifacts: all_artifacts,
           warnings: warnings,
           target_report: target_report,
@@ -101,13 +169,16 @@ module Geode
         registry : Providers::Registry,
         cache : CacheStore,
         upstream_hashes : Hash(String, String),
-      ) : Array(Core::CookOutcome)
-        outcomes = Array(Core::CookOutcome?).new(units.size, nil)
+        progress_io : IO?,
+        log_mutex : Mutex,
+        verbose : Bool,
+      ) : Array(UnitSlotResult)
+        results = Array(UnitSlotResult?).new(units.size, nil)
 
         if units.none?(&.pipeline.max_jobs)
           indexed = units.map_with_index { |unit, idx| {idx, unit} }
-          run_indexed_batch(indexed, ctx.jobs, outcomes, ctx, registry, cache, upstream_hashes)
-          return outcomes.compact
+          run_indexed_batch(indexed, ctx.jobs, results, ctx, registry, cache, upstream_hashes, progress_io, log_mutex, verbose)
+          return results.map(&.as(UnitSlotResult))
         end
 
         constrained = Hash(String, Array({Int32, Core::WorkUnit})).new { |hash, key| hash[key] = [] of {Int32, Core::WorkUnit} }
@@ -125,24 +196,27 @@ module Geode
 
         constrained.each do |pipeline_name, batch|
           limit = Math.min(ctx.jobs, pipeline_limits[pipeline_name])
-          run_indexed_batch(batch, limit, outcomes, ctx, registry, cache, upstream_hashes)
+          run_indexed_batch(batch, limit, results, ctx, registry, cache, upstream_hashes, progress_io, log_mutex, verbose)
         end
 
         unless unconstrained.empty?
-          run_indexed_batch(unconstrained, ctx.jobs, outcomes, ctx, registry, cache, upstream_hashes)
+          run_indexed_batch(unconstrained, ctx.jobs, results, ctx, registry, cache, upstream_hashes, progress_io, log_mutex, verbose)
         end
 
-        outcomes.compact
+        results.map(&.as(UnitSlotResult))
       end
 
       private def self.run_indexed_batch(
         batch : Array({Int32, Core::WorkUnit}),
         max_workers : Int32,
-        outcomes : Array(Core::CookOutcome?),
+        results : Array(UnitSlotResult?),
         ctx : Core::BuildContext,
         registry : Providers::Registry,
         cache : CacheStore,
         upstream_hashes : Hash(String, String),
+        progress_io : IO?,
+        log_mutex : Mutex,
+        verbose : Bool,
       ) : Nil
         worker_count = Math.max(1, Math.min(max_workers, batch.size))
 
@@ -150,7 +224,6 @@ module Geode
           if worker_count > 1
             batch.map { |(_, unit)| unit.output_dir }.uniq.each { |dir| Providers::Helpers.ensure_dir(dir) }
             pool = Fiber::ExecutionContext::Parallel.new("geode-workers", maximum: worker_count)
-            errors = Array(Exception?).new(batch.size, nil)
             next_idx = Atomic(Int32).new(0)
             done = Channel(Nil).new(worker_count)
 
@@ -161,11 +234,7 @@ module Geode
                     pos = next_idx.add(1)
                     break if pos >= batch.size
                     orig_idx, unit = batch[pos]
-                    begin
-                      outcomes[orig_idx] = execute_unit(unit, ctx, registry, cache, upstream_hashes)
-                    rescue ex : Exception
-                      errors[pos] = ex
-                    end
+                    results[orig_idx] = execute_unit_slot(unit, ctx, registry, cache, upstream_hashes, progress_io, log_mutex, verbose)
                   end
                 ensure
                   done.send(nil)
@@ -174,14 +243,49 @@ module Geode
             end
 
             worker_count.times { done.receive }
-            errors.each { |err| raise err if err }
+            unless ctx.keep_going?
+              results.each do |slot|
+                if slot && (err = slot[1])
+                  raise err
+                end
+              end
+            end
             return
           end
         {% end %}
 
         batch.each do |orig_idx, unit|
-          outcomes[orig_idx] = execute_unit(unit, ctx, registry, cache, upstream_hashes)
+          slot = execute_unit_slot(unit, ctx, registry, cache, upstream_hashes, progress_io, log_mutex, verbose)
+          if !ctx.keep_going? && (err = slot[1])
+            raise err
+          end
+          results[orig_idx] = slot
         end
+      end
+
+      private def self.execute_unit_slot(
+        unit : Core::WorkUnit,
+        ctx : Core::BuildContext,
+        registry : Providers::Registry,
+        cache : CacheStore,
+        upstream_hashes : Hash(String, String),
+        progress_io : IO?,
+        log_mutex : Mutex,
+        verbose : Bool,
+      ) : UnitSlotResult
+        outcome = execute_unit(unit, ctx, registry, cache, upstream_hashes)
+        if verbose
+          status_line = if outcome.cached?
+                          "  [cached] #{unit.id}"
+                        else
+                          "  [cooked] #{unit.id} (#{outcome.duration_ms.round(1)} ms)"
+                        end
+          log_progress(progress_io, log_mutex, status_line)
+        end
+        {outcome, nil}
+      rescue ex : Exception
+        log_progress(progress_io, log_mutex, "  [failed] #{unit.id}: #{ex.message || ex.class.name}") if verbose
+        {nil, ex}
       end
 
       private def self.execute_unit(
@@ -195,7 +299,7 @@ module Geode
         key = cache.compute_key(unit, provider, ctx, upstream_hashes)
 
         unless ctx.force?
-          if restored = cache.restore_if_valid(key)
+          if restored = cache.restore_if_valid(key, ctx)
             return Core::CookOutcome.new(unit_id: unit.id, artifacts: restored, cached: true)
           end
         end
@@ -216,10 +320,18 @@ module Geode
         outcome
       end
 
+      private def self.log_progress(io : IO?, mutex : Mutex, message : String) : Nil
+        return unless out_io = io
+        mutex.synchronize do
+          out_io.puts(message)
+          out_io.flush
+        end
+      end
+
       private def self.hash_pipeline_artifacts(artifacts : Array(Core::Artifact)) : String
         digest = Digest::SHA256.new
-        artifacts.sort_by(&.path).each do |artifact|
-          digest.update("#{artifact.path}=#{artifact.sha256}|")
+        artifacts.sort_by(&.logical_path).each do |artifact|
+          digest.update("#{artifact.logical_path}=#{artifact.sha256}|")
         end
         digest.final.hexstring
       end

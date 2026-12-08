@@ -14,6 +14,8 @@ module Geode
       getter vram_bytes : Int64
       getter triangles : Int64
       getter draw_calls : Int32
+      getter audio_ram_bytes : Int64 = 0_i64
+      getter audio_duration_sec : Float64 = 0.0
 
       def initialize(
         @pipeline : String,
@@ -23,6 +25,8 @@ module Geode
         @vram_bytes : Int64,
         @triangles : Int64,
         @draw_calls : Int32,
+        @audio_ram_bytes : Int64 = 0_i64,
+        @audio_duration_sec : Float64 = 0.0,
       )
       end
     end
@@ -41,6 +45,8 @@ module Geode
       getter total_vram_bytes : Int64
       getter total_triangles : Int64
       getter total_draw_calls : Int32
+      getter total_audio_ram_bytes : Int64 = 0_i64
+      getter total_audio_duration_sec : Float64 = 0.0
       getter by_pipeline : Array(PipelineSummary)
       getter assets : Array(Core::AssetRecord)
 
@@ -57,6 +63,8 @@ module Geode
         @by_pipeline : Array(PipelineSummary),
         @assets : Array(Core::AssetRecord),
         @version : Int32 = 1,
+        @total_audio_ram_bytes : Int64 = 0_i64,
+        @total_audio_duration_sec : Float64 = 0.0,
       )
       end
     end

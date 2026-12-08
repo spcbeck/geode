@@ -44,6 +44,12 @@ module Geode
       property options : Hash(String, YAML::Any) = {} of String => YAML::Any
       property budgets : Hash(String, YAML::Any) = {} of String => YAML::Any
 
+      @[YAML::Field(ignore: true)]
+      property wildcard_option_keys : Set(String) = Set(String).new
+
+      @[YAML::Field(ignore: true)]
+      property wildcard_budget_keys : Set(String) = Set(String).new
+
       def initialize(
         @name : String,
         @provider : String,
@@ -61,7 +67,7 @@ module Geode
       end
 
       def clone : PipelineEntry
-        PipelineEntry.new(
+        copy = PipelineEntry.new(
           name: @name,
           provider: @provider,
           source: @source,
@@ -75,6 +81,9 @@ module Geode
           options: @options.dup,
           budgets: @budgets.dup
         )
+        copy.wildcard_option_keys = @wildcard_option_keys.dup
+        copy.wildcard_budget_keys = @wildcard_budget_keys.dup
+        copy
       end
 
       def option_string(key : String) : String?
@@ -139,6 +148,36 @@ module Geode
         raw = val.raw
         raw.is_a?(Bool) ? raw : nil
       end
+
+      def budget_float(key : String) : Float64?
+        return unless val = @budgets[key]?
+        case raw = val.raw
+        when Float64 then raw
+        when Int64   then raw.to_f64
+        end
+      end
+
+      def budget_string_array(key : String) : Array(String)?
+        return unless val = @budgets[key]?
+        raw = val.raw
+        return unless raw.is_a?(Array)
+        raw.compact_map { |item| item.raw.nil? ? nil : item.raw.to_s }
+      end
+
+      def budget_int_hash(key : String) : Hash(String, Int32)?
+        return unless val = @budgets[key]?
+        raw = val.raw
+        return unless raw.is_a?(Hash)
+        result = {} of String => Int32
+        raw.each do |k, v|
+          key_str = k.raw.nil? ? next : k.raw.to_s
+          case v_raw = v.raw
+          when Int64   then result[key_str] = v_raw.to_i
+          when Float64 then result[key_str] = v_raw.to_i
+          end
+        end
+        result
+      end
     end
 
     # Profile-level overrides for a single pipeline (or glob pattern like `"*"`).
@@ -148,6 +187,12 @@ module Geode
       property max_jobs : Int32? = nil
       property options : Hash(String, YAML::Any) = {} of String => YAML::Any
       property budgets : Hash(String, YAML::Any) = {} of String => YAML::Any
+
+      @[YAML::Field(ignore: true)]
+      property wildcard_option_keys : Set(String) = Set(String).new
+
+      @[YAML::Field(ignore: true)]
+      property wildcard_budget_keys : Set(String) = Set(String).new
       property pre_hooks : Array(String)? = nil
       property post_hooks : Array(String)? = nil
 
@@ -168,6 +213,8 @@ module Geode
       property vram_format : String? = nil
       property max_total_vram : String | Int64? = nil
       property max_total_disk : String | Int64? = nil
+      property max_total_audio_ram : String | Int64? = nil
+      property max_total_audio_duration : Float64 | Int64? = nil
       property forbid_duplicates : Bool? = nil
       property forbid_orphan_imports : Bool? = nil
 
@@ -175,6 +222,8 @@ module Geode
         @vram_format : String? = nil,
         @max_total_vram : String | Int64? = nil,
         @max_total_disk : String | Int64? = nil,
+        @max_total_audio_ram : String | Int64? = nil,
+        @max_total_audio_duration : Float64 | Int64? = nil,
         @forbid_duplicates : Bool? = nil,
         @forbid_orphan_imports : Bool? = nil,
       )
@@ -185,6 +234,8 @@ module Geode
           vram_format: @vram_format,
           max_total_vram: @max_total_vram,
           max_total_disk: @max_total_disk,
+          max_total_audio_ram: @max_total_audio_ram,
+          max_total_audio_duration: @max_total_audio_duration,
           forbid_duplicates: @forbid_duplicates,
           forbid_orphan_imports: @forbid_orphan_imports
         )

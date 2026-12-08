@@ -15,10 +15,11 @@ module Geode
 
         unless profile.pipelines.empty?
           merged.pipelines.each do |pipeline|
-            matching_overrides(profile.pipelines, pipeline.name).each do |override|
+            matching_overrides(profile.pipelines, pipeline.name).each do |(pattern, override)|
+              is_wildcard = pattern.includes?('*') || pattern.includes?('?')
               pipeline.max_jobs = override.max_jobs if override.max_jobs
-              deep_merge_yaml_hash!(pipeline.options, override.options)
-              deep_merge_yaml_hash!(pipeline.budgets, override.budgets)
+              deep_merge_yaml_hash!(pipeline.options, override.options, pipeline.wildcard_option_keys, is_wildcard)
+              deep_merge_yaml_hash!(pipeline.budgets, override.budgets, pipeline.wildcard_budget_keys, is_wildcard)
               if pre = override.pre_hooks
                 pipeline.pre_hooks = pre.dup
               end
@@ -47,13 +48,13 @@ module Geode
       private def self.matching_overrides(
         overrides : Hash(String, PipelineOverride),
         pipeline_name : String,
-      ) : Array(PipelineOverride)
+      ) : Array({String, PipelineOverride})
         glob_matches = [] of {String, PipelineOverride}
-        exact : PipelineOverride? = nil
+        exact : {String, PipelineOverride}? = nil
 
         overrides.each do |pattern, override|
           if pattern == pipeline_name
-            exact = override
+            exact = {pattern, override}
           elsif Core::Units.glob_match?(pattern, pipeline_name)
             glob_matches << {pattern, override}
           end
@@ -62,7 +63,7 @@ module Geode
         # Apply broader globs first (more wildcards / shorter pattern), exact pipeline name last.
         glob_matches.sort_by! { |(pat, _)| {-wildcard_count(pat), pat.size, pat} }
 
-        result = glob_matches.map(&.[1])
+        result = glob_matches
         result << exact if exact
         result
       end
@@ -74,11 +75,20 @@ module Geode
       private def self.deep_merge_yaml_hash!(
         target : Hash(String, YAML::Any),
         override : Hash(String, YAML::Any),
+        wildcard_keys : Set(String),
+        is_wildcard : Bool,
       ) : Nil
         override.each do |key, val|
           if val.raw.nil?
             target.delete(key)
+            wildcard_keys.delete(key)
             next
+          end
+
+          if is_wildcard
+            wildcard_keys << key unless target.has_key?(key)
+          else
+            wildcard_keys.delete(key)
           end
 
           existing = target[key]?
@@ -113,6 +123,8 @@ module Geode
         target.vram_format = ov.vram_format unless ov.vram_format.nil?
         target.max_total_vram = ov.max_total_vram unless ov.max_total_vram.nil?
         target.max_total_disk = ov.max_total_disk unless ov.max_total_disk.nil?
+        target.max_total_audio_ram = ov.max_total_audio_ram unless ov.max_total_audio_ram.nil?
+        target.max_total_audio_duration = ov.max_total_audio_duration unless ov.max_total_audio_duration.nil?
         target.forbid_duplicates = ov.forbid_duplicates unless ov.forbid_duplicates.nil?
         target.forbid_orphan_imports = ov.forbid_orphan_imports unless ov.forbid_orphan_imports.nil?
       end

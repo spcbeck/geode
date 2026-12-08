@@ -129,4 +129,62 @@ describe Geode::Engine::Executor do
       end
     end
   end
+
+  it "supports --keep-going across waves, skipping downstream dependents while cooking independent pipelines" do
+    with_temp_dir do |dir|
+      raw_a = File.join(dir, "raw", "a")
+      raw_down = File.join(dir, "raw", "down")
+      raw_good = File.join(dir, "raw", "good")
+      [raw_a, raw_down, raw_good].each { |path| FileUtils.mkdir_p(path) }
+
+      File.write(File.join(raw_a, "broken.txt"), "x")
+      File.write(File.join(raw_down, "child.txt"), "y")
+      File.write(File.join(raw_good, "ok.txt"), "good-payload")
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: generic
+        source_root: ./raw
+        res_root: ./dist
+        pipelines:
+          - name: bad_a
+            provider: exec
+            source: a
+            output: out_a
+            match: ["**/*.txt"]
+            options:
+              cook_cmd: "echo boom >&2 && exit 1"
+          - name: downstream_of_bad_a
+            provider: exec
+            depends_on: [bad_a]
+            source: down
+            output: out_down
+            match: ["**/*.txt"]
+            options:
+              cook_cmd: "cp {input} {output}"
+          - name: good_b
+            provider: exec
+            source: good
+            output: out_good
+            match: ["**/*.txt"]
+            options:
+              cook_cmd: "cp {input} {output}"
+        YAML
+
+      stdout_io = IO::Memory.new
+      stderr_io = IO::Memory.new
+      code = Geode::CLI.run(["build", "-m", manifest_path, "--keep-going", "--json"], stdout_io, stderr_io)
+      code.should eq(1)
+
+      rep = JSON.parse(stdout_io.to_s)
+      rep["cooked_units"].as_i.should eq(1)
+      rep["failed_units"].as_i.should eq(2)
+      failed_ids = rep["failures"].as_a.map(&.["unit_id"].as_s)
+      failed_ids.should contain("bad_a:broken.txt")
+      failed_ids.should contain("downstream_of_bad_a:child.txt")
+      File.file?(File.join(dir, "dist", "out_good", "ok.txt")).should be_true
+      File.file?(File.join(dir, "dist", "out_down", "child.txt")).should be_false
+    end
+  end
 end

@@ -191,4 +191,270 @@ describe "Godot 4 imports enforcement and auditing" do
       File.open(stale_sibling, "rb", &.getb_to_end).should eq(emb_png)
     end
   end
+
+  it "uses in-memory config, reports per-file non-compliance, handles dangling .import files and kind: orm, and syncs data-URI GLB images" do
+    with_temp_dir do |dir|
+      res_dir = File.join(dir, "game")
+      tex_dir = File.join(res_dir, "assets", "textures")
+      models_dir = File.join(res_dir, "assets", "models")
+      FileUtils.mkdir_p(tex_dir)
+      FileUtils.mkdir_p(models_dir)
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+      # Asset NOT named _orm, targeted by explicit kind: orm
+      orm_png = File.join(tex_dir, "packed_surface.png")
+      write_solid_png(orm_png, 512, 512, 1.0_f32, 0.5_f32, 0.0_f32)
+      orm_imp = "#{orm_png}.import"
+      File.write(orm_imp, <<-IMP + "\n")
+        [remap]
+        path="res://.godot/imported/packed_surface.png-111.ctex"
+
+        [params]
+        compress/mode=0
+        compress/normal_map=0
+        mipmaps/generate=false
+        process/size_limit=0
+        IMP
+
+      # Dangling .import without backing .png
+      dangling_imp = File.join(tex_dir, "ghost.png.import")
+      File.write(dangling_imp, "[params]\ncompress/mode=2\n")
+
+      # GLB with a data: URI image + stale sibling + .ktx2 leftover
+      emb_img = Luster::Image.new(4, 4, Luster::ColorSpace::SRGB)
+      4.times { |y| 4.times { |x| emb_img.set_pixel(x, y, 0.2_f32, 0.6_f32, 0.9_f32, 1.0_f32) } }
+      emb_png = Luster::Codec.encode(emb_img, Luster::Format::PNG)
+      data_uri = "data:image/png;base64,#{Base64.strict_encode(emb_png)}"
+      glb_json = {
+        "asset"  => {"version" => "2.0"},
+        "images" => [{"name" => "decal", "mimeType" => "image/png", "uri" => data_uri}],
+      }.to_json.to_slice
+      glb_path = File.join(models_dir, "probe.glb")
+      File.open(glb_path, "wb", &.write(Facet::GLB::Writer.to_bytes(glb_json, nil)))
+
+      stale_decal = File.join(models_dir, "probe_decal.png")
+      write_solid_png(stale_decal, 4, 4, 0.0_f32, 0.0_f32, 0.0_f32)
+      leftover_ktx2 = File.join(models_dir, "probe_decal.ktx2")
+      File.write(leftover_ktx2, "old-ktx2")
+      past = Time.utc - 10.seconds
+      File.utime(past, past, leftover_ktx2)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        cache_dir: ./.geode-cache
+        pipelines: []
+        godot:
+          enforce_imports_on_build: true
+          sync_glb_textures: true
+          import_rules:
+            rules:
+              - match: "**/packed_surface.png.import"
+                kind: orm
+                max_size: 2048
+                orm_max_size: 256
+        YAML
+
+      stdout_io = IO::Memory.new
+      stderr_io = IO::Memory.new
+      code = Geode::CLI.run(["imports", "-m", manifest_path, "--check", "--json"], stdout_io, stderr_io)
+      code.should eq(2)
+
+      # In-memory config must NOT create godot_imports.generated.json in cache_dir
+      File.exists?(File.join(dir, ".geode-cache", "godot_imports.generated.json")).should be_false
+
+      check_json = JSON.parse(stdout_io.to_s)
+      diags = check_json["diagnostics"].as_a
+      noncomp = diags.find { |diag| diag["rule"].as_s == "godot4.import_noncompliant" }
+      noncomp.should_not be_nil
+      noncomp.not_nil!["path"].as_s.should eq(File.expand_path(orm_imp))
+
+      missing_diag = diags.find { |diag| diag["rule"].as_s == "godot4.import_missing_asset" }
+      missing_diag.should_not be_nil
+      missing_diag.not_nil!["path"].as_s.should eq(File.expand_path(dangling_imp))
+
+      rules = diags.map(&.["rule"].as_s)
+      rules.should contain("godot4.stale_glb_extracted_texture")
+      rules.should contain("godot4.glb_extracted_leftover")
+
+      # Enforce updates orm .import with orm_max_size=256 and syncs the data-URI GLB texture
+      stdout_io.clear
+      code = Geode::CLI.run(["imports", "-m", manifest_path, "--json"], stdout_io, stderr_io)
+      code.should eq(0)
+      File.read(orm_imp).should contain("process/size_limit=256")
+      File.open(stale_decal, "rb", &.getb_to_end).should eq(emb_png)
+    end
+  end
+
+  it "enforces 2d_ui rules on strata outputs without Luster conflicts and audits audio .import files without duplicates" do
+    with_temp_dir do |dir|
+      raw_ui = File.join(dir, "raw", "ui")
+      raw_sfx = File.join(dir, "raw", "sfx")
+      res_dir = File.join(dir, "game")
+      FileUtils.mkdir_p(raw_ui)
+      FileUtils.mkdir_p(raw_sfx)
+      FileUtils.mkdir_p(res_dir)
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+      # 512x512 2D sprite (would normally trigger Luster uncompressed_vram & missing_mipmaps)
+      write_solid_png(File.join(raw_ui, "panel_bg.png"), 512, 512, 0.2_f32, 0.4_f32, 0.8_f32)
+
+      # Looping audio asset
+      src_wav = File.join(raw_sfx, "engine_loop.wav")
+      buf = Chime::AudioBuffer.sine(frames: 24000, sample_rate: 44100, channels: 1, frequency: 220.0, amplitude: 0.2_f32)
+      Chime.write(src_wav, buf, format: Chime::Format::WAV, bit_depth: 16)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        pipelines:
+          - name: ui_sprites
+            provider: strata.sprite
+            source: ui
+            output: assets/ui
+            options:
+              format: png
+            budgets:
+              require_lossless: true
+          - name: sfx
+            provider: chime.audio
+            source: sfx
+            output: assets/audio
+            options:
+              format: ogg
+        YAML
+
+      stdout_io = IO::Memory.new
+      stderr_io = IO::Memory.new
+      Geode::CLI.run(["build", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(0)
+
+      # Pre-populate non-2D .import for the 512x512 sprite and loop=false for the looping ogg.
+      ui_imp = File.join(res_dir, "assets", "ui", "panel_bg.png.import")
+      File.write(ui_imp, <<-IMP + "\n")
+        [remap]
+        importer="texture"
+
+        [params]
+        compress/mode=2
+        mipmaps/generate=true
+        IMP
+
+      audio_imp = File.join(res_dir, "assets", "audio", "engine_loop.ogg.import")
+      File.write(audio_imp, <<-IMP + "\n")
+        [remap]
+        importer="oggvorbisstr"
+
+        [params]
+        loop=false
+        IMP
+
+      # geode imports --check --strict catches audio loop_disabled and 2d_ui non-compliance.
+      stdout_io.clear
+      code = Geode::CLI.run(["imports", "-m", manifest_path, "--check", "--strict", "--json"], stdout_io, stderr_io)
+      code.should eq(2)
+      imp_check = JSON.parse(stdout_io.to_s)
+      imp_rules = imp_check["diagnostics"].as_a.map(&.["rule"].as_s)
+      imp_rules.should contain("godot4.loop_disabled")
+      imp_rules.should contain("godot4.import_noncompliant")
+
+      # geode check reports godot4.loop_disabled only once (deduplicated across chime.audio and target.godot4).
+      stdout_io.clear
+      code = Geode::CLI.run(["check", "-m", manifest_path, "--strict", "--json"], stdout_io, stderr_io)
+      code.should eq(2)
+      chk_json = JSON.parse(stdout_io.to_s)
+      loop_diags = chk_json["diagnostics"].as_a.select { |diag| diag["rule"].as_s == "godot4.loop_disabled" }
+      loop_diags.size.should eq(1)
+
+      # geode imports enforces 2d_ui (compress/mode=0, mipmaps/generate=false) on the 512x512 sprite.
+      stdout_io.clear
+      Geode::CLI.run(["imports", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(0)
+      ui_imp_content = File.read(ui_imp)
+      ui_imp_content.should contain("compress/mode=0")
+      ui_imp_content.should contain("mipmaps/generate=false")
+
+      # Fix audio .import loop=true and verify geode check --strict passes cleanly with zero Luster conflicts.
+      File.write(audio_imp, <<-IMP + "\n")
+        [remap]
+        importer="oggvorbisstr"
+
+        [params]
+        loop=true
+        IMP
+
+      stdout_io.clear
+      code = Geode::CLI.run(["check", "-m", manifest_path, "--strict", "--json"], stdout_io, stderr_io)
+      code.should eq(0), "Expected check --strict to pass, got #{code}: #{stdout_io}"
+    end
+  end
+
+  it "applies --profile overrides to geode imports" do
+    with_temp_dir do |dir|
+      res_dir = File.join(dir, "game")
+      tex_dir = File.join(res_dir, "assets", "textures")
+      FileUtils.mkdir_p(tex_dir)
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+      # 512x512 texture with mipmaps=false triggers a warning (godot4.missing_mipmaps)
+      tex_png = File.join(tex_dir, "hull_albedo.png")
+      write_solid_png(tex_png, 512, 512, 0.4_f32, 0.5_f32, 0.6_f32)
+      File.write("#{tex_png}.import", <<-IMP + "\n")
+        [remap]
+        importer="texture"
+
+        [params]
+        compress/mode=2
+        compress/normal_map=0
+        mipmaps/generate=false
+        process/size_limit=0
+        IMP
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        pipelines: []
+        profiles:
+          dev:
+            godot:
+              strict_imports: false
+          release:
+            godot:
+              strict_imports: true
+        godot:
+          import_rules:
+            defaults:
+              kind: auto
+              compress_mode: 2
+              mipmaps: false
+              max_size: 2048
+        YAML
+
+      stdout_io = IO::Memory.new
+      stderr_io = IO::Memory.new
+
+      # dev profile keeps strict_imports=false -> warnings do not fail
+      code = Geode::CLI.run(["imports", "-m", manifest_path, "--profile", "dev", "--check", "--json"], stdout_io, stderr_io)
+      code.should eq(0)
+
+      # release profile sets strict_imports=true -> warning fails with exit code 2
+      stdout_io.clear
+      code = Geode::CLI.run(["imports", "-m", manifest_path, "--profile", "release", "--check", "--json"], stdout_io, stderr_io)
+      code.should eq(2)
+      rules = JSON.parse(stdout_io.to_s)["diagnostics"].as_a.map(&.["rule"].as_s)
+      rules.should contain("godot4.missing_mipmaps")
+
+      # Unknown profile exits with code 1
+      stderr_io.clear
+      Geode::CLI.run(["imports", "-m", manifest_path, "--profile", "bogus", "--check"], stdout_io, stderr_io).should eq(1)
+      stderr_io.to_s.should contain("Unknown profile 'bogus'")
+    end
+  end
 end

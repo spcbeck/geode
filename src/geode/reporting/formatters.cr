@@ -27,6 +27,9 @@ module Geode
         io.puts "  vram (#{snapshot.vram_format}): #{format_bytes(snapshot.total_vram_bytes)}"
         io.puts "  triangles:  #{snapshot.total_triangles}"
         io.puts "  draw calls: #{snapshot.total_draw_calls}"
+        if snapshot.total_audio_ram_bytes > 0 || snapshot.total_audio_duration_sec > 0.0
+          io.puts "  audio ram:  #{format_bytes(snapshot.total_audio_ram_bytes)} (#{snapshot.total_audio_duration_sec.round(2)}s)"
+        end
 
         unless snapshot.by_pipeline.empty?
           io.puts "  pipelines:"
@@ -40,7 +43,8 @@ module Geode
         status = report.passed? ? "PASSED" : "FAILED"
         io.puts "Geode check #{status} (#{report.target}, profile=#{report.profile || "default"})"
         io.puts "  units:      #{report.units_checked} | assets: #{report.assets_inspected}"
-        io.puts "  disk:       #{format_bytes(report.total_disk_bytes)} | vram (#{report.vram_format}): #{format_bytes(report.total_vram_bytes)}"
+        audio_part = report.total_audio_ram_bytes > 0 ? " | audio ram: #{format_bytes(report.total_audio_ram_bytes)}" : ""
+        io.puts "  disk:       #{format_bytes(report.total_disk_bytes)} | vram (#{report.vram_format}): #{format_bytes(report.total_vram_bytes)}#{audio_part}"
         io.puts "  issues:     #{report.error_count} error(s), #{report.warning_count} warning(s)"
         io.puts "  duration:   #{report.duration_ms.round(1)} ms"
 
@@ -58,6 +62,17 @@ module Geode
         io.puts "  vram:       #{format_bytes(report.vram_bytes_before)} -> #{format_bytes(report.vram_bytes_after)} (#{format_signed_bytes(report.vram_delta)})"
         io.puts "  triangles:  #{report.triangles_before} -> #{report.triangles_after} (#{report.triangles_delta >= 0 ? "+" : ""}#{report.triangles_delta})"
         io.puts "  draw calls: #{report.draw_calls_before} -> #{report.draw_calls_after} (#{report.draw_calls_delta >= 0 ? "+" : ""}#{report.draw_calls_delta})"
+        if report.audio_ram_bytes_before > 0 || report.audio_ram_bytes_after > 0
+          dur_sign = report.audio_duration_delta >= 0 ? "+" : ""
+          io.puts "  audio ram:  #{format_bytes(report.audio_ram_bytes_before)} -> #{format_bytes(report.audio_ram_bytes_after)} (#{format_signed_bytes(report.audio_ram_delta)}, #{dur_sign}#{report.audio_duration_delta.round(2)}s)"
+        end
+
+        unless report.violations.empty?
+          io.puts "  violations (#{report.violations.size}):"
+          report.violations.each do |diag|
+            io.puts "    [#{diag.severity}] #{diag.rule}: #{diag.message}"
+          end
+        end
 
         unless report.deltas.empty?
           io.puts "  changes:"

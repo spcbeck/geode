@@ -9,9 +9,12 @@ module Geode
       ) : InventorySnapshot
         by_path = {} of String => Core::AssetRecord
 
-        plan.all_units.each do |unit|
+        per_unit_records = Engine::Parallel.map(plan.all_units, ctx.jobs) do |unit|
           provider = registry.fetch(unit.provider_name)
-          provider.inspect(unit, ctx).each do |record|
+          provider.inspect(unit, ctx)
+        end
+        per_unit_records.each do |unit_records|
+          unit_records.each do |record|
             by_path[record.path] ||= record
           end
         end
@@ -32,7 +35,9 @@ module Geode
             disk_bytes: group.sum(&.disk_bytes),
             vram_bytes: group.sum(&.vram_bytes),
             triangles: group.sum { |rec| rec.triangles || 0_i64 },
-            draw_calls: group.sum { |rec| rec.draw_calls || 0 }
+            draw_calls: group.sum { |rec| rec.draw_calls || 0 },
+            audio_ram_bytes: group.sum { |rec| rec.audio_ram_bytes || 0_i64 },
+            audio_duration_sec: group.sum { |rec| rec.duration_sec || 0.0 }.round(4)
           )
         end
 
@@ -48,6 +53,8 @@ module Geode
           total_vram_bytes: records.sum(&.vram_bytes),
           total_triangles: records.sum { |rec| rec.triangles || 0_i64 },
           total_draw_calls: records.sum { |rec| rec.draw_calls || 0 },
+          total_audio_ram_bytes: records.sum { |rec| rec.audio_ram_bytes || 0_i64 },
+          total_audio_duration_sec: records.sum { |rec| rec.duration_sec || 0.0 }.round(4),
           by_pipeline: by_pipeline,
           assets: records
         )

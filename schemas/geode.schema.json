@@ -1,0 +1,573 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/spcbeck/geode/main/schemas/geode.schema.json",
+  "title": "Geode Manifest (geode.yml)",
+  "description": "Configuration schema for geode asset pipeline manifests (version 1).",
+  "type": "object",
+  "required": ["version"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Manifest schema version (must be 1)."
+    },
+    "target": {
+      "type": "string",
+      "enum": ["godot4", "generic"],
+      "default": "godot4",
+      "description": "Target engine or generic output layout."
+    },
+    "source_root": {
+      "type": "string",
+      "default": ".",
+      "description": "Root directory containing raw source assets."
+    },
+    "res_root": {
+      "type": "string",
+      "default": ".",
+      "description": "Target output root (Godot res:// directory for godot4)."
+    },
+    "cache_dir": {
+      "type": "string",
+      "default": ".geode-cache",
+      "description": "Directory for content-addressed build cache and output ledger."
+    },
+    "snapshot_path": {
+      "type": ["string", "null"],
+      "description": "Default inventory snapshot JSON path for geode diff."
+    },
+    "imports": {
+      "$ref": "#/$defs/legacyImports"
+    },
+    "profiles": {
+      "type": "object",
+      "description": "Named build profile overrides (e.g., dev, release).",
+      "additionalProperties": {
+        "$ref": "#/$defs/profileOverride"
+      }
+    },
+    "pipelines": {
+      "type": "array",
+      "description": "Asset processing pipelines executed in topological wave order.",
+      "items": {
+        "$ref": "#/$defs/pipeline"
+      }
+    },
+    "budgets": {
+      "$ref": "#/$defs/projectBudgets"
+    },
+    "godot": {
+      "$ref": "#/$defs/godotConfig"
+    }
+  },
+  "$defs": {
+    "byteSize": {
+      "type": ["integer", "string"],
+      "minimum": 0,
+      "pattern": "^\\d+(?:\\.\\d+)?\\s*(?:[bBkKmMgG][bB]?)?$"
+    },
+    "countValue": {
+      "type": ["integer", "string"],
+      "minimum": 0,
+      "pattern": "^\\d+(?:\\.\\d+)?\\s*[kKmM]?$"
+    },
+    "legacyImports": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "luster_manifests": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "facet_pipelines": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "facet_budgets": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "projectBudgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "vram_format": {
+          "type": ["string", "null"],
+          "enum": ["rgba8", "bc7", "bptc", "etc2", "astc", "astc_4x4", null]
+        },
+        "max_total_vram": {
+          "oneOf": [{ "$ref": "#/$defs/byteSize" }, { "type": "null" }]
+        },
+        "max_total_disk": {
+          "oneOf": [{ "$ref": "#/$defs/byteSize" }, { "type": "null" }]
+        },
+        "max_total_audio_ram": {
+          "oneOf": [{ "$ref": "#/$defs/byteSize" }, { "type": "null" }]
+        },
+        "max_total_audio_duration": {
+          "type": ["number", "null"],
+          "minimum": 0
+        },
+        "forbid_duplicates": { "type": ["boolean", "null"] },
+        "forbid_orphan_imports": { "type": ["boolean", "null"] }
+      }
+    },
+    "godotImportRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "match": { "type": ["string", "null"] },
+        "kind": {
+          "type": ["string", "null"],
+          "enum": ["auto", "3d_auto", "color", "3d_color", "normal", "3d_normal", "orm", "3d_orm", "2d", "ui", "2d_ui", "ignore", null]
+        },
+        "compress_mode": { "type": ["integer", "null"], "minimum": 0 },
+        "mipmaps": { "type": ["boolean", "null"] },
+        "normal_map": { "type": ["integer", "null"], "minimum": 0 },
+        "max_size": { "type": ["integer", "null"], "minimum": 1 },
+        "orm_max_size": { "type": ["integer", "null"], "minimum": 1 },
+        "extra_params": {
+          "type": ["object", "null"],
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "godotImportRules": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "defaults": {
+          "oneOf": [{ "$ref": "#/$defs/godotImportRule" }, { "type": "null" }]
+        },
+        "rules": {
+          "type": ["array", "null"],
+          "items": { "$ref": "#/$defs/godotImportRule" }
+        },
+        "exclude": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        },
+        "extensions": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "godotConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enforce_imports_on_build": { "type": ["boolean", "null"] },
+        "prune_orphans": { "type": ["boolean", "null"] },
+        "strict_imports": { "type": ["boolean", "null"] },
+        "fail_unknown_imports": { "type": ["boolean", "null"] },
+        "sync_glb_textures": { "type": ["boolean", "null"] },
+        "import_config": { "type": ["string", "null"] },
+        "import_rules": {
+          "oneOf": [{ "$ref": "#/$defs/godotImportRules" }, { "type": "null" }]
+        }
+      }
+    },
+    "pipelineOverride": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_jobs": { "type": ["integer", "null"], "minimum": 1 },
+        "options": { "type": "object" },
+        "budgets": { "type": "object" },
+        "pre_hooks": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        },
+        "post_hooks": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "profileOverride": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pipelines": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/pipelineOverride" }
+        },
+        "budgets": {
+          "oneOf": [{ "$ref": "#/$defs/projectBudgets" }, { "type": "null" }]
+        },
+        "godot": {
+          "oneOf": [{ "$ref": "#/$defs/godotConfig" }, { "type": "null" }]
+        }
+      }
+    },
+    "pipeline": {
+      "type": "object",
+      "required": ["name", "provider", "source", "output"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "provider": {
+          "type": "string",
+          "enum": ["facet.3d", "luster.pbr", "luster.sky", "chime.audio", "strata.sprite", "strata.atlas", "exec"]
+        },
+        "source": { "type": "string" },
+        "output": { "type": "string" },
+        "match": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        },
+        "exclude": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        },
+        "depends_on": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "max_jobs": { "type": ["integer", "null"], "minimum": 1 },
+        "pre_hooks": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "post_hooks": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "options": { "type": "object" },
+        "budgets": { "type": "object" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "provider": { "const": "facet.3d" } } },
+          "then": {
+            "properties": {
+              "options": { "$ref": "#/$defs/facet3dOptions" },
+              "budgets": { "$ref": "#/$defs/facet3dBudgets" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "provider": { "const": "luster.pbr" } } },
+          "then": {
+            "properties": {
+              "options": { "$ref": "#/$defs/lusterPbrOptions" },
+              "budgets": { "$ref": "#/$defs/lusterBudgets" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "provider": { "const": "luster.sky" } } },
+          "then": {
+            "properties": {
+              "options": { "$ref": "#/$defs/lusterSkyOptions" },
+              "budgets": { "$ref": "#/$defs/lusterBudgets" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "provider": { "const": "chime.audio" } } },
+          "then": {
+            "properties": {
+              "options": { "$ref": "#/$defs/chimeAudioOptions" },
+              "budgets": { "$ref": "#/$defs/chimeAudioBudgets" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "provider": { "const": "strata.sprite" } } },
+          "then": {
+            "properties": {
+              "options": { "$ref": "#/$defs/strataSpriteOptions" },
+              "budgets": { "$ref": "#/$defs/strataSpriteBudgets" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "provider": { "const": "strata.atlas" } } },
+          "then": {
+            "properties": {
+              "options": { "$ref": "#/$defs/strataAtlasOptions" },
+              "budgets": { "$ref": "#/$defs/strataAtlasBudgets" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "provider": { "const": "exec" } } },
+          "then": {
+            "properties": {
+              "options": { "$ref": "#/$defs/execOptions" },
+              "budgets": { "$ref": "#/$defs/execBudgets" }
+            }
+          }
+        }
+      ]
+    },
+    "facet3dOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "output_ext": { "type": "string" },
+        "dedup": { "type": "boolean" },
+        "join": { "type": "boolean" },
+        "join_keep_nodes": { "type": "boolean" },
+        "join_keep_largest_name": { "type": "boolean" },
+        "preserve_prefixes": { "type": "array", "items": { "type": "string" } },
+        "preserve_nodes": { "type": "array", "items": { "type": "string" } },
+        "preserve_globs": { "type": "array", "items": { "type": "string" } },
+        "preserve_markers": { "type": "array", "items": { "type": "string" } },
+        "preserve_materials": { "type": "array", "items": { "type": "string" } },
+        "merge_identical_anims": { "type": "boolean" },
+        "weld": { "type": "boolean" },
+        "weld_tolerance": { "type": "number" },
+        "simplify_ratio": { "type": ["number", "null"] },
+        "simplify_error": { "type": "number" },
+        "simplify_lock_border": { "type": "boolean" },
+        "tangents": { "type": "boolean" },
+        "reorder": { "type": "boolean" },
+        "anim_resample": { "type": "boolean" },
+        "anim_tolerance": { "type": "number" },
+        "prune": { "type": "boolean" },
+        "strip_default_extensions": { "type": "boolean" },
+        "max_texture_size": { "type": ["integer", "null"] },
+        "format": { "type": ["string", "null"] },
+        "quality": { "type": "integer" },
+        "filter": { "type": "string" },
+        "pow2": { "type": "boolean" },
+        "lossless": { "type": "boolean" },
+        "lossless_data": { "type": "boolean" },
+        "ktx2_mode": { "type": "string" },
+        "renormalize_normals": { "type": "boolean" },
+        "color_max_size": { "type": ["integer", "null"] },
+        "normal_max_size": { "type": ["integer", "null"] },
+        "orm_max_size": { "type": ["integer", "null"] },
+        "emissive_max_size": { "type": ["integer", "null"] },
+        "normalize": { "type": "boolean" },
+        "normalize_center": { "type": "boolean" },
+        "normalize_ground": { "type": "boolean" },
+        "normalize_scale_to": { "type": ["number", "null"] },
+        "quantize": { "type": "boolean" },
+        "compress": { "type": "boolean" },
+        "lod_tiers": { "type": ["string", "null"] },
+        "lod_error": { "type": "number" },
+        "lod_lock_border": { "type": "boolean" },
+        "lod_join": { "type": "boolean" },
+        "lod_preserve_prefixes": { "type": "array", "items": { "type": "string" } },
+        "lod_preserve_globs": { "type": "array", "items": { "type": "string" } },
+        "lod_preserve_markers": { "type": "array", "items": { "type": "string" } },
+        "lod_preserve_materials": { "type": "array", "items": { "type": "string" } },
+        "lod_merge_identical_anims": { "type": "boolean" }
+      }
+    },
+    "facet3dBudgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_triangles": { "$ref": "#/$defs/countValue" },
+        "min_triangles": { "$ref": "#/$defs/countValue" },
+        "max_draw_calls": { "type": "integer", "minimum": 0 },
+        "max_texture_size": { "type": "integer", "minimum": 1 },
+        "max_file_size": { "$ref": "#/$defs/byteSize" },
+        "require_pow2": { "type": "boolean" },
+        "strict": { "type": "boolean" },
+        "deep": { "type": "boolean" },
+        "require_nodes": { "type": "array", "items": { "type": "string" } },
+        "require_animations": { "type": "array", "items": { "type": "string" } },
+        "require_normals": { "type": "boolean" },
+        "require_uvs": { "type": ["string", "null"] },
+        "target_length": { "type": ["number", "null"] },
+        "length_axis": { "type": ["integer", "string"] },
+        "length_tol": { "type": "number" },
+        "no_anim_overlaps": { "type": "boolean" },
+        "forbid_node_prefixes": { "type": "array", "items": { "type": "string" } },
+        "require_node_prefixes": {
+          "type": "object",
+          "additionalProperties": { "type": "integer" }
+        },
+        "check_uv_bounds": { "type": "boolean" },
+        "min_uv_utilization": { "type": ["number", "null"] },
+        "check_degenerate_tris": { "type": "boolean" },
+        "check_textures": { "type": "boolean" },
+        "check_normal_maps": { "type": "boolean" },
+        "min_texture_std": { "type": "number" },
+        "max_uv_overlap": { "type": ["number", "null"] },
+        "min_texel_density": { "type": ["number", "null"] },
+        "max_texel_density": { "type": ["number", "null"] },
+        "check_non_manifold": { "type": "boolean" }
+      }
+    },
+    "lusterPbrOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "recursive": { "type": "boolean" },
+        "format": { "type": "string" },
+        "filter": { "type": "string" },
+        "normal_convention": { "type": "string" },
+        "max_size": { "type": ["integer", "null"] },
+        "quality": { "type": "integer" },
+        "bleed": { "type": "boolean" },
+        "bleed_radius": { "type": "integer" },
+        "emit_material": { "type": "boolean" },
+        "strict": { "type": "boolean" }
+      }
+    },
+    "lusterSkyOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "format": { "type": "string" },
+        "exposure": { "type": "number" },
+        "tonemap": { "type": "string" },
+        "to": { "type": "string" },
+        "face_size": { "type": ["integer", "null"] },
+        "mips": { "type": "boolean" },
+        "quality": { "type": "integer" },
+        "pixel_format": { "type": "string" },
+        "supercompression": { "type": "string" }
+      }
+    },
+    "lusterBudgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "vram_format": { "type": "string" },
+        "max_vram": { "$ref": "#/$defs/byteSize" },
+        "max_size": { "type": "integer", "minimum": 1 },
+        "require_pot": { "type": "boolean" },
+        "strict": { "type": "boolean" }
+      }
+    },
+    "chimeAudioOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "format": { "type": "string" },
+        "quality": { "type": "number" },
+        "bit_depth": { "type": "integer" },
+        "mono": { "type": "boolean" },
+        "channels": { "type": "integer" },
+        "sample_rate": { "type": "integer" },
+        "remove_dc": { "type": "boolean" },
+        "trim_silence": { "type": "boolean" },
+        "trim_threshold_db": { "type": "number" },
+        "trim_pad_ms": { "type": "number" },
+        "trim_fade_ms": { "type": "number" },
+        "loop_crossfade_ms": { "type": ["number", "null"] },
+        "auto_loop_crossfade_ms": { "type": ["number", "null"] },
+        "target_lufs": { "type": ["number", "null"] },
+        "target_peak_db": { "type": ["number", "null"] },
+        "ceiling_db": { "type": ["number", "null"] }
+      }
+    },
+    "chimeAudioBudgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_duration": { "type": "number" },
+        "min_duration": { "type": "number" },
+        "max_file_size": { "$ref": "#/$defs/byteSize" },
+        "max_ram": { "$ref": "#/$defs/byteSize" },
+        "sample_rate": { "type": "integer" },
+        "channels": { "type": "integer" },
+        "require_mono": { "type": "boolean" },
+        "max_peak_db": { "type": "number" },
+        "min_lufs": { "type": "number" },
+        "max_lufs": { "type": "number" },
+        "min_rms_db": { "type": "number" },
+        "max_rms_db": { "type": "number" },
+        "forbid_clipping": { "type": "boolean" },
+        "max_dc_offset": { "type": "number" },
+        "strict": { "type": "boolean" }
+      }
+    },
+    "strataSpriteOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "format": { "type": "string" },
+        "quality": { "type": "integer" },
+        "max_size": { "type": ["integer", "null"] },
+        "width": { "type": ["integer", "null"] },
+        "height": { "type": ["integer", "null"] },
+        "filter": { "type": "string" },
+        "trim": { "type": "boolean" },
+        "alpha_threshold": { "type": "number" },
+        "bleed": { "type": "boolean" },
+        "bleed_radius": { "type": "integer" },
+        "pot": { "type": "boolean" }
+      }
+    },
+    "strataSpriteBudgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_width": { "type": "integer" },
+        "max_height": { "type": "integer" },
+        "max_size": { "type": "integer" },
+        "max_file_size": { "$ref": "#/$defs/byteSize" },
+        "max_ram": { "$ref": "#/$defs/byteSize" },
+        "require_pot": { "type": "boolean" },
+        "max_transparent_ratio": { "type": "number" },
+        "max_wasted_margin_ratio": { "type": "number" },
+        "forbid_unused_alpha": { "type": "boolean" },
+        "require_lossless": { "type": "boolean" },
+        "strict": { "type": "boolean" }
+      }
+    },
+    "strataAtlasOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "format": { "type": "string" },
+        "max_width": { "type": "integer" },
+        "max_height": { "type": "integer" },
+        "padding": { "type": "integer" },
+        "extrude": { "type": "integer" },
+        "trim": { "type": "boolean" },
+        "alpha_threshold": { "type": "number" },
+        "bleed": { "type": "boolean" },
+        "bleed_radius": { "type": "integer" },
+        "pot": { "type": "boolean" },
+        "quality": { "type": "integer" },
+        "emit_json": { "type": "boolean" },
+        "emit_godot_atlas": { "type": "boolean" },
+        "emit_godot_sprite_frames": { "type": "boolean" },
+        "fps": { "type": "number" }
+      }
+    },
+    "strataAtlasBudgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_width": { "type": "integer" },
+        "max_height": { "type": "integer" },
+        "max_size": { "type": "integer" },
+        "max_file_size": { "$ref": "#/$defs/byteSize" },
+        "max_ram": { "$ref": "#/$defs/byteSize" },
+        "require_pot": { "type": "boolean" },
+        "require_lossless": { "type": "boolean" },
+        "strict": { "type": "boolean" }
+      }
+    },
+    "execOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "output_ext": { "type": "string" },
+        "cook_cmd": { "type": "string" },
+        "check_cmd": { "type": "string" },
+        "category": { "type": "string" }
+      }
+    },
+    "execBudgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    }
+  }
+}

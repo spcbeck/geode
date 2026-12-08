@@ -1,11 +1,104 @@
 require "facet"
 require "file_utils"
+require "luster"
 
 module Geode
   module Providers
     # Built-in 3D/glTF 2.0 provider backed in-process by the `facet` shard.
     class Facet3D < Provider
       DEFAULT_GLOBS = ["**/*.glb", "**/*.gltf"]
+
+      KNOWN_OPTIONS = Set{
+        "output_ext",
+        "dedup",
+        "join",
+        "join_keep_nodes",
+        "join_keep_largest_name",
+        "preserve_prefixes",
+        "preserve_nodes",
+        "preserve_globs",
+        "preserve_markers",
+        "preserve_materials",
+        "merge_identical_anims",
+        "weld",
+        "weld_tolerance",
+        "simplify_ratio",
+        "simplify_error",
+        "simplify_lock_border",
+        "tangents",
+        "reorder",
+        "anim_resample",
+        "anim_tolerance",
+        "prune",
+        "strip_default_extensions",
+        "max_texture_size",
+        "format",
+        "quality",
+        "filter",
+        "pow2",
+        "lossless",
+        "lossless_data",
+        "ktx2_mode",
+        "renormalize_normals",
+        "color_max_size",
+        "normal_max_size",
+        "orm_max_size",
+        "emissive_max_size",
+        "normalize",
+        "normalize_center",
+        "normalize_ground",
+        "normalize_scale_to",
+        "quantize",
+        "compress",
+        "lod_tiers",
+        "lod_error",
+        "lod_lock_border",
+        "lod_join",
+        "lod_preserve_prefixes",
+        "lod_preserve_globs",
+        "lod_preserve_markers",
+        "lod_preserve_materials",
+        "lod_merge_identical_anims",
+      }
+
+      KNOWN_BUDGETS = Set{
+        "max_triangles",
+        "min_triangles",
+        "max_draw_calls",
+        "max_texture_size",
+        "max_file_size",
+        "require_pow2",
+        "strict",
+        "deep",
+        "require_nodes",
+        "require_animations",
+        "require_normals",
+        "require_uvs",
+        "target_length",
+        "length_axis",
+        "length_tol",
+        "no_anim_overlaps",
+        "forbid_node_prefixes",
+        "require_node_prefixes",
+        "check_uv_bounds",
+        "min_uv_utilization",
+        "check_degenerate_tris",
+        "check_textures",
+        "check_normal_maps",
+        "min_texture_std",
+        "max_uv_overlap",
+        "min_texel_density",
+        "max_texel_density",
+        "check_non_manifold",
+      }
+
+      def known_option_keys : Set(String)?
+        KNOWN_OPTIONS
+      end
+
+      def known_budget_keys : Set(String)?
+        KNOWN_BUDGETS
+      end
 
       def name : String
         "facet.3d"
@@ -22,18 +115,31 @@ module Geode
         out_ext = pipeline.option_string("output_ext") || ".glb"
         out_ext = ".#{out_ext}" unless out_ext.starts_with?('.')
 
-        files.map do |input_path|
+        imported_pipelines = ctx.manifest.imported_facet_pipelines
+
+        files.compact_map do |input_path|
+          if imported_pipelines.any? { |cfg| Facet::PipelineConfig.excluded?(input_path, cfg) }
+            next
+          end
+
           rel_path = File.file?(source_path) ? File.basename(input_path) : Helpers.relative_posix(input_path, source_path)
           rel_dir = File.dirname(rel_path)
           unit_out_dir = rel_dir == "." ? out_base : File.join(out_base, rel_dir)
           stem = File.basename(input_path, File.extname(input_path))
           out_path = File.expand_path(File.join(unit_out_dir, "#{stem}#{out_ext}"))
 
+          ext_deps = begin
+            Facet.external_dependencies(input_path).select { |dep| File.file?(dep) }
+          rescue Facet::Error
+            [] of String
+          end
+          inputs = ([input_path] + ext_deps).uniq
+
           Core::WorkUnit.new(
             id: "#{pipeline.name}:#{rel_path}",
             pipeline: pipeline,
             provider_name: name,
-            inputs: [input_path],
+            inputs: inputs,
             output_dir: File.expand_path(unit_out_dir),
             expected_outputs: [out_path],
             depends_on_pipelines: pipeline.depends_on.dup,
@@ -47,28 +153,56 @@ module Geode
       end
 
       def fingerprint(unit : Core::WorkUnit, ctx : Core::BuildContext) : String
-        "facet.3d|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|target=#{ctx.manifest.target}"
+        imported = ctx.manifest.imported_facet_pipelines
+        if imported.empty?
+          "facet.3d|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|target=#{ctx.manifest.target}"
+        else
+          "facet.3d|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|imported=#{imported.to_json}|target=#{ctx.manifest.target}"
+        end
       end
 
       def cook(unit : Core::WorkUnit, ctx : Core::BuildContext) : Core::CookOutcome
         started = Time.instant
         input_path = unit.inputs.first
         out_path = unit.meta["output_path"]
+        stem = unit.meta["stem"]? || File.basename(out_path, File.extname(out_path))
         Helpers.ensure_dir(unit.output_dir)
 
-        opt_opts = build_optimize_options(unit.pipeline)
-        Facet.optimize(input_path, out_path, opt_opts, cache_dir: nil)
+        opt_opts = build_optimize_options(unit.pipeline, input_path, ctx)
+        lod_opts = build_lod_options(unit.pipeline, unit.output_dir, input_path, opt_opts, ctx)
 
-        artifacts = [Helpers.build_artifact(out_path, name, unit.pipeline.name, ctx, kind: "mesh")]
+        artifacts = [] of Core::Artifact
 
-        if lod_spec = unit.pipeline.option_string("lod_tiers")
-          unless lod_spec.strip.empty?
-            lod_opts = build_lod_options(unit.pipeline, lod_spec, unit.output_dir)
-            lod_report = Facet.lod(out_path, lod_opts)
-            lod_report.tiers.each do |tier|
-              artifacts << Helpers.build_artifact(tier.output, name, unit.pipeline.name, ctx, kind: "lod")
-            end
+        if lod_opts
+          base_doc = Facet.load(input_path, strict: true)
+          input_bytes = File.size(input_path).to_i64
+
+          # Prepare geometry/scene transforms without texture encoding, quantization, or meshopt compression
+          # so both LOD0 and simplified LOD tiers branch from full-precision float geometry & raw textures.
+          prep_opts = build_prep_optimize_options(opt_opts)
+          Facet::Transforms::Optimize.apply(base_doc, prep_opts)
+
+          lod0_doc = base_doc.deep_clone
+          finalize_opts = build_finalize_optimize_options(opt_opts)
+          Facet::Transforms::Optimize.apply(lod0_doc, finalize_opts)
+          Facet::Packer.save_document(lod0_doc, out_path)
+          artifacts << Helpers.build_artifact(out_path, name, unit.pipeline.name, ctx, kind: "mesh")
+
+          effective_lod_opts = adjust_lod_options_after_prep(lod_opts, prep_opts)
+          lod_report = Facet::Transforms::Lod.generate(
+            base_doc,
+            stem: stem,
+            ext: File.extname(out_path),
+            options: effective_lod_opts,
+            input_label: input_path,
+            input_bytes: input_bytes
+          )
+          lod_report.tiers.each do |tier|
+            artifacts << Helpers.build_artifact(tier.output, name, unit.pipeline.name, ctx, kind: "lod")
           end
+        else
+          Facet.optimize(input_path, out_path, opt_opts, cache_dir: nil)
+          artifacts << Helpers.build_artifact(out_path, name, unit.pipeline.name, ctx, kind: "mesh")
         end
 
         elapsed = (Time.instant - started).total_milliseconds
@@ -81,16 +215,10 @@ module Geode
         paths = existing_outputs(unit)
         return [] of Core::Diagnostic if paths.empty?
 
-        base_cfg = build_check_config(unit.pipeline, ctx)
-        imported_budgets = ctx.manifest.imported_facet_budgets
-        explicit_keys = Set(String).new(unit.pipeline.budgets.keys)
-        explicit_keys << "check_animation_overlaps" if explicit_keys.includes?("no_anim_overlaps")
-        explicit_keys << "strict" if ctx.strict?
-
         diagnostics = [] of Core::Diagnostic
 
         paths.each do |path|
-          cfg = resolve_check_config_for(path, base_cfg, explicit_keys, imported_budgets)
+          cfg = build_check_config(unit.pipeline, path, ctx)
           result = Facet.check(path, cfg)
           result.issues.each do |issue|
             sev = case issue.severity.downcase
@@ -98,13 +226,14 @@ module Geode
                   when "info"    then Core::Severity::Info
                   else                Core::Severity::Error
                   end
+            msg = issue.path.empty? ? issue.message : "#{issue.path}: #{issue.message}"
             diagnostics << Core::Diagnostic.new(
               severity: sev,
               provider: name,
               pipeline: unit.pipeline.name,
               path: path,
               rule: "facet.#{issue.code}",
-              message: issue.message
+              message: msg
             )
           end
         end
@@ -115,9 +244,11 @@ module Geode
       end
 
       def inspect(unit : Core::WorkUnit, ctx : Core::BuildContext) : Array(Core::AssetRecord)
+        vram_fmt = project_vram_format(ctx)
         paths = existing_outputs(unit)
         paths.map do |path|
           report = Facet.inspect(path)
+          vram_bytes = estimate_report_vram(report, vram_fmt)
           Core::AssetRecord.new(
             path: path,
             logical_path: ctx.logical_path(path),
@@ -125,7 +256,7 @@ module Geode
             pipeline: unit.pipeline.name,
             category: "3d",
             disk_bytes: report.file_size,
-            vram_bytes: report.byte_breakdown.total_estimated_vram_bytes,
+            vram_bytes: vram_bytes,
             triangles: report.triangles,
             draw_calls: report.draw_calls,
             format: report.format,
@@ -136,7 +267,7 @@ module Geode
             }
           )
         end
-      rescue ex : Facet::Error
+      rescue ex : Facet::Error | Luster::Error
         raise ProviderError.new("facet.3d inspect failed for '#{unit.id}': #{ex.message}")
       end
 
@@ -153,8 +284,31 @@ module Geode
         paths
       end
 
-      private def build_optimize_options(pipeline : Manifest::PipelineEntry) : Facet::Transforms::OptimizeOptions
-        Facet::Transforms::OptimizeOptions.new(
+      private def project_vram_format(ctx : Core::BuildContext) : Luster::VramFormat
+        raw = ctx.manifest.budgets.try(&.vram_format) || "bc7"
+        Luster::VramFormat.parse(raw)
+      rescue ex : Luster::Error
+        raise ConfigError.new("Invalid budgets.vram_format '#{ctx.manifest.budgets.try(&.vram_format)}': #{ex.message}")
+      end
+
+      private def estimate_report_vram(report : Facet::Inspector::Report, vram_fmt : Luster::VramFormat) : Int64
+        total = 0_i64
+        report.image_summaries.each do |img|
+          if (w = img.width) && (h = img.height) && w > 0 && h > 0
+            total += Luster::VramEstimate.from_dimensions(w, h, true).bytes_for(vram_fmt)
+          elsif est = img.estimated_vram_bytes
+            total += est
+          end
+        end
+        total
+      end
+
+      private def build_optimize_options(
+        pipeline : Manifest::PipelineEntry,
+        input_path : String,
+        ctx : Core::BuildContext,
+      ) : Facet::Transforms::OptimizeOptions
+        explicit = Facet::Transforms::OptimizeOptions.new(
           dedup: pick_bool(pipeline.option_bool("dedup"), true),
           join: pick_bool(pipeline.option_bool("join"), false),
           join_keep_nodes: pick_bool(pipeline.option_bool("join_keep_nodes"), false),
@@ -184,6 +338,7 @@ module Geode
           resize_lossless: pick_bool(pipeline.option_bool("lossless"), false),
           resize_lossless_data: pick_bool(pipeline.option_bool("lossless_data"), false),
           resize_ktx2_mode: pipeline.option_string("ktx2_mode") || "auto",
+          resize_renormalize_normals: pick_bool(pipeline.option_bool("renormalize_normals"), true),
           resize_color_max_size: pipeline.option_int("color_max_size"),
           resize_normal_max_size: pipeline.option_int("normal_max_size"),
           resize_orm_max_size: pipeline.option_int("orm_max_size"),
@@ -193,85 +348,221 @@ module Geode
           normalize_ground: pick_bool(pipeline.option_bool("normalize_ground"), false),
           normalize_scale_to: pipeline.option_float("normalize_scale_to"),
           quantize: pick_bool(pipeline.option_bool("quantize"), false),
-          compress: pick_bool(pipeline.option_bool("compress"), false)
+          compress: pick_bool(pipeline.option_bool("compress"), false),
+          jobs: 1
+        )
+
+        imported = ctx.manifest.imported_facet_pipelines
+        return explicit if imported.empty?
+
+        explicit_set = Set(String).new(pipeline.options.keys)
+        resolved = explicit
+        imported.each do |cfg|
+          resolved = Facet::PipelineConfig.resolve_optimize(input_path, cfg, resolved, explicit_set)
+        end
+        resolved
+      end
+
+      private def build_prep_optimize_options(opt : Facet::Transforms::OptimizeOptions) : Facet::Transforms::OptimizeOptions
+        Facet::Transforms::OptimizeOptions.new(
+          dedup: opt.dedup?,
+          join: opt.join?,
+          join_keep_nodes: opt.join_keep_nodes?,
+          join_keep_largest_name: opt.join_keep_largest_name?,
+          join_preserve_prefixes: opt.join_preserve_prefixes,
+          join_preserve_nodes: opt.join_preserve_nodes,
+          join_preserve_globs: opt.join_preserve_globs,
+          join_preserve_markers: opt.join_preserve_markers,
+          join_preserve_materials: opt.join_preserve_materials,
+          join_merge_identical_anims: opt.join_merge_identical_anims?,
+          weld: opt.weld?,
+          weld_tolerance: opt.weld_tolerance,
+          simplify_ratio: opt.simplify_ratio,
+          simplify_error: opt.simplify_error,
+          simplify_lock_border: opt.simplify_lock_border?,
+          tangents: opt.tangents?,
+          reorder: opt.reorder?,
+          anim_resample: opt.anim_resample?,
+          anim_tolerance: opt.anim_tolerance,
+          prune: opt.prune?,
+          strip_default_extensions: opt.strip_default_extensions?,
+          normalize: opt.normalize?,
+          normalize_center: opt.normalize_center?,
+          normalize_ground: opt.normalize_ground?,
+          normalize_scale_to: opt.normalize_scale_to,
+          quantize: false,
+          compress: false,
+          jobs: 1
+        )
+      end
+
+      private def build_finalize_optimize_options(opt : Facet::Transforms::OptimizeOptions) : Facet::Transforms::OptimizeOptions
+        Facet::Transforms::OptimizeOptions.new(
+          dedup: false,
+          join: false,
+          weld: false,
+          simplify_ratio: nil,
+          tangents: false,
+          reorder: false,
+          anim_resample: false,
+          prune: false,
+          strip_default_extensions: false,
+          resize_max_size: opt.resize_max_size,
+          resize_format: opt.resize_format,
+          resize_quality: opt.resize_quality,
+          resize_filter: opt.resize_filter,
+          resize_pow2: opt.resize_pow2?,
+          resize_lossless: opt.resize_lossless?,
+          resize_lossless_data: opt.resize_lossless_data?,
+          resize_ktx2_mode: opt.resize_ktx2_mode,
+          resize_renormalize_normals: opt.resize_renormalize_normals?,
+          resize_color_max_size: opt.resize_color_max_size,
+          resize_normal_max_size: opt.resize_normal_max_size,
+          resize_orm_max_size: opt.resize_orm_max_size,
+          resize_emissive_max_size: opt.resize_emissive_max_size,
+          normalize: false,
+          normalize_center: false,
+          normalize_ground: false,
+          normalize_scale_to: nil,
+          quantize: opt.quantize?,
+          compress: opt.compress?,
+          jobs: 1
+        )
+      end
+
+      private def adjust_lod_options_after_prep(
+        lod_opts : Facet::Transforms::LodOptions,
+        prep_opts : Facet::Transforms::OptimizeOptions,
+      ) : Facet::Transforms::LodOptions
+        Facet::Transforms::LodOptions.new(
+          tiers: lod_opts.tiers,
+          error: lod_opts.error,
+          lock_border: lod_opts.lock_border?,
+          weld: prep_opts.weld? ? false : lod_opts.weld?,
+          join: prep_opts.join? ? false : lod_opts.join?,
+          preserve_prefixes: lod_opts.preserve_prefixes,
+          preserve_nodes: lod_opts.preserve_nodes,
+          preserve_globs: lod_opts.preserve_globs,
+          preserve_markers: lod_opts.preserve_markers,
+          preserve_materials: lod_opts.preserve_materials,
+          merge_identical_anims: lod_opts.merge_identical_anims?,
+          texture_format: lod_opts.texture_format,
+          texture_quality: lod_opts.texture_quality,
+          texture_filter: lod_opts.texture_filter,
+          pow2: lod_opts.pow2?,
+          lossless: lod_opts.lossless?,
+          lossless_data: lod_opts.lossless_data?,
+          ktx2_mode: lod_opts.ktx2_mode,
+          renormalize_normals: lod_opts.renormalize_normals?,
+          max_texture_size: lod_opts.max_texture_size,
+          color_max_size: lod_opts.color_max_size,
+          normal_max_size: lod_opts.normal_max_size,
+          orm_max_size: lod_opts.orm_max_size,
+          emissive_max_size: lod_opts.emissive_max_size,
+          tangents: prep_opts.tangents? ? false : lod_opts.tangents?,
+          quantize: lod_opts.quantize?,
+          compress: lod_opts.compress?,
+          output_dir: lod_opts.output_dir,
+          jobs: 1
         )
       end
 
       private def build_lod_options(
         pipeline : Manifest::PipelineEntry,
-        lod_spec : String,
         output_dir : String,
-      ) : Facet::Transforms::LodOptions
-        tiers = Facet::Transforms::Lod.parse_tiers(lod_spec)
-        Facet::Transforms::LodOptions.new(
-          tiers: tiers,
+        input_path : String,
+        opt_opts : Facet::Transforms::OptimizeOptions,
+        ctx : Core::BuildContext,
+      ) : Facet::Transforms::LodOptions?
+        has_lod_key = pipeline.options.has_key?("lod_tiers")
+        lod_spec = pipeline.option_string("lod_tiers")
+        if has_lod_key && (lod_spec.nil? || lod_spec.strip.empty?)
+          return
+        end
+
+        tiers = Facet::Transforms::Lod.parse_tiers(lod_spec) if lod_spec && !lod_spec.strip.empty?
+
+        imported = ctx.manifest.imported_facet_pipelines
+        return if tiers.nil? && imported.empty?
+
+        explicit_opts = Facet::Transforms::LodOptions.new(
+          tiers: tiers || [Facet::Transforms::LodTierSpec.new(0.5)],
           error: pipeline.option_float("lod_error") || 0.01,
           lock_border: pick_bool(pipeline.option_bool("lod_lock_border"), false),
-          weld: pick_bool(pipeline.option_bool("weld"), true),
+          weld: opt_opts.weld?,
           join: pick_bool(pipeline.option_bool("lod_join"), false),
-          preserve_prefixes: pipeline.option_string_array("lod_preserve_prefixes") || pipeline.option_string_array("preserve_prefixes") || [] of String,
-          preserve_nodes: pipeline.option_string_array("preserve_nodes") || [] of String,
-          preserve_globs: pipeline.option_string_array("lod_preserve_globs") || pipeline.option_string_array("preserve_globs") || [] of String,
-          preserve_markers: pipeline.option_string_array("lod_preserve_markers") || pipeline.option_string_array("preserve_markers") || [] of String,
-          preserve_materials: pipeline.option_string_array("lod_preserve_materials") || pipeline.option_string_array("preserve_materials") || [] of String,
+          preserve_prefixes: pipeline.option_string_array("lod_preserve_prefixes") || opt_opts.join_preserve_prefixes,
+          preserve_nodes: opt_opts.join_preserve_nodes,
+          preserve_globs: pipeline.option_string_array("lod_preserve_globs") || opt_opts.join_preserve_globs,
+          preserve_markers: pipeline.option_string_array("lod_preserve_markers") || opt_opts.join_preserve_markers,
+          preserve_materials: pipeline.option_string_array("lod_preserve_materials") || opt_opts.join_preserve_materials,
           merge_identical_anims: pick_bool(pipeline.option_bool("lod_merge_identical_anims"), false),
-          texture_format: pipeline.option_string("format"),
-          texture_quality: pipeline.option_int("quality") || 85,
+          texture_format: opt_opts.resize_format,
+          texture_quality: opt_opts.resize_quality,
           texture_filter: pipeline.option_string("filter") || "bilinear",
-          pow2: pick_bool(pipeline.option_bool("pow2"), false),
-          lossless: pick_bool(pipeline.option_bool("lossless"), false),
-          lossless_data: pick_bool(pipeline.option_bool("lossless_data"), false),
-          ktx2_mode: pipeline.option_string("ktx2_mode") || "auto",
-          color_max_size: pipeline.option_int("color_max_size"),
-          normal_max_size: pipeline.option_int("normal_max_size"),
-          orm_max_size: pipeline.option_int("orm_max_size"),
-          emissive_max_size: pipeline.option_int("emissive_max_size"),
-          tangents: pick_bool(pipeline.option_bool("tangents"), false),
-          quantize: pick_bool(pipeline.option_bool("quantize"), false),
-          compress: pick_bool(pipeline.option_bool("compress"), false),
-          output_dir: output_dir
+          pow2: opt_opts.resize_pow2?,
+          lossless: opt_opts.resize_lossless?,
+          lossless_data: opt_opts.resize_lossless_data?,
+          ktx2_mode: opt_opts.resize_ktx2_mode,
+          renormalize_normals: opt_opts.resize_renormalize_normals?,
+          max_texture_size: opt_opts.resize_max_size,
+          color_max_size: opt_opts.resize_color_max_size,
+          normal_max_size: opt_opts.resize_normal_max_size,
+          orm_max_size: opt_opts.resize_orm_max_size,
+          emissive_max_size: opt_opts.resize_emissive_max_size,
+          tangents: opt_opts.tangents?,
+          quantize: opt_opts.quantize?,
+          compress: opt_opts.compress?,
+          output_dir: output_dir,
+          jobs: 1
         )
+
+        return explicit_opts if imported.empty?
+
+        cli_set = build_lod_cli_set(pipeline)
+        resolved : Facet::Transforms::LodOptions? = tiers ? explicit_opts : nil
+        imported.each do |cfg|
+          base = resolved || explicit_opts
+          if candidate = Facet::PipelineConfig.resolve_lod(input_path, cfg, base, cli_set)
+            resolved = candidate
+          end
+        end
+        resolved
       end
 
-      private def resolve_check_config_for(
-        path : String,
-        base_cfg : Facet::Checker::CheckConfig,
-        explicit_keys : Set(String),
-        imported_budgets : Array(Facet::BudgetConfig::BudgetConfigFile),
+      private def build_lod_cli_set(pipeline : Manifest::PipelineEntry) : Set(String)
+        set = Set(String).new
+        pipeline.options.each_key do |k|
+          case k
+          when "lod_tiers"                 then set << "tiers"
+          when "lod_error"                 then set << "error"
+          when "lod_lock_border"           then set << "lock_border"
+          when "lod_join"                  then set << "join"
+          when "lod_preserve_prefixes"     then set << "preserve_prefixes"
+          when "lod_preserve_globs"        then set << "preserve_globs"
+          when "lod_preserve_markers"      then set << "preserve_markers"
+          when "lod_preserve_materials"    then set << "preserve_materials"
+          when "lod_merge_identical_anims" then set << "merge_identical_anims"
+          when "preserve_prefixes", "preserve_globs", "preserve_markers", "preserve_materials", "merge_identical_anims"
+            set << k
+          else
+            set << k
+          end
+        end
+        set
+      end
+
+      private def build_check_config(
+        pipeline : Manifest::PipelineEntry,
+        file_path : String,
+        ctx : Core::BuildContext,
       ) : Facet::Checker::CheckConfig
-        return base_cfg if imported_budgets.empty?
-        if imported_budgets.size == 1
-          return Facet::BudgetConfig.resolve_for(path, imported_budgets[0], base_cfg, explicit_keys)
-        end
-
-        combined_rules = [] of Facet::BudgetConfig::RuleConfig
-        imported_budgets.each do |budget_file|
-          if defs = budget_file.defaults
-            cloned_def = Facet::BudgetConfig::RuleConfig.from_json(defs.to_json)
-            cloned_def.match = "**/*"
-            combined_rules << cloned_def
-          end
-          if rules = budget_file.rules
-            combined_rules.concat(rules)
-          end
-        end
-
-        combined = Facet::BudgetConfig::BudgetConfigFile.new(rules: combined_rules)
-        Facet::BudgetConfig.resolve_for(path, combined, base_cfg, explicit_keys)
-      end
-
-      private def build_check_config(pipeline : Manifest::PipelineEntry, ctx : Core::BuildContext) : Facet::Checker::CheckConfig
         max_tris = parse_optional_count(pipeline.budgets["max_triangles"]?)
         min_tris = parse_optional_count(pipeline.budgets["min_triangles"]?)
         max_file = parse_optional_bytes(pipeline.budgets["max_file_size"]?)
-        target_len = if val = pipeline.budgets["target_length"]?
-                       case raw = val.raw
-                       when Float64 then raw
-                       when Int64   then raw.to_f64
-                       end
-                     end
+        axis = parse_length_axis(pipeline.budgets["length_axis"]?)
 
-        Facet::Checker::CheckConfig.new(
+        explicit = Facet::Checker::CheckConfig.new(
           max_triangles: max_tris,
           min_triangles: min_tris,
           max_draw_calls: pipeline.budget_int("max_draw_calls"),
@@ -280,13 +571,60 @@ module Geode
           require_pow2: pipeline.budget_bool("require_pow2") == true,
           strict: ctx.strict? || (pipeline.budget_bool("strict") == true),
           deep: pipeline.budget_bool("deep") == true,
-          require_nodes: budget_string_array(pipeline, "require_nodes"),
-          require_animations: budget_string_array(pipeline, "require_animations"),
+          require_nodes: pipeline.budget_string_array("require_nodes") || [] of String,
+          require_animations: pipeline.budget_string_array("require_animations") || [] of String,
           require_normals: pipeline.budget_bool("require_normals") == true,
           require_uvs: pipeline.budget_string("require_uvs"),
-          target_length: target_len,
-          check_animation_overlaps: pipeline.budget_bool("no_anim_overlaps") == true
+          target_length: pipeline.budget_float("target_length"),
+          length_axis: axis,
+          length_tol: pipeline.budget_float("length_tol") || 0.25,
+          check_animation_overlaps: pipeline.budget_bool("no_anim_overlaps") == true,
+          forbid_node_prefixes: pipeline.budget_string_array("forbid_node_prefixes") || [] of String,
+          require_node_prefixes: pipeline.budget_int_hash("require_node_prefixes") || Hash(String, Int32).new,
+          check_uv_bounds: pipeline.budget_bool("check_uv_bounds") == true,
+          min_uv_utilization: pipeline.budget_float("min_uv_utilization"),
+          check_degenerate_tris: pipeline.budget_bool("check_degenerate_tris") == true,
+          check_textures: pipeline.budget_bool("check_textures") == true,
+          check_normal_maps: pipeline.budget_bool("check_normal_maps") == true,
+          min_texture_std: pipeline.budget_float("min_texture_std") || 0.005,
+          max_uv_overlap: pipeline.budget_float("max_uv_overlap"),
+          min_texel_density: pipeline.budget_float("min_texel_density"),
+          max_texel_density: pipeline.budget_float("max_texel_density"),
+          check_non_manifold: pipeline.budget_bool("check_non_manifold") == true
         )
+
+        imported = ctx.manifest.imported_facet_budgets
+        return explicit if imported.empty?
+
+        cli_set = Set(String).new
+        pipeline.budgets.each_key do |k|
+          cli_set << (k == "no_anim_overlaps" ? "check_animation_overlaps" : k)
+        end
+        cli_set << "strict" if ctx.strict?
+
+        resolved = explicit
+        imported.each do |cfg|
+          resolved = Facet::BudgetConfig.resolve_for(file_path, cfg, resolved, cli_set)
+        end
+        resolved
+      end
+
+      private def parse_length_axis(val : YAML::Any?) : Int32
+        return 2 unless val
+        case raw = val.raw
+        when Int64
+          raw.to_i32
+        when String
+          case raw.strip.downcase
+          when "x", "0" then 0
+          when "y", "1" then 1
+          when "z", "2" then 2
+          else
+            raise ConfigError.new("Invalid length_axis '#{raw}' (expected x, y, z, or 0..2)")
+          end
+        else
+          2
+        end
       end
 
       private def parse_optional_count(val : YAML::Any?) : Int64?
@@ -303,13 +641,6 @@ module Geode
         when Int64  then Core::Units.parse_bytes(raw)
         when String then Core::Units.parse_bytes(raw)
         end
-      end
-
-      private def budget_string_array(pipeline : Manifest::PipelineEntry, key : String) : Array(String)
-        return [] of String unless val = pipeline.budgets[key]?
-        raw = val.raw
-        return [] of String unless raw.is_a?(Array)
-        raw.compact_map { |item| item.raw.nil? ? nil : item.raw.to_s }
       end
 
       private def pick_bool(val : Bool?, default : Bool) : Bool

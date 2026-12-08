@@ -7,11 +7,21 @@ module Geode
       getter debounce_ms : Int32
       getter max_cycles : Int32?
       getter? initial_build : Bool
+      getter? trap_signals : Bool
+      getter settle_ms : Int32
+      getter? keep_going : Bool
+      getter? clean_stale : Bool
+      getter verbosity : Core::Verbosity
 
       def initialize(
         @debounce_ms : Int32 = 250,
         @max_cycles : Int32? = nil,
         @initial_build : Bool = true,
+        @trap_signals : Bool = true,
+        @settle_ms : Int32 = 0,
+        @keep_going : Bool = false,
+        @clean_stale : Bool = false,
+        @verbosity : Core::Verbosity = Core::Verbosity::Normal,
       )
       end
     end
@@ -25,6 +35,8 @@ module Geode
       getter cooked_units : Int32
       getter cached_units : Int32
       getter failures : Int32
+      getter? stopped_by_signal : Bool = false
+      getter stale_files_removed : Int32 = 0
 
       def initialize(
         @cycles : Int32 = 0,
@@ -32,7 +44,24 @@ module Geode
         @cooked_units : Int32 = 0,
         @cached_units : Int32 = 0,
         @failures : Int32 = 0,
+        @stopped_by_signal : Bool = false,
+        @stale_files_removed : Int32 = 0,
       )
+      end
+    end
+
+    # Thread-safe stop flag used to request graceful `Watcher.run` shutdown.
+    class StopSignal
+      def initialize(stopped : Bool = false)
+        @stopped = Atomic(Bool).new(stopped)
+      end
+
+      def stop! : Nil
+        @stopped.set(true)
+      end
+
+      def stopped? : Bool
+        @stopped.get
       end
     end
 
@@ -49,9 +78,13 @@ module Geode
         registry : Providers::Registry = Geode.default_registry,
         stdout : IO = STDOUT,
         stderr : IO = STDERR,
+        stop_signal : StopSignal? = nil,
       ) : WatchReport
         if options.debounce_ms < 10
           raise ConfigError.new("Watch --debounce-ms must be >= 10 (got #{options.debounce_ms})")
+        end
+        if options.settle_ms < 0
+          raise ConfigError.new("Watch --settle-ms must be >= 0 (got #{options.settle_ms})")
         end
         if max_c = options.max_cycles
           raise ConfigError.new("Watch --max-cycles must be >= 1 (got #{max_c})") if max_c < 1
@@ -59,13 +92,7 @@ module Geode
 
         expanded_manifest = File.expand_path(manifest_path)
         config = Geode.load_manifest(expanded_manifest, profile: profile)
-        ctx = Core::BuildContext.new(
-          manifest: config,
-          manifest_path: expanded_manifest,
-          profile: profile,
-          only: only,
-          jobs: jobs
-        )
+        ctx = build_context(config, expanded_manifest, profile, only, jobs, options)
         target = Targets.resolve(config.target)
         cache = CacheStore.new(ctx.cache_dir)
 
@@ -74,88 +101,215 @@ module Geode
         cooked_units = 0
         cached_units = 0
         failures = 0
+        stale_files_removed = 0
 
-        if options.initial_build?
-          begin
-            plan = Planner.plan(ctx, registry)
-            report = Executor.run(plan, ctx, registry, target, cache)
-            cooked_units += report.cooked_units
-            cached_units += report.cached_units
-            stdout.puts "[watch] Initial build: #{report.cooked_units} cooked, #{report.cached_units} cached (#{report.duration_ms.round(1)} ms)"
-          rescue ex : Error
-            failures += 1
-            stderr.puts "[watch] Initial build error: #{ex.message}"
+        local_stop = StopSignal.new
+        signal_triggered = Atomic(Bool).new(false)
+        if options.trap_signals?
+          # ameba:disable Lint/SignalTrap
+          Signal::INT.trap do
+            signal_triggered.set(true)
+            local_stop.stop!
+          end
+          # ameba:disable Lint/SignalTrap
+          Signal::TERM.trap do
+            signal_triggered.set(true)
+            local_stop.stop!
           end
         end
 
-        prev_snapshot = snapshot_watched_files(expanded_manifest, config, ctx, only)
-        stdout.puts "[watch] Monitoring #{expanded_manifest} (#{prev_snapshot.size} file(s), debounce=#{options.debounce_ms}ms)"
-        stdout.flush
+        begin
+          quiet = options.verbosity.quiet?
+          progress_io = options.verbosity.verbose? ? stdout : nil
 
-        loop do
-          if max_c = options.max_cycles
-            break if cycles >= max_c
-          end
-
-          sleep options.debounce_ms.milliseconds
-          cycles += 1
-
-          cur_snapshot = snapshot_watched_files(expanded_manifest, config, ctx, only)
-          changed = diff_snapshots(prev_snapshot, cur_snapshot)
-          prev_snapshot = cur_snapshot
-          next if changed.empty?
-
-          begin
-            manifest_changed = changed.includes?(expanded_manifest)
-            rebuild_only = only
-
-            if manifest_changed
-              config = Geode.load_manifest(expanded_manifest, profile: profile)
-              ctx = Core::BuildContext.new(
-                manifest: config,
-                manifest_path: expanded_manifest,
-                profile: profile,
-                only: only,
-                jobs: jobs
-              )
-              target = Targets.resolve(config.target)
-              cache = CacheStore.new(ctx.cache_dir)
-            else
-              affected = affected_pipelines(config, ctx, changed, only)
-              next if affected.empty?
-              rebuild_only = affected
+          if options.initial_build?
+            begin
+              plan = Planner.plan(ctx, registry)
+              report = Executor.run(plan, ctx, registry, target, cache, progress_io: progress_io)
+              cooked_units += report.cooked_units
+              cached_units += report.cached_units
+              failures += report.failed_units
+              if !quiet
+                stdout.puts "[watch] Initial build: #{report.cooked_units} cooked, #{report.cached_units} cached (#{report.duration_ms.round(1)} ms)"
+              end
+              if options.keep_going? && report.failed_units > 0
+                report.failures.each { |fail| stderr.puts "[watch] Unit failed (#{fail.unit_id}): #{fail.message}" }
+              end
+            rescue ex : Error | File::Error
+              failures += 1
+              stderr.puts "[watch] Initial build error: #{ex.message}"
             end
-
-            rebuild_ctx = Core::BuildContext.new(
-              manifest: config,
-              manifest_path: expanded_manifest,
-              profile: profile,
-              only: rebuild_only,
-              jobs: jobs
-            )
-            plan = Planner.plan(rebuild_ctx, registry)
-            report = Executor.run(plan, rebuild_ctx, registry, target, cache)
-
-            rebuilds += 1
-            cooked_units += report.cooked_units
-            cached_units += report.cached_units
-            stdout.puts "[watch] Rebuild ##{rebuilds} (#{changed.size} change(s)): #{report.cooked_units} cooked, #{report.cached_units} cached (#{report.duration_ms.round(1)} ms)"
-            stdout.flush
-          rescue ex : Error
-            failures += 1
-            stderr.puts "[watch] Error: #{ex.message}"
-            stderr.flush
           end
 
           prev_snapshot = snapshot_watched_files(expanded_manifest, config, ctx, only)
+          unless quiet
+            stdout.puts "[watch] Monitoring #{expanded_manifest} (#{prev_snapshot.size} file(s), debounce=#{options.debounce_ms}ms)"
+            stdout.flush
+          end
+
+          loop do
+            break if stop_requested?(local_stop, stop_signal)
+            if max_c = options.max_cycles
+              break if cycles >= max_c
+            end
+
+            sleep_interruptible(options.debounce_ms, local_stop, stop_signal)
+            break if stop_requested?(local_stop, stop_signal)
+            cycles += 1
+
+            cur_snapshot = snapshot_watched_files(expanded_manifest, config, ctx, only)
+            changed = diff_snapshots(prev_snapshot, cur_snapshot)
+            next if changed.empty?
+
+            if options.settle_ms > 0
+              5.times do
+                break if stop_requested?(local_stop, stop_signal)
+                sleep_interruptible(options.settle_ms, local_stop, stop_signal)
+                settled = snapshot_watched_files(expanded_manifest, config, ctx, only)
+                extra = diff_snapshots(cur_snapshot, settled)
+                cur_snapshot = settled
+                break if extra.empty?
+                changed = (changed + extra).uniq!.sort!
+              end
+            end
+
+            removed_paths = prev_snapshot.keys.reject { |path| cur_snapshot.has_key?(path) }
+            prev_snapshot = cur_snapshot
+
+            begin
+              manifest_changed = changed.includes?(expanded_manifest)
+              rebuild_only = only
+
+              if manifest_changed
+                config = Geode.load_manifest(expanded_manifest, profile: profile)
+                ctx = build_context(config, expanded_manifest, profile, only, jobs, options)
+                target = Targets.resolve(config.target)
+                cache = CacheStore.new(ctx.cache_dir)
+              else
+                affected = affected_pipelines(config, ctx, changed, only)
+                next if affected.empty? && removed_paths.empty?
+                rebuild_only = affected
+              end
+
+              unless rebuild_only.try(&.empty?)
+                rebuild_ctx = build_context(config, expanded_manifest, profile, rebuild_only, jobs, options)
+                plan = Planner.plan(rebuild_ctx, registry)
+                report = Executor.run(plan, rebuild_ctx, registry, target, cache, progress_io: progress_io)
+
+                rebuilds += 1
+                cooked_units += report.cooked_units
+                cached_units += report.cached_units
+                failures += report.failed_units
+                unless quiet
+                  stdout.puts "[watch] Rebuild ##{rebuilds} (#{changed.size} change(s)): #{report.cooked_units} cooked, #{report.cached_units} cached (#{report.duration_ms.round(1)} ms)"
+                  stdout.flush
+                end
+                if options.keep_going? && report.failed_units > 0
+                  report.failures.each { |fail| stderr.puts "[watch] Unit failed (#{fail.unit_id}): #{fail.message}" }
+                  stderr.flush
+                end
+              end
+
+              if options.clean_stale? && !removed_paths.empty?
+                cleaned = clean_stale_outputs(config, expanded_manifest, profile, jobs, registry, cache)
+                if !cleaned.stale_files_removed.empty?
+                  stale_files_removed += cleaned.stale_files_removed.size
+                  unless quiet
+                    stdout.puts "[watch] Pruned #{cleaned.stale_files_removed.size} stale output(s)"
+                    stdout.flush
+                  end
+                end
+              end
+            rescue ex : Error | File::Error
+              failures += 1
+              stderr.puts "[watch] Error: #{ex.message}"
+              stderr.flush
+            end
+
+            prev_snapshot = snapshot_watched_files(expanded_manifest, config, ctx, only)
+          end
+
+          if stop_requested?(local_stop, stop_signal) && !quiet
+            stdout.puts "[watch] Stopped after #{cycles} cycle(s), #{rebuilds} rebuild(s) (#{cooked_units} cooked, #{cached_units} cached, #{failures} failure(s))"
+            stdout.flush
+          end
+
+          WatchReport.new(
+            cycles: cycles,
+            rebuilds: rebuilds,
+            cooked_units: cooked_units,
+            cached_units: cached_units,
+            failures: failures,
+            stopped_by_signal: signal_triggered.get,
+            stale_files_removed: stale_files_removed
+          )
+        ensure
+          if options.trap_signals?
+            Signal::INT.reset
+            Signal::TERM.reset
+          end
+        end
+      end
+
+      private def self.build_context(
+        config : Manifest::Config,
+        manifest_path : String,
+        profile : String?,
+        only : Set(String)?,
+        jobs : Int32,
+        options : WatchOptions,
+      ) : Core::BuildContext
+        Core::BuildContext.new(
+          manifest: config,
+          manifest_path: manifest_path,
+          profile: profile,
+          only: only,
+          jobs: jobs,
+          keep_going: options.keep_going?,
+          verbosity: options.verbosity
+        )
+      end
+
+      private def self.stop_requested?(local_stop : StopSignal, external_stop : StopSignal?) : Bool
+        local_stop.stopped? || (external_stop.try(&.stopped?) == true)
+      end
+
+      private def self.sleep_interruptible(total_ms : Int32, local_stop : StopSignal, external_stop : StopSignal?) : Nil
+        remaining = total_ms
+        while remaining > 0
+          break if stop_requested?(local_stop, external_stop)
+          slice = Math.min(remaining, 20)
+          sleep slice.milliseconds
+          remaining -= slice
+        end
+      end
+
+      private def self.clean_stale_outputs(
+        config : Manifest::Config,
+        manifest_path : String,
+        profile : String?,
+        jobs : Int32,
+        registry : Providers::Registry,
+        cache : CacheStore,
+      ) : CleanReport
+        full_ctx = Core::BuildContext.new(manifest: config, manifest_path: manifest_path, profile: profile, only: nil, jobs: jobs)
+        full_plan = Planner.plan(full_ctx, registry)
+        ledger = cache.load_ledger
+        active_outputs = Set(String).new
+
+        full_plan.all_units.each do |unit|
+          unit.expected_outputs.each { |path| active_outputs << File.expand_path(path) }
+          if recorded = ledger.units[unit.id]?
+            recorded.each { |path| active_outputs << File.expand_path(path) }
+          end
         end
 
-        WatchReport.new(
-          cycles: cycles,
-          rebuilds: rebuilds,
-          cooked_units: cooked_units,
-          cached_units: cached_units,
-          failures: failures
+        cache.clean(
+          clean_cache: false,
+          clean_stale: true,
+          active_outputs: active_outputs,
+          dry_run: false,
+          remove_godot_imports: config.target == "godot4"
         )
       end
 

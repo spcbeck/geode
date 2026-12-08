@@ -7,6 +7,34 @@ module Geode
     class LusterSky < Provider
       DEFAULT_GLOBS = ["**/*.hdr", "**/*.png", "**/*.jpg", "**/*.jpeg", "**/*.tga", "**/*.ktx2", "**/*.dds"]
 
+      KNOWN_OPTIONS = Set{
+        "format",
+        "exposure",
+        "tonemap",
+        "to",
+        "face_size",
+        "mips",
+        "quality",
+        "pixel_format",
+        "supercompression",
+      }
+
+      KNOWN_BUDGETS = Set{
+        "vram_format",
+        "max_vram",
+        "max_size",
+        "require_pot",
+        "strict",
+      }
+
+      def known_option_keys : Set(String)?
+        KNOWN_OPTIONS
+      end
+
+      def known_budget_keys : Set(String)?
+        KNOWN_BUDGETS
+      end
+
       def name : String
         "luster.sky"
       end
@@ -120,14 +148,14 @@ module Geode
           require_pot: unit.pipeline.budget_bool("require_pot") == true,
           max_vram_bytes: max_vram,
           vram_format: vram_fmt,
-          target: ctx.manifest.target,
+          target: ctx.manifest.target == "godot4" ? Luster::Target::Godot4 : nil,
           strict: ctx.strict? || (unit.pipeline.budget_bool("strict") == true)
         )
 
         report = Luster::Checker.run([out_path], cfg)
         report.issues.map do |issue|
           Core::Diagnostic.new(
-            severity: Core::Severity.parse(issue.severity),
+            severity: Core::Severity.parse(issue.severity.label),
             provider: name,
             pipeline: unit.pipeline.name,
             path: issue.path,
@@ -150,7 +178,7 @@ module Geode
                    end
 
         info = Luster.inspect_file(out_path)
-        vram = Luster::VramEstimate.from_dimensions(info.width, info.height, info.has_alpha, info.face_count)
+        vram = Luster::VramEstimate.from_dimensions(info.width, info.height, info.has_alpha?, info.face_count)
         [
           Core::AssetRecord.new(
             path: out_path,
@@ -163,7 +191,7 @@ module Geode
             width: info.width,
             height: info.height,
             mip_levels: info.mip_levels,
-            format: info.format,
+            format: info.format.label,
             meta: {"face_count" => info.face_count.to_s}
           ),
         ]

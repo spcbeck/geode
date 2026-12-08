@@ -3,3 +3,7 @@ dependencies:
     path: ../facet
   luster:
     path: ../luster
+  chime:
+    path: ../chime
+  strata:
+    path: ../strata

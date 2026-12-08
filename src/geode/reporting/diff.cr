@@ -2,6 +2,26 @@ require "json"
 
 module Geode
   module Reporting
+    # Optional CI regression thresholds evaluated by `Diff.compare`.
+    struct DiffThresholds
+      getter max_vram_delta : Int64?
+      getter max_disk_delta : Int64?
+      getter max_triangles_delta : Int64?
+      getter max_draw_calls_delta : Int32?
+      getter max_audio_ram_delta : Int64?
+      getter? fail_on_added : Bool
+
+      def initialize(
+        @max_vram_delta : Int64? = nil,
+        @max_disk_delta : Int64? = nil,
+        @max_triangles_delta : Int64? = nil,
+        @max_draw_calls_delta : Int32? = nil,
+        @max_audio_ram_delta : Int64? = nil,
+        @fail_on_added : Bool = false,
+      )
+      end
+    end
+
     # Per-asset delta between a baseline `InventorySnapshot` and current cooked state.
     struct AssetDelta
       include JSON::Serializable
@@ -20,6 +40,12 @@ module Geode
       getter draw_calls_before : Int32?
       getter draw_calls_after : Int32?
       getter draw_calls_delta : Int32?
+      getter audio_ram_bytes_before : Int64? = nil
+      getter audio_ram_bytes_after : Int64? = nil
+      getter audio_ram_delta : Int64? = nil
+      getter audio_duration_before : Float64? = nil
+      getter audio_duration_after : Float64? = nil
+      getter audio_duration_delta : Float64? = nil
 
       def initialize(
         @logical_path : String,
@@ -36,6 +62,12 @@ module Geode
         @draw_calls_before : Int32? = nil,
         @draw_calls_after : Int32? = nil,
         @draw_calls_delta : Int32? = nil,
+        @audio_ram_bytes_before : Int64? = nil,
+        @audio_ram_bytes_after : Int64? = nil,
+        @audio_ram_delta : Int64? = nil,
+        @audio_duration_before : Float64? = nil,
+        @audio_duration_after : Float64? = nil,
+        @audio_duration_delta : Float64? = nil,
       )
       end
     end
@@ -63,6 +95,14 @@ module Geode
       getter draw_calls_before : Int32
       getter draw_calls_after : Int32
       getter draw_calls_delta : Int32
+      getter audio_ram_bytes_before : Int64 = 0_i64
+      getter audio_ram_bytes_after : Int64 = 0_i64
+      getter audio_ram_delta : Int64 = 0_i64
+      getter audio_duration_before : Float64 = 0.0
+      getter audio_duration_after : Float64 = 0.0
+      getter audio_duration_delta : Float64 = 0.0
+      getter? passed : Bool = true
+      getter violations : Array(Core::Diagnostic) = [] of Core::Diagnostic
       getter deltas : Array(AssetDelta)
 
       def initialize(
@@ -86,6 +126,14 @@ module Geode
         @draw_calls_after : Int32,
         @draw_calls_delta : Int32,
         @deltas : Array(AssetDelta),
+        @audio_ram_bytes_before : Int64 = 0_i64,
+        @audio_ram_bytes_after : Int64 = 0_i64,
+        @audio_ram_delta : Int64 = 0_i64,
+        @audio_duration_before : Float64 = 0.0,
+        @audio_duration_after : Float64 = 0.0,
+        @audio_duration_delta : Float64 = 0.0,
+        @passed : Bool = true,
+        @violations : Array(Core::Diagnostic) = [] of Core::Diagnostic,
       )
       end
     end
@@ -96,6 +144,7 @@ module Geode
         baseline : InventorySnapshot,
         current : InventorySnapshot,
         baseline_label : String = "baseline",
+        thresholds : DiffThresholds? = nil,
       ) : DiffReport
         before_map = {} of String => Core::AssetRecord
         baseline.assets.each { |rec| before_map[rec.logical_path] = rec }
@@ -131,7 +180,13 @@ module Geode
               triangles_delta: a.triangles,
               draw_calls_before: nil,
               draw_calls_after: a.draw_calls,
-              draw_calls_delta: a.draw_calls
+              draw_calls_delta: a.draw_calls,
+              audio_ram_bytes_before: nil,
+              audio_ram_bytes_after: a.audio_ram_bytes,
+              audio_ram_delta: a.audio_ram_bytes,
+              audio_duration_before: nil,
+              audio_duration_after: a.duration_sec,
+              audio_duration_delta: a.duration_sec
             )
           elsif b && a.nil?
             removed += 1
@@ -149,15 +204,28 @@ module Geode
               triangles_delta: b.triangles.try { |tris| -tris },
               draw_calls_before: b.draw_calls,
               draw_calls_after: nil,
-              draw_calls_delta: b.draw_calls.try { |calls| -calls }
+              draw_calls_delta: b.draw_calls.try { |calls| -calls },
+              audio_ram_bytes_before: b.audio_ram_bytes,
+              audio_ram_bytes_after: nil,
+              audio_ram_delta: b.audio_ram_bytes.try { |bytes| -bytes },
+              audio_duration_before: b.duration_sec,
+              audio_duration_after: nil,
+              audio_duration_delta: b.duration_sec.try { |dur| -dur }
             )
           elsif b && a
             d_delta = a.disk_bytes - b.disk_bytes
             v_delta = a.vram_bytes - b.vram_bytes
             t_delta = opt_diff_i64(b.triangles, a.triangles)
             dc_delta = opt_diff_i32(b.draw_calls, a.draw_calls)
+            ar_delta = opt_diff_i64(b.audio_ram_bytes, a.audio_ram_bytes)
+            ad_delta = opt_diff_f64(b.duration_sec, a.duration_sec)
 
-            is_changed = d_delta != 0 || v_delta != 0 || (t_delta && t_delta != 0) || (dc_delta && dc_delta != 0)
+            is_changed = d_delta != 0 ||
+                         v_delta != 0 ||
+                         (t_delta && t_delta != 0) ||
+                         (dc_delta && dc_delta != 0) ||
+                         (ar_delta && ar_delta != 0) ||
+                         (ad_delta && ad_delta.abs > 1e-6)
             if is_changed
               changed += 1
               deltas << AssetDelta.new(
@@ -174,13 +242,37 @@ module Geode
                 triangles_delta: t_delta,
                 draw_calls_before: b.draw_calls,
                 draw_calls_after: a.draw_calls,
-                draw_calls_delta: dc_delta
+                draw_calls_delta: dc_delta,
+                audio_ram_bytes_before: b.audio_ram_bytes,
+                audio_ram_bytes_after: a.audio_ram_bytes,
+                audio_ram_delta: ar_delta,
+                audio_duration_before: b.duration_sec,
+                audio_duration_after: a.duration_sec,
+                audio_duration_delta: ad_delta
               )
             else
               unchanged += 1
             end
           end
         end
+
+        disk_delta = current.total_disk_bytes - baseline.total_disk_bytes
+        vram_delta = current.total_vram_bytes - baseline.total_vram_bytes
+        tris_delta = current.total_triangles - baseline.total_triangles
+        dc_delta = current.total_draw_calls - baseline.total_draw_calls
+        audio_ram_delta = current.total_audio_ram_bytes - baseline.total_audio_ram_bytes
+        audio_dur_delta = (current.total_audio_duration_sec - baseline.total_audio_duration_sec).round(4)
+
+        violations = evaluate_thresholds(
+          thresholds: thresholds,
+          baseline_label: baseline_label,
+          added: added,
+          disk_delta: disk_delta,
+          vram_delta: vram_delta,
+          tris_delta: tris_delta,
+          dc_delta: dc_delta,
+          audio_ram_delta: audio_ram_delta
+        )
 
         DiffReport.new(
           baseline_label: baseline_label,
@@ -192,18 +284,108 @@ module Geode
           unchanged_count: unchanged,
           disk_bytes_before: baseline.total_disk_bytes,
           disk_bytes_after: current.total_disk_bytes,
-          disk_delta: current.total_disk_bytes - baseline.total_disk_bytes,
+          disk_delta: disk_delta,
           vram_bytes_before: baseline.total_vram_bytes,
           vram_bytes_after: current.total_vram_bytes,
-          vram_delta: current.total_vram_bytes - baseline.total_vram_bytes,
+          vram_delta: vram_delta,
           triangles_before: baseline.total_triangles,
           triangles_after: current.total_triangles,
-          triangles_delta: current.total_triangles - baseline.total_triangles,
+          triangles_delta: tris_delta,
           draw_calls_before: baseline.total_draw_calls,
           draw_calls_after: current.total_draw_calls,
-          draw_calls_delta: current.total_draw_calls - baseline.total_draw_calls,
+          draw_calls_delta: dc_delta,
+          audio_ram_bytes_before: baseline.total_audio_ram_bytes,
+          audio_ram_bytes_after: current.total_audio_ram_bytes,
+          audio_ram_delta: audio_ram_delta,
+          audio_duration_before: baseline.total_audio_duration_sec,
+          audio_duration_after: current.total_audio_duration_sec,
+          audio_duration_delta: audio_dur_delta,
+          passed: violations.empty?,
+          violations: violations,
           deltas: deltas
         )
+      end
+
+      private def self.evaluate_thresholds(
+        thresholds : DiffThresholds?,
+        baseline_label : String,
+        added : Int32,
+        disk_delta : Int64,
+        vram_delta : Int64,
+        tris_delta : Int64,
+        dc_delta : Int32,
+        audio_ram_delta : Int64,
+      ) : Array(Core::Diagnostic)
+        violations = [] of Core::Diagnostic
+        return violations unless th = thresholds
+
+        if (max_vram = th.max_vram_delta) && vram_delta > max_vram
+          violations << Core::Diagnostic.new(
+            severity: Core::Severity::Error,
+            provider: "geode.diff",
+            pipeline: "*",
+            path: baseline_label,
+            rule: "diff.max_vram_delta",
+            message: "VRAM delta (#{Formatters.format_signed_bytes(vram_delta)}) exceeds limit #{Formatters.format_signed_bytes(max_vram)}"
+          )
+        end
+
+        if (max_disk = th.max_disk_delta) && disk_delta > max_disk
+          violations << Core::Diagnostic.new(
+            severity: Core::Severity::Error,
+            provider: "geode.diff",
+            pipeline: "*",
+            path: baseline_label,
+            rule: "diff.max_disk_delta",
+            message: "Disk delta (#{Formatters.format_signed_bytes(disk_delta)}) exceeds limit #{Formatters.format_signed_bytes(max_disk)}"
+          )
+        end
+
+        if (max_tris = th.max_triangles_delta) && tris_delta > max_tris
+          violations << Core::Diagnostic.new(
+            severity: Core::Severity::Error,
+            provider: "geode.diff",
+            pipeline: "*",
+            path: baseline_label,
+            rule: "diff.max_triangles_delta",
+            message: "Triangle delta (+#{tris_delta}) exceeds limit +#{max_tris}"
+          )
+        end
+
+        if (max_dc = th.max_draw_calls_delta) && dc_delta > max_dc
+          violations << Core::Diagnostic.new(
+            severity: Core::Severity::Error,
+            provider: "geode.diff",
+            pipeline: "*",
+            path: baseline_label,
+            rule: "diff.max_draw_calls_delta",
+            message: "Draw call delta (+#{dc_delta}) exceeds limit +#{max_dc}"
+          )
+        end
+
+        if (max_audio = th.max_audio_ram_delta) && audio_ram_delta > max_audio
+          violations << Core::Diagnostic.new(
+            severity: Core::Severity::Error,
+            provider: "geode.diff",
+            pipeline: "*",
+            path: baseline_label,
+            rule: "diff.max_audio_ram_delta",
+            message: "Audio RAM delta (#{Formatters.format_signed_bytes(audio_ram_delta)}) exceeds limit #{Formatters.format_signed_bytes(max_audio)}"
+          )
+        end
+
+        if th.fail_on_added? && added > 0
+          violations << Core::Diagnostic.new(
+            severity: Core::Severity::Error,
+            provider: "geode.diff",
+            pipeline: "*",
+            path: baseline_label,
+            rule: "diff.added_assets",
+            message: "Added #{added} new asset(s) while --fail-on-added is enabled"
+          )
+        end
+
+        violations
       end
 
       private def self.opt_diff_i64(before : Int64?, after : Int64?) : Int64?
@@ -214,6 +396,11 @@ module Geode
       private def self.opt_diff_i32(before : Int32?, after : Int32?) : Int32?
         return unless before || after
         (after || 0) - (before || 0)
+      end
+
+      private def self.opt_diff_f64(before : Float64?, after : Float64?) : Float64?
+        return unless before || after
+        ((after || 0.0) - (before || 0.0)).round(4)
       end
     end
   end
