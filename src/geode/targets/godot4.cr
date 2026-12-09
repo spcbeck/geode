@@ -549,12 +549,17 @@ module Geode
             uses_transparency = if info.format.jpeg? || !info.has_alpha?
                                   false
                                 else
-                                  img = Luster.read(img_path, color_space: Luster::ColorSpace::SRGB)
-                                  Strata::Transforms::Trim.analyze(
-                                    img,
-                                    file_size: info.file_size,
-                                    has_alpha_channel: info.has_alpha?
-                                  ).uses_transparency?
+                                  parsed_imp = Strata::Godot::ImportAuditor.parse(File.read(import_path))
+                                  if parsed_imp.param("process/fix_alpha_border") == "false"
+                                    img = Luster.read(img_path, color_space: Luster::ColorSpace::SRGB)
+                                    Strata::Transforms::Trim.analyze(
+                                      img,
+                                      file_size: info.file_size,
+                                      has_alpha_channel: info.has_alpha?
+                                    ).uses_transparency?
+                                  else
+                                    info.has_alpha?
+                                  end
                                 end
 
             Strata::Godot::ImportAuditor.audit(

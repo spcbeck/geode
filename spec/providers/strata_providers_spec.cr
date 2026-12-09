@@ -925,4 +925,44 @@ describe "Geode Strata providers (strata.sprite & strata.atlas)" do
       cooked.pixel(24, 22)[3].should be_close(1.0_f32, 0.001_f32)
     end
   end
+
+  it "disambiguates group_by_dir root WorkUnit IDs when a subdirectory matches the pipeline name" do
+    with_temp_dir do |dir|
+      raw_dir = File.join(dir, "raw", "ui")
+      same_sub = File.join(raw_dir, "hud")
+      res_dir = File.join(dir, "game")
+      [same_sub, res_dir].each { |path| FileUtils.mkdir_p(path) }
+
+      write_solid_png(File.join(raw_dir, "root_icon.png"), 8, 8, 0.9_f32, 0.2_f32, 0.2_f32)
+      write_solid_png(File.join(same_sub, "sub_icon.png"), 8, 8, 0.2_f32, 0.9_f32, 0.2_f32)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: generic
+        source_root: ./raw
+        res_root: ./game
+        pipelines:
+          - name: hud
+            provider: strata.atlas
+            source: ui
+            output: assets/ui
+            options:
+              group_by_dir: true
+              trim: false
+              bleed: false
+        YAML
+
+      cfg = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path)
+      atlas_prov = Geode::Providers::StrataAtlas.new
+
+      units = atlas_prov.discover(cfg.pipelines[0], ctx)
+      units.size.should eq(2)
+      units.map(&.id).uniq!.size.should eq(2)
+      units.each { |unit| atlas_prov.cook(unit, ctx) }
+      File.file?(File.join(res_dir, "assets", "ui", "hud_0.png")).should be_true
+      File.file?(File.join(res_dir, "assets", "ui", "hud", "hud_0.png")).should be_true
+    end
+  end
 end

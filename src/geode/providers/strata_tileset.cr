@@ -252,16 +252,7 @@ module Geode
 
         cfg = build_check_config(unit.pipeline, ctx)
         report = Strata::Checker.run([image_path], cfg)
-        report.issues.map do |issue|
-          Core::Diagnostic.new(
-            severity: Core::Severity.parse(issue.severity.label),
-            provider: name,
-            pipeline: unit.pipeline.name,
-            path: issue.path,
-            rule: issue.rule,
-            message: issue.message
-          )
-        end
+        StrataHelpers.map_checker_issues(report.issues, name, unit.pipeline.name)
       rescue ex : Strata::Error | Luster::Error
         raise ProviderError.new("strata.tileset check failed for '#{unit.id}': #{ex.message}")
       end
@@ -271,7 +262,7 @@ module Geode
         return [] of Core::AssetRecord unless File.file?(image_path)
 
         info = Strata.inspect_file(image_path)
-        ram_bytes = estimate_2d_vram_bytes(image_path, info, ctx)
+        ram_bytes = StrataHelpers.estimate_2d_vram_bytes(image_path, info, ctx)
         meta = {} of String => String
 
         manifest_path = File.join(unit.output_dir, "#{unit.meta["tileset_name"]}.json")
@@ -346,8 +337,8 @@ module Geode
           min_width: pipeline.budget_int("min_width"),
           min_height: pipeline.budget_int("min_height"),
           max_size: pipeline.budget_int("max_size"),
-          max_file_size: parse_optional_bytes(pipeline.budgets["max_file_size"]?),
-          max_ram_bytes: parse_optional_bytes(pipeline.budgets["max_ram"]?),
+          max_file_size: StrataHelpers.parse_optional_bytes(pipeline.budgets["max_file_size"]?),
+          max_ram_bytes: StrataHelpers.parse_optional_bytes(pipeline.budgets["max_ram"]?),
           require_pot: pipeline.budget_bool("require_pot") == true,
           require_even_dimensions: pipeline.budget_bool("require_even_dimensions") == true,
           require_lossless: pipeline.budget_bool("require_lossless") == true,
@@ -356,37 +347,6 @@ module Geode
           strict: ctx.strict? || (pipeline.budget_bool("strict") == true),
           is_atlas: true
         )
-      end
-
-      private def estimate_2d_vram_bytes(path : String, info : Luster::ImageInfo, ctx : Core::BuildContext) : Int64
-        import_path = "#{path}.import"
-        vram_fmt : Luster::VramFormat? = nil
-        mipmaps = false
-
-        if File.file?(import_path)
-          parsed = Strata::Godot::ImportAuditor.parse(File.read(import_path))
-          if parsed.param("compress/mode") == "2"
-            vram_str = ctx.manifest.budgets.try(&.vram_format) || "bc7"
-            vram_fmt = Luster::VramFormat.parse(vram_str)
-          end
-          mipmaps = (parsed.param("mipmaps/generate") == "true")
-        end
-
-        Strata.estimate_vram_bytes(
-          info.width,
-          info.height,
-          has_alpha: info.has_alpha?,
-          vram_format: vram_fmt,
-          mipmaps: mipmaps
-        )
-      end
-
-      private def parse_optional_bytes(val : YAML::Any?) : Int64?
-        return unless val
-        case raw = val.raw
-        when Int64  then Core::Units.parse_bytes(raw)
-        when String then Core::Units.parse_bytes(raw)
-        end
       end
     end
   end

@@ -101,8 +101,9 @@ module Geode
           units = [] of Core::WorkUnit
           if root_files = grouped[""]?
             atlas_name = pipeline.option_string("name") || pipeline.name
+            root_id = grouped.has_key?(atlas_name) ? "#{pipeline.name}:__root__" : "#{pipeline.name}:#{atlas_name}"
             units << Core::WorkUnit.new(
-              id: "#{pipeline.name}:#{atlas_name}",
+              id: root_id,
               pipeline: pipeline,
               provider_name: name,
               inputs: root_files,
@@ -275,16 +276,7 @@ module Geode
                    return [] of Core::Diagnostic if pages.empty?
                    Strata::Checker.run(pages, cfg)
                  end
-        report.issues.map do |issue|
-          Core::Diagnostic.new(
-            severity: Core::Severity.parse(issue.severity.label),
-            provider: name,
-            pipeline: unit.pipeline.name,
-            path: issue.path,
-            rule: issue.rule,
-            message: issue.message
-          )
-        end
+        StrataHelpers.map_checker_issues(report.issues, name, unit.pipeline.name)
       rescue ex : Strata::Error | Luster::Error
         raise ProviderError.new("strata.atlas check failed for '#{unit.id}': #{ex.message}")
       end
@@ -296,7 +288,7 @@ module Geode
 
         pages.map_with_index do |page_path, idx|
           info = Strata.inspect_file(page_path)
-          ram_bytes = estimate_2d_vram_bytes(page_path, info, ctx)
+          ram_bytes = StrataHelpers.estimate_2d_vram_bytes(page_path, info, ctx)
           meta = {} of String => String
           if manifest
             page_info = manifest.pages.find { |page| page.index == idx } || manifest.pages[idx]?
@@ -409,8 +401,8 @@ module Geode
           min_width: pipeline.budget_int("min_width"),
           min_height: pipeline.budget_int("min_height"),
           max_size: pipeline.budget_int("max_size"),
-          max_file_size: parse_optional_bytes(pipeline.budgets["max_file_size"]?),
-          max_ram_bytes: parse_optional_bytes(pipeline.budgets["max_ram"]?),
+          max_file_size: StrataHelpers.parse_optional_bytes(pipeline.budgets["max_file_size"]?),
+          max_ram_bytes: StrataHelpers.parse_optional_bytes(pipeline.budgets["max_ram"]?),
           require_pot: pipeline.budget_bool("require_pot") == true,
           require_even_dimensions: pipeline.budget_bool("require_even_dimensions") == true,
           require_lossless: pipeline.budget_bool("require_lossless") == true,
@@ -427,37 +419,6 @@ module Geode
         return "" unless rel_path
         abs = File.expand_path(rel_path, ctx.base_dir)
         File.file?(abs) ? Engine::CacheStore.hash_file(abs) : "missing"
-      end
-
-      private def estimate_2d_vram_bytes(path : String, info : Luster::ImageInfo, ctx : Core::BuildContext) : Int64
-        import_path = "#{path}.import"
-        vram_fmt : Luster::VramFormat? = nil
-        mipmaps = false
-
-        if File.file?(import_path)
-          parsed = Strata::Godot::ImportAuditor.parse(File.read(import_path))
-          if parsed.param("compress/mode") == "2"
-            vram_str = ctx.manifest.budgets.try(&.vram_format) || "bc7"
-            vram_fmt = Luster::VramFormat.parse(vram_str)
-          end
-          mipmaps = (parsed.param("mipmaps/generate") == "true")
-        end
-
-        Strata.estimate_vram_bytes(
-          info.width,
-          info.height,
-          has_alpha: info.has_alpha?,
-          vram_format: vram_fmt,
-          mipmaps: mipmaps
-        )
-      end
-
-      private def parse_optional_bytes(val : YAML::Any?) : Int64?
-        return unless val
-        case raw = val.raw
-        when Int64  then Core::Units.parse_bytes(raw)
-        when String then Core::Units.parse_bytes(raw)
-        end
       end
     end
   end
