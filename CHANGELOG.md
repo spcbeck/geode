@@ -4,6 +4,17 @@ All notable changes to `geode` are documented in this file.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-09
+
+### Added
+* **2D Color Quantization, Look-Dev & Godot Atlas Exports (`strata ~> 0.5.1`):**
+  * Added `quantize_colors` / `dither` options across `strata.sprite`, `strata.atlas`, `strata.tileset`, and `strata.svg`, plus full look-dev post-processing options on `strata.svg`.
+  * Added `companion_suffixes`, `emit_godot_canvas_texture`, `emit_godot_polygon_mesh`, and `polygon_max_vertices` support on `strata.atlas` and pruned stale `cache://` staging files between DAG waves.
+* **Co-Development & Release Tooling:** Added `Makefile` (`dev-install`, `watch`, `sync`, `install-hooks`), `scripts/sync_subpackages.cr`, `scripts/watch_dev.cr`, and `.github/workflows/update-subpackages.yml`, and updated subpackage constraints to `facet ~> 0.4.0`, `luster ~> 0.6.0`, `chime ~> 0.4.0`, and `strata ~> 0.5.1`.
+
+### Changed & Fixed
+* Extracted shared `StrataHelpers`, disambiguated `group_by_dir` root WorkUnit IDs on collision with pipeline names, and fast-pathed Godot 4 import auditing when `process/fix_alpha_border` is disabled.
+
 ## [0.5.0] - 2026-12-08
 
 ### Added
