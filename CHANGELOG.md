@@ -4,6 +4,15 @@ All notable changes to `geode` are documented in this file.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-09
+
+### Added
+* **Prism Shard Integration (`prism ~> 0.1.0` — `prism.bake`, `prism.atmo`, `prism.shader`):**
+  * Added built-in `prism.bake` (`Providers::PrismBake`) for offline multi-core 2D and 3D slice-sheet procedural texture generation (`*.prism.yml`) with automatic Godot 4 `texture_3d` / VRAM `.import` preservation.
+  * Added built-in `prism.atmo` (`Providers::PrismAtmo`) for Bruneton/Hillaire physical transmittance and multi-scattering LUT precomputation (`*.atmo.yml`) plus matching `.gdshaderinc` helpers and lossless HDR `.import` auditing (`godot4.hdr_lut_compressed`, `godot4.hdr_lut_mipmaps`).
+  * Added built-in `prism.shader` (`Providers::PrismShader`) for `#include` bundling (with include-file cache invalidation), `#define`/`const` specialization, balanced `specialize_uniforms` dead-branch & dead-helper stripping, static GPU complexity budgets, and cross-file duplicate helper checking (`forbid_duplicate_helpers`).
+  * Updated `schemas/geode.schema.json`, `docs/providers.md`, sibling watch/hook scripts, and `Reporting::Checker` duplicate auditing.
+
 ## [0.7.0] - 2026-12-09
 
 ### Added

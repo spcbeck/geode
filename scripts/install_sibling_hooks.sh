@@ -24,7 +24,7 @@ done
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 GEODE_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
-SIBLINGS="facet luster chime strata"
+SIBLINGS="facet luster chime strata prism"
 HOOKS="post-commit post-merge post-checkout"
 BEGIN_MARKER="# >>> geode-auto-rebuild >>>"
 END_MARKER="# <<< geode-auto-rebuild <<<"

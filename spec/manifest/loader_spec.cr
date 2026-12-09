@@ -258,6 +258,9 @@ describe Geode::Manifest::Loader do
       "strata.atlas"     => {"strataAtlasOptions", "strataAtlasBudgets"},
       "strata.tileset"   => {"strataTileSetOptions", "strataTileSetBudgets"},
       "strata.svg"       => {"strataSvgOptions", "strataSvgBudgets"},
+      "prism.bake"       => {"prismBakeOptions", "prismBakeBudgets"},
+      "prism.atmo"       => {"prismAtmoOptions", "prismAtmoBudgets"},
+      "prism.shader"     => {"prismShaderOptions", "prismShaderBudgets"},
       "exec"             => {"execOptions", "execBudgets"},
     }
 

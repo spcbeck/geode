@@ -5,6 +5,7 @@ require "facet"
 require "luster"
 require "chime"
 require "strata"
+require "prism"
 
 require "./geode/errors"
 require "./geode/core/units"
@@ -40,6 +41,9 @@ require "./geode/providers/strata_sprite"
 require "./geode/providers/strata_atlas"
 require "./geode/providers/strata_tileset"
 require "./geode/providers/strata_svg"
+require "./geode/providers/prism_bake"
+require "./geode/providers/prism_atmo"
+require "./geode/providers/prism_shader"
 require "./geode/providers/exec_cli"
 require "./geode/engine/planner"
 require "./geode/engine/parallel"
@@ -54,9 +58,9 @@ require "./geode/reporting/diff"
 require "./geode/reporting/formatters"
 require "./geode/cli"
 
-# Unified Crystal asset pipeline orchestrator for `facet`, `luster`, `chime`, `strata`, and `exec` tools.
+# Unified Crystal asset pipeline orchestrator for `facet`, `luster`, `chime`, `strata`, `prism`, and `exec` tools.
 module Geode
-  VERSION = "0.7.0"
+  VERSION = "0.8.0"
 
   # Loads, composes, and validates a `geode.yml` manifest.
   def self.load_manifest(path : String = "geode.yml", profile : String? = nil) : Manifest::Config
@@ -75,6 +79,9 @@ module Geode
     registry.register(Providers::StrataAtlas.new)
     registry.register(Providers::StrataTileSet.new)
     registry.register(Providers::StrataSVG.new)
+    registry.register(Providers::PrismBake.new)
+    registry.register(Providers::PrismAtmo.new)
+    registry.register(Providers::PrismShader.new)
     registry.register(Providers::ExecCLI.new)
     registry
   end

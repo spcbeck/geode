@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       shard:
-        description: "Optional subpackage name to sync (e.g. facet, luster, chime, strata)"
+        description: "Optional subpackage name to sync (e.g. facet, luster, chime, strata, prism)"
         required: false
         default: ""
         type: string

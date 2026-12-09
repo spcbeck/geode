@@ -1,6 +1,7 @@
 require "chime"
 require "facet"
 require "json"
+require "prism"
 
 module Geode
   module Reporting
@@ -68,6 +69,8 @@ module Geode
           provider.check(unit, ctx)
         end
         per_unit_diags.each { |unit_diags| diagnostics.concat(unit_diags) }
+
+        check_shader_duplicates(plan, ctx, diagnostics)
 
         snapshot = Inspector.run(plan, ctx, registry)
         dup_img_groups = 0
@@ -365,7 +368,7 @@ module Geode
               unit.pipeline.option_string("category").in?("texture", "sprite", "atlas") ||
               unit.pipeline.option_string("output_ext").try { |ext| Providers::ExecCLI::IMAGE_EXTS.includes?(ext.downcase.starts_with?('.') ? ext.downcase : ".#{ext.downcase}") } == true
             )
-            (unit.provider_name.in?("luster.pbr", "luster.sky", "strata.sprite", "strata.atlas", "strata.tileset", "strata.svg") || is_exec_image) &&
+            (unit.provider_name.in?("luster.pbr", "luster.sky", "strata.sprite", "strata.atlas", "strata.tileset", "strata.svg", "prism.bake") || is_exec_image) &&
               Dir.exists?(unit.output_dir)
           end
           .map(&.output_dir)
@@ -489,6 +492,50 @@ module Geode
         reported_groups
       rescue ex : Chime::Error
         raise ProviderError.new("Duplicate audio audit failed: #{ex.message}")
+      end
+
+      private def self.check_shader_duplicates(
+        plan : Engine::BuildPlan,
+        ctx : Core::BuildContext,
+        diagnostics : Array(Core::Diagnostic),
+      ) : Nil
+        units_by_pipeline = Hash(String, Array(Core::WorkUnit)).new { |hash, key| hash[key] = [] of Core::WorkUnit }
+        plan.all_units.each do |unit|
+          next unless unit.provider_name == "prism.shader"
+          units_by_pipeline[unit.pipeline.name] << unit
+        end
+
+        units_by_pipeline.each do |_pipe_name, pipe_units|
+          pipeline = pipe_units.first.pipeline
+          next unless pipeline.budget_bool("forbid_duplicate_helpers") == true
+
+          paths = pipe_units.compact_map do |unit|
+            out_path = unit.meta["output_path"]?
+            cand = (out_path && File.file?(out_path)) ? out_path : unit.inputs.first?
+            cand && File.file?(cand) ? cand : nil
+          end.uniq!
+          next if paths.size < 2
+
+          opts = Prism::Shader::CheckOptions.new(
+            target: ctx.manifest.target == "godot4" ? Luster::Target::Godot4 : nil,
+            warn_instance_uniforms: Int32::MAX,
+            max_instance_uniforms: Int32::MAX,
+            forbid_duplicate_helpers: true,
+            strict: ctx.strict? || (pipeline.budget_bool("strict") == true)
+          )
+          report = Prism::Shader::Checker.check_paths(paths, opts, jobs: ctx.jobs)
+          report.issues.each do |issue|
+            next unless issue.rule == "shader.duplicate_helper"
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity.parse(issue.severity.label),
+              provider: "prism.shader",
+              pipeline: pipeline.name,
+              path: issue.path,
+              rule: issue.rule,
+              message: issue.message
+            )
+          end
+        end
       end
 
       private def self.same_stem_sibling_audio_group?(paths : Array(String)) : Bool

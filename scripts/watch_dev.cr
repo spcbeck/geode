@@ -18,7 +18,7 @@ def discover_watch_dirs(geode_root : String, override_path : String) : Array(Str
       end
     end
   else
-    %w[facet luster chime strata].each do |name|
+    %w[facet luster chime strata prism].each do |name|
       src_dir = File.expand_path(File.join(geode_root, "..", name, "src"))
       dirs << src_dir if Dir.exists?(src_dir)
     end

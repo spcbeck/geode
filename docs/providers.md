@@ -1,6 +1,6 @@
 # Geode Provider Reference
 
-Geode includes ten built-in providers covering 3D/glTF, PBR textures, HDR skyboxes, audio, 2D sprites/atlases/tilesets/SVG UI icons, and external CLI tools. Unknown `options` or `budgets` keys trigger `manifest.unknown_option` / `manifest.unknown_budget` diagnostics during `geode build` and `geode check` (validated against [`schemas/geode.schema.json`](../schemas/geode.schema.json)).
+Geode includes thirteen built-in providers covering 3D/glTF, PBR textures, HDR skyboxes, audio, 2D sprites/atlases/tilesets/SVG UI icons, offline procedural/atmosphere LUT baking, shader optimization/auditing, and external CLI tools. Unknown `options` or `budgets` keys trigger `manifest.unknown_option` / `manifest.unknown_budget` diagnostics during `geode build` and `geode check` (validated against [`schemas/geode.schema.json`](../schemas/geode.schema.json)).
 
 ---
 
@@ -163,6 +163,48 @@ pipelines:
 ```
 
 *(Need custom rasterization flags not covered by `strata.svg`? Use the `exec` provider with `output: cache://...` and `cook_cmd: "resvg --width 64 --height 64 {input} {output}"` feeding the same downstream `strata.atlas` pipeline.)*
+
+---
+
+## 6d. `prism.bake` (Offline 2D & 3D Procedural Textures)
+
+* **Default `match`:** `["**/*.prism.yml", "**/*.prism.yaml"]`
+* **Outputs:** 2D linear PNG/KTX2 procedural textures or 3D slice-sheet PNGs (`CompressedTexture3D` in Godot 4) generated via `Prism::Bake`.
+* **Godot 4 `.import` handling:** Automatically preserves `texture_3d` and procedural VRAM import settings without being overwritten by `Facet::GodotImports`.
+
+### `options`
+`format`, `bit_depth`, `emit_godot_import`, `scale`, `vram_compress`, `mipmaps`
+
+### `budgets`
+`vram_format`, `max_vram`, `max_size`, `max_file_size`, `require_pot`, `strict`
+
+---
+
+## 6e. `prism.atmo` (Physical Atmosphere LUTs)
+
+* **Default `match`:** `["**/*.atmo.yml", "**/*.atmo.yaml"]`
+* **Outputs:** Bruneton/Hillaire `<name>_transmittance.<ext>` and `<name>_multiscatter.<ext>` (`hdr` or `RGBA16F` `ktx2`), plus optional `<name>_atmo.gdshaderinc` LUT sampling helper.
+* **Godot 4 `.import` handling:** Preserves lossless HDR import settings (`compress/mode=0`, `mipmaps/generate=false`) and audits LUT `.import` files against accidental VRAM compression.
+
+### `options`
+`format`, `emit_gdshaderinc`, `include_output_dir`, `emit_godot_import`
+
+### `budgets`
+`max_vram`, `max_file_size`, `strict`
+
+---
+
+## 6f. `prism.shader` (Shader Cooking & Static GPU Budgets)
+
+* **Default `match`:** `["**/*.gdshader", "**/*.glsl"]`
+* **Outputs:** Processed `.gdshader`/`.glsl` files with bundled `#include`s, `#define`/`const` specialization, folded `specialize_uniforms` (`use_baked_*`), and unreachable helper tree-shaking (or non-destructive pass-through when source equals output with no transforms).
+* **Cross-file audit:** `geode check` runs duplicate helper detection across shaders in the same pipeline when `forbid_duplicate_helpers: true`.
+
+### `options`
+`include_paths`, `defines`, `specialize_uniforms`, `strip_dead_helpers`, `minify`
+
+### `budgets`
+`profile`, `max_instance_uniforms`, `warn_instance_uniforms`, `max_uniforms`, `max_samplers`, `max_sampler3d`, `max_varyings`, `max_loop_iterations`, `max_nested_loop_product`, `max_discards`, `warn_discard_on_mobile`, `warn_screen_texture_on_mobile`, `forbid_runtime_baked_branch`, `forbid_duplicate_helpers`, `strict`
 
 ---
 

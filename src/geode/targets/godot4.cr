@@ -729,15 +729,15 @@ module Geode
       end
 
       private def resolve_import_config(ctx : Core::BuildContext) : {String?, Facet::GodotImports::GodotImportConfigFile?}
-        auto_2d_rules = build_auto_2d_import_rules(ctx)
+        auto_rules = build_auto_2d_import_rules(ctx) + build_auto_prism_import_rules(ctx)
 
         if cfg_path = ctx.manifest.godot.try(&.import_config)
           expanded = File.expand_path(cfg_path, ctx.base_dir)
           raise ConfigError.new("Godot import_config not found: #{expanded}") unless File.file?(expanded)
-          return {expanded, nil} if auto_2d_rules.empty?
+          return {expanded, nil} if auto_rules.empty?
 
           loaded = Facet::GodotImports.load_config(expanded)
-          merged_rules = merge_auto_2d_rules(loaded.rules, loaded.exclude, auto_2d_rules)
+          merged_rules = merge_auto_2d_rules(loaded.rules, loaded.exclude, auto_rules)
           merged_cfg = Facet::GodotImports::GodotImportConfigFile.new(
             defaults: loaded.defaults,
             rules: merged_rules,
@@ -748,7 +748,7 @@ module Geode
         end
 
         facet_cfg = if rules_cfg = ctx.manifest.godot.try(&.import_rules)
-                      build_facet_import_config(rules_cfg, auto_2d_rules)
+                      build_facet_import_config(rules_cfg, auto_rules)
                     else
                       Facet::GodotImports::GodotImportConfigFile.new(
                         defaults: Facet::GodotImports::GodotImportRule.new(
@@ -757,7 +757,7 @@ module Geode
                           mipmaps: true,
                           max_size: 2048
                         ),
-                        rules: auto_2d_rules.empty? ? nil : auto_2d_rules
+                        rules: auto_rules.empty? ? nil : auto_rules
                       )
                     end
 
@@ -801,6 +801,32 @@ module Geode
             mipmaps: false,
             normal_map: 0,
             extra_params: extra_params
+          )
+        end
+      end
+
+      private def build_auto_prism_import_rules(ctx : Core::BuildContext) : Array(Facet::GodotImports::GodotImportRule)
+        seen = Set(String).new
+        patterns = [] of String
+
+        ctx.manifest.pipelines.each do |pipeline|
+          next unless pipeline.provider.in?("prism.bake", "prism.atmo")
+          next if pipeline.staging?
+          out_abs = File.expand_path(ctx.resolve_output(pipeline.output))
+          rel = Providers::Helpers.relative_posix(out_abs, ctx.res_root)
+          next if rel.starts_with?("..")
+
+          pattern = rel.empty? ? "/**/*.import" : "/#{rel.strip('/')}/**/*.import"
+          unless seen.includes?(pattern)
+            seen << pattern
+            patterns << pattern
+          end
+        end
+
+        patterns.map do |pattern|
+          Facet::GodotImports::GodotImportRule.new(
+            match: pattern,
+            kind: "ignore"
           )
         end
       end
@@ -899,6 +925,18 @@ module Geode
           }
         end
 
+        prism_atmo_outputs = ctx.manifest.pipelines.compact_map do |pipeline|
+          next unless pipeline.provider == "prism.atmo"
+          next if pipeline.staging?
+          File.expand_path(ctx.resolve_output(pipeline.output))
+        end
+
+        prism_bake_outputs = ctx.manifest.pipelines.compact_map do |pipeline|
+          next unless pipeline.provider == "prism.bake"
+          next if pipeline.staging?
+          File.expand_path(ctx.resolve_output(pipeline.output))
+        end
+
         images, audio_files = if st = scoped_targets
                                 {st.images, st.audio_files}
                               else
@@ -906,7 +944,7 @@ module Geode
                               end
 
         per_image_diags = Engine::Parallel.map(images, ctx.jobs) do |img_path|
-          audit_single_image(img_path, ctx, strict, import_cfg, strata_outputs)
+          audit_single_image(img_path, ctx, strict, import_cfg, strata_outputs, prism_atmo_outputs, prism_bake_outputs)
         end
         per_image_diags.each { |list| diagnostics.concat(list) }
 
@@ -922,13 +960,45 @@ module Geode
         strict : Bool,
         import_cfg : Facet::GodotImports::GodotImportConfigFile?,
         strata_outputs : Array({String, Bool, Bool, Bool}),
+        prism_atmo_outputs : Array(String) = [] of String,
+        prism_bake_outputs : Array(String) = [] of String,
       ) : Array(Core::Diagnostic)
         out_diags = [] of Core::Diagnostic
         import_path = "#{img_path}.import"
         return out_diags unless File.file?(import_path)
 
         rule_kind = resolve_image_rule_kind(img_path, ctx, import_cfg)
-        return out_diags if rule_kind.in?("excluded", "ignore")
+        return out_diags if rule_kind == "excluded"
+
+        is_prism_atmo = prism_atmo_outputs.any? do |out_dir|
+          img_path == out_dir || img_path.starts_with?(out_dir + File::SEPARATOR)
+        end
+        is_prism_bake = prism_bake_outputs.any? do |out_dir|
+          img_path == out_dir || img_path.starts_with?(out_dir + File::SEPARATOR)
+        end
+
+        if is_prism_atmo
+          imp_content = File.read(import_path)
+          if imp_content =~ /^compress\/mode=(\S+)/m && $1 != "0"
+            append_audit_issue(out_diags, import_path, "godot4.hdr_lut_compressed", "warning", "Atmosphere LUT should use compress/mode=0 (lossless HDR) in #{import_path}", strict)
+          end
+          if imp_content =~ /^mipmaps\/generate=(\S+)/m && $1 != "false"
+            append_audit_issue(out_diags, import_path, "godot4.hdr_lut_mipmaps", "warning", "Atmosphere LUT should disable mipmaps/generate=false in #{import_path}", strict)
+          end
+          return out_diags
+        end
+
+        if is_prism_bake
+          imp_content = File.read(import_path)
+          return out_diags if imp_content.includes?("importer=\"texture_3d\"")
+          info = Luster.inspect_file(img_path)
+          Luster::Godot::ImportAuditor.audit(img_path, info).each do |issue|
+            append_audit_issue(out_diags, issue.path, issue.rule, issue.severity.label, issue.message, strict)
+          end
+          return out_diags
+        end
+
+        return out_diags if rule_kind == "ignore"
 
         matched_strata = strata_outputs.select do |(out_dir, _, _, _)|
           img_path == out_dir || img_path.starts_with?(out_dir + File::SEPARATOR)

@@ -315,7 +315,7 @@
         "extends": { "type": ["string", "null"] },
         "provider": {
           "type": ["string", "null"],
-          "enum": ["facet.3d", "luster.pbr", "luster.sky", "chime.audio", "chime.randomizer", "strata.sprite", "strata.atlas", "strata.tileset", "strata.svg", "exec", null]
+          "enum": ["facet.3d", "luster.pbr", "luster.sky", "chime.audio", "chime.randomizer", "strata.sprite", "strata.atlas", "strata.tileset", "strata.svg", "prism.bake", "prism.atmo", "prism.shader", "exec", null]
         },
         "source": { "type": ["string", "null"] },
         "output": { "type": ["string", "null"] },
@@ -370,7 +370,7 @@
         },
         "provider": {
           "type": "string",
-          "enum": ["facet.3d", "luster.pbr", "luster.sky", "chime.audio", "chime.randomizer", "strata.sprite", "strata.atlas", "strata.tileset", "strata.svg", "exec"]
+          "enum": ["facet.3d", "luster.pbr", "luster.sky", "chime.audio", "chime.randomizer", "strata.sprite", "strata.atlas", "strata.tileset", "strata.svg", "prism.bake", "prism.atmo", "prism.shader", "exec"]
         },
         "source": { "type": "string" },
         "output": { "type": "string" },
@@ -493,6 +493,33 @@
             "properties": {
               "options": { "$ref": "#/$defs/strataSvgOptions" },
               "budgets": { "$ref": "#/$defs/strataSvgBudgets" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "provider": { "const": "prism.bake" } } },
+          "then": {
+            "properties": {
+              "options": { "$ref": "#/$defs/prismBakeOptions" },
+              "budgets": { "$ref": "#/$defs/prismBakeBudgets" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "provider": { "const": "prism.atmo" } } },
+          "then": {
+            "properties": {
+              "options": { "$ref": "#/$defs/prismAtmoOptions" },
+              "budgets": { "$ref": "#/$defs/prismAtmoBudgets" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "provider": { "const": "prism.shader" } } },
+          "then": {
+            "properties": {
+              "options": { "$ref": "#/$defs/prismShaderOptions" },
+              "budgets": { "$ref": "#/$defs/prismShaderBudgets" }
             }
           }
         },
@@ -1161,6 +1188,87 @@
         "forbid_fully_transparent": { "type": "boolean" },
         "forbid_semitransparent": { "type": "boolean" },
         "require_lossless": { "type": "boolean" },
+        "strict": { "type": "boolean" }
+      }
+    },
+    "prismBakeOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "format": { "type": "string", "enum": ["png", "png16", "ktx2"] },
+        "bit_depth": { "type": "integer", "enum": [8, 16] },
+        "emit_godot_import": { "type": "boolean" },
+        "scale": { "type": "number", "exclusiveMinimum": 0 },
+        "vram_compress": { "type": "boolean" },
+        "mipmaps": { "type": "boolean" }
+      }
+    },
+    "prismBakeBudgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "vram_format": { "type": "string", "enum": ["rgba8", "bc7", "etc2", "astc"] },
+        "max_vram": { "$ref": "#/$defs/byteSize" },
+        "max_size": { "type": "integer", "minimum": 1 },
+        "max_file_size": { "$ref": "#/$defs/byteSize" },
+        "require_pot": { "type": "boolean" },
+        "strict": { "type": "boolean" }
+      }
+    },
+    "prismAtmoOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "format": { "type": "string", "enum": ["hdr", "ktx2"] },
+        "emit_gdshaderinc": { "type": "boolean" },
+        "include_output_dir": { "type": "string" },
+        "emit_godot_import": { "type": "boolean" }
+      }
+    },
+    "prismAtmoBudgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_vram": { "$ref": "#/$defs/byteSize" },
+        "max_file_size": { "$ref": "#/$defs/byteSize" },
+        "strict": { "type": "boolean" }
+      }
+    },
+    "prismShaderOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "include_paths": { "type": "array", "items": { "type": "string" } },
+        "defines": {
+          "type": "object",
+          "additionalProperties": { "type": ["string", "number", "boolean"] }
+        },
+        "specialize_uniforms": {
+          "type": "object",
+          "additionalProperties": { "type": "boolean" }
+        },
+        "strip_dead_helpers": { "type": "boolean" },
+        "minify": { "type": "boolean" }
+      }
+    },
+    "prismShaderBudgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "profile": { "type": "string", "enum": ["desktop", "mobile"] },
+        "max_instance_uniforms": { "type": "integer", "minimum": 0 },
+        "warn_instance_uniforms": { "type": "integer", "minimum": 0 },
+        "max_uniforms": { "type": "integer", "minimum": 0 },
+        "max_samplers": { "type": "integer", "minimum": 0 },
+        "max_sampler3d": { "type": "integer", "minimum": 0 },
+        "max_varyings": { "type": "integer", "minimum": 0 },
+        "max_loop_iterations": { "type": "integer", "minimum": 0 },
+        "max_nested_loop_product": { "type": "integer", "minimum": 0 },
+        "max_discards": { "type": "integer", "minimum": 0 },
+        "warn_discard_on_mobile": { "type": "boolean" },
+        "warn_screen_texture_on_mobile": { "type": "boolean" },
+        "forbid_runtime_baked_branch": { "type": "boolean" },
+        "forbid_duplicate_helpers": { "type": "boolean" },
         "strict": { "type": "boolean" }
       }
     },

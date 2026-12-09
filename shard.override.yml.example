@@ -7,3 +7,5 @@ dependencies:
     path: ../chime
   strata:
     path: ../strata
+  prism:
+    path: ../prism

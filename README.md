@@ -1,6 +1,6 @@
 # geode
 
-Unified Crystal asset pipeline orchestrator for [`facet`](https://github.com/spcbeck/facet) (3D / glTF 2.0), [`luster`](https://github.com/spcbeck/luster) (PBR textures, HDR skyboxes, and Godot 4 materials), [`chime`](https://github.com/spcbeck/chime) (WAV/OGG audio DSP & Godot 4 `.import` auditing), [`strata`](https://github.com/spcbeck/strata) (2D sprites, UI art & MaxRects atlases), and extensible game asset tools (`exec` CLI/JSON adapters for custom scripts), with first-class **Godot 4** support.
+Unified Crystal asset pipeline orchestrator for [`facet`](https://github.com/spcbeck/facet) (3D / glTF 2.0), [`luster`](https://github.com/spcbeck/luster) (PBR textures, HDR skyboxes, and Godot 4 materials), [`chime`](https://github.com/spcbeck/chime) (WAV/OGG audio DSP & Godot 4 `.import` auditing), [`strata`](https://github.com/spcbeck/strata) (2D sprites, UI art & MaxRects atlases), [`prism`](https://github.com/spcbeck/prism) (shaders, procedural 2D/3D noise & physical atmosphere LUTs), and extensible game asset tools (`exec` CLI/JSON adapters for custom scripts), with first-class **Godot 4** support.
 
 ## Installation & Build
 
@@ -35,7 +35,7 @@ The standalone binary is placed at `bin/geode`. Compiling with `-Dexecution_cont
 When developing `geode`, `facet`, `luster`, `chime`, and `strata` side-by-side locally, use the `Makefile` targets (which automatically apply `SHARDS_OVERRIDE=shard.override.yml` when `shard.override.yml` is present so symlinks in `lib/` are preserved):
 
 ```sh
-# Link ../facet, ../luster, ../chime, and ../strata into lib/
+# Link ../facet, ../luster, ../chime, ../strata, and ../prism into lib/
 make dev-install
 
 # Build release or fast dev binary, or run specs
@@ -291,7 +291,7 @@ puts "Cooked #{report.cooked_units}, cached #{report.cached_units}"
 
 ## Documentation
 
-- [Provider Reference](docs/providers.md) — options, budgets, and Godot 4 `.import` rules for all 8 built-in providers
+- [Provider Reference](docs/providers.md) — options, budgets, and Godot 4 `.import` rules for all 13 built-in providers
 - [CI Asset-Gating Guide](docs/ci-guide.md) — GitHub Actions workflow, `.geode-cache/` caching, and `geode diff` PR regression gates
 - [Manifest JSON Schema](schemas/geode.schema.json) — Draft 2020-12 schema for `geode.yml` validation and editor autocomplete
 - [Changelog](CHANGELOG.md) — release history and unreleased changes
