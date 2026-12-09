@@ -13,14 +13,33 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: crystal-lang/install-crystal@v1
-        with:
-          crystal: ">= 1.14.0"
 
       - name: Check Crystal formatting
         run: crystal tool format --check src spec
 
+      - name: Resolve Crystal version
+        id: crystal-ver
+        run: echo "version=$(crystal --version | head -n1)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Ameba binary
+        id: ameba-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/bin/ameba
+          key: ameba-${{ runner.os }}-${{ steps.crystal-ver.outputs.version }}
+
+      - name: Build Ameba
+        if: steps.ameba-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 https://github.com/crystal-ameba/ameba.git /tmp/ameba
+          cd /tmp/ameba
+          shards install
+          shards build --release
+          mkdir -p ~/.local/bin
+          cp bin/ameba ~/.local/bin/ameba
+
       - name: Run Ameba
-        uses: crystal-ameba/github-action@v0
+        run: ~/.local/bin/ameba --no-color src spec
 
   test:
     name: Test (${{ matrix.os }})
@@ -44,8 +63,6 @@ jobs:
         run: brew install libogg libvorbis mpg123 cmake
 
       - uses: crystal-lang/install-crystal@v1
-        with:
-          crystal: ">= 1.14.0"
 
       - name: Install shards & build native extensions
         run: shards install

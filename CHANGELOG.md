@@ -4,6 +4,11 @@ All notable changes to `geode` are documented in this file.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-09
+
+### Fixed
+* Removed invalid `>= 1.14.0` constraint from `crystal-lang/install-crystal@v1` in GitHub Actions workflows and replaced missing `crystal-ameba/github-action@v0` with cached Ameba build/lint steps in `ci.yml`.
+
 ## [0.6.0] - 2026-12-09
 
 ### Added

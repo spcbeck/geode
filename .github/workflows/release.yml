@@ -36,8 +36,6 @@ jobs:
         run: brew install libogg libvorbis mpg123 cmake
 
       - uses: crystal-lang/install-crystal@v1
-        with:
-          crystal: ">= 1.14.0"
 
       - name: Install shards & build release binary
         run: |
