@@ -4,6 +4,11 @@ All notable changes to `geode` are documented in this file.
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-09
+
+### Fixed
+* Added `libwebp`/`webp`, `pkg-config`, and `librsvg` native dependencies plus macOS Homebrew `LIBRARY_PATH`/`PKG_CONFIG_PATH` exports in GitHub Actions workflows, and switched `release.yml` from `shards install --production` to `shards install` (`shard.lock` is gitignored).
+
 ## [0.6.1] - 2026-12-09
 
 ### Fixed

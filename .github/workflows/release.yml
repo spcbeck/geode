@@ -29,17 +29,21 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake libogg-dev libvorbis-dev libmpg123-dev
+          sudo apt-get install -y build-essential cmake pkg-config libogg-dev libvorbis-dev libmpg123-dev libwebp-dev
 
       - name: Install native dependencies (macOS)
         if: runner.os == 'macOS'
-        run: brew install libogg libvorbis mpg123 cmake
+        run: |
+          brew install libogg libvorbis mpg123 webp pkg-config cmake
+          BREW_PREFIX="$(brew --prefix)"
+          echo "LIBRARY_PATH=${BREW_PREFIX}/lib:${LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=${BREW_PREFIX}/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
 
       - uses: crystal-lang/install-crystal@v1
 
       - name: Install shards & build release binary
         run: |
-          shards install --production
+          shards install
           shards build --release -Dexecution_context
           ./bin/geode --version
 

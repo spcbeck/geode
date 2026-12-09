@@ -81,7 +81,7 @@ jobs:
         if: steps.sync.outputs.changed == 'true' && steps.pr_state.outputs.skip != 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake libogg-dev libvorbis-dev libmpg123-dev
+          sudo apt-get install -y build-essential cmake pkg-config libogg-dev libvorbis-dev libmpg123-dev libwebp-dev librsvg2-bin
 
       - name: Install shards and verify build & specs
         if: steps.sync.outputs.changed == 'true' && steps.pr_state.outputs.skip != 'true'

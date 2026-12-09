@@ -51,7 +51,7 @@ require "./geode/cli"
 
 # Unified Crystal asset pipeline orchestrator for `facet`, `luster`, `chime`, `strata`, and `exec` tools.
 module Geode
-  VERSION = "0.6.1"
+  VERSION = "0.6.2"
 
   # Loads, composes, and validates a `geode.yml` manifest.
   def self.load_manifest(path : String = "geode.yml", profile : String? = nil) : Manifest::Config
