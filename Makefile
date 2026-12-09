@@ -1,0 +1,39 @@
+SHARDS_ENV := $(if $(wildcard shard.override.yml),SHARDS_OVERRIDE=shard.override.yml,)
+
+.PHONY: dev-install build build-dev test watch watch-release check-updates sync sync-local install-hooks uninstall-hooks
+
+dev-install:
+	@if [ ! -f shard.override.yml ] && [ -f shard.override.yml.example ]; then \
+		cp shard.override.yml.example shard.override.yml; \
+	fi
+	SHARDS_OVERRIDE=shard.override.yml shards install
+
+build:
+	$(SHARDS_ENV) shards build --release -Dexecution_context
+
+build-dev:
+	$(SHARDS_ENV) shards build -Dexecution_context
+
+test:
+	$(SHARDS_ENV) crystal spec -Dexecution_context
+
+watch:
+	crystal run scripts/watch_dev.cr
+
+watch-release:
+	crystal run scripts/watch_dev.cr -- --release
+
+check-updates:
+	crystal run scripts/sync_subpackages.cr -- --check
+
+sync:
+	crystal run scripts/sync_subpackages.cr
+
+sync-local:
+	crystal run scripts/sync_subpackages.cr -- --local
+
+install-hooks:
+	./scripts/install_sibling_hooks.sh --install
+
+uninstall-hooks:
+	./scripts/install_sibling_hooks.sh --uninstall

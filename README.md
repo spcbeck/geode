@@ -32,12 +32,47 @@ The standalone binary is placed at `bin/geode`. Compiling with `-Dexecution_cont
 
 ### Local Co-Development (`shard.override.yml`)
 
-When developing `geode`, `facet`, `luster`, `chime`, and `strata` side-by-side locally, copy `shard.override.yml.example` to `shard.override.yml` (gitignored) and install with `SHARDS_OVERRIDE`:
+When developing `geode`, `facet`, `luster`, `chime`, and `strata` side-by-side locally, use the `Makefile` targets (which automatically apply `SHARDS_OVERRIDE=shard.override.yml` when `shard.override.yml` is present so symlinks in `lib/` are preserved):
 
 ```sh
-cp shard.override.yml.example shard.override.yml
-SHARDS_OVERRIDE=shard.override.yml shards install
-shards build --release -Dexecution_context
+# Link ../facet, ../luster, ../chime, and ../strata into lib/
+make dev-install
+
+# Build release or fast dev binary, or run specs
+make build
+make build-dev
+make test
+
+# Watch src/ and all sibling subpackage src/ directories and auto-rebuild on save
+make watch
+
+# Install git post-commit/post-merge/post-checkout hooks in sibling repos to auto-rebuild geode
+make install-hooks
+```
+
+To check or sync `shard.yml` dependency constraints against released subpackage tags (or local sibling `shard.yml` versions):
+
+```sh
+make check-updates
+make sync
+make sync-local
+```
+
+### Automated Subpackage Bumps (GitHub Actions)
+
+[`.github/workflows/update-subpackages.yml`](.github/workflows/update-subpackages.yml) checks for new `spcbeck/*` subpackage tags daily (and can be triggered manually via `workflow_dispatch` or immediately on release via `repository_dispatch` with event type `subpackage-released`), verifies `shards install`, `crystal spec -Dexecution_context`, and `shards build --release -Dexecution_context`, and opens/updates a PR on `chore/bump-subpackages`.
+
+- In GitHub repository settings (**Settings → Actions → General → Workflow permissions**), enable **Allow GitHub Actions to create and approve pull requests**.
+- Optional: to trigger `geode` immediately when a subpackage cuts a release, add a step to the subpackage's `release.yml` using a PAT/App token stored in `GEODE_DISPATCH_TOKEN`:
+
+```yaml
+- name: Notify geode of release
+  uses: peter-evans/repository-dispatch@v3
+  with:
+    token: ${{ secrets.GEODE_DISPATCH_TOKEN }}
+    repository: spcbeck/geode
+    event-type: subpackage-released
+    client-payload: '{"shard": "facet", "version": "${{ github.ref_name }}"}'
 ```
 
 ## CLI Commands

@@ -1,0 +1,122 @@
+name: Update Subpackages
+
+on:
+  schedule:
+    - cron: "0 9 * * *"
+  repository_dispatch:
+    types: [subpackage-released]
+  workflow_dispatch:
+    inputs:
+      shard:
+        description: "Optional subpackage name to sync (e.g. facet, luster, chime, strata)"
+        required: false
+        default: ""
+        type: string
+      version:
+        description: "Optional explicit version to set (requires shard)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: update-subpackages
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync Subpackages
+    runs-on: ubuntu-latest
+    env:
+      BRANCH: chore/bump-subpackages
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: ">= 1.14.0"
+
+      - name: Sync subpackage constraints in shard.yml
+        id: sync
+        env:
+          INPUT_SHARD: ${{ inputs.shard }}
+          INPUT_VERSION: ${{ inputs.version }}
+          DISPATCH_SHARD: ${{ github.event.client_payload.shard }}
+          DISPATCH_VERSION: ${{ github.event.client_payload.version }}
+        run: |
+          ARGS=""
+          SHARD="${INPUT_SHARD:-$DISPATCH_SHARD}"
+          VERSION="${INPUT_VERSION:-$DISPATCH_VERSION}"
+          if [ -n "$SHARD" ]; then
+            ARGS="$ARGS --only $SHARD"
+          fi
+          if [ -n "$VERSION" ]; then
+            ARGS="$ARGS --version $VERSION"
+          fi
+          crystal run scripts/sync_subpackages.cr -- $ARGS
+
+      - name: Check if bump PR already has identical shard.yml
+        id: pr_state
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          EXISTING_PR=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // ""')
+          echo "existing_pr=$EXISTING_PR" >> "$GITHUB_OUTPUT"
+
+          SKIP="false"
+          if [ -n "$EXISTING_PR" ] && git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+            git fetch origin "$BRANCH" --depth=1
+            if git show "origin/${BRANCH}:shard.yml" | cmp -s - shard.yml; then
+              SKIP="true"
+              echo "Open PR #${EXISTING_PR} already matches shard.yml; skipping rebuild and push."
+            fi
+          fi
+          echo "skip=$SKIP" >> "$GITHUB_OUTPUT"
+
+      - name: Install native dependencies (Linux)
+        if: steps.sync.outputs.changed == 'true' && steps.pr_state.outputs.skip != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake libogg-dev libvorbis-dev libmpg123-dev
+
+      - name: Install shards and verify build & specs
+        if: steps.sync.outputs.changed == 'true' && steps.pr_state.outputs.skip != 'true'
+        run: |
+          shards install
+          crystal spec -Dexecution_context
+          shards build --release -Dexecution_context
+          ./bin/geode --version
+
+      - name: Commit and push bump branch
+        if: steps.sync.outputs.changed == 'true' && steps.pr_state.outputs.skip != 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add shard.yml
+          git commit -m "${{ steps.sync.outputs.pr_title }}"
+          git push --force origin "$BRANCH"
+
+      - name: Create or update pull request
+        if: steps.sync.outputs.changed == 'true' && steps.pr_state.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_TITLE: ${{ steps.sync.outputs.pr_title }}
+          PR_BODY: ${{ steps.sync.outputs.pr_body }}
+          EXISTING_PR: ${{ steps.pr_state.outputs.existing_pr }}
+        run: |
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body "$PR_BODY"
+          else
+            gh pr create \
+              --base main \
+              --head "$BRANCH" \
+              --title "$PR_TITLE" \
+              --body "$PR_BODY"
+          fi
