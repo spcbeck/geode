@@ -1,4 +1,148 @@
+require "compress/zlib"
 require "../spec_helper"
+
+private def make_ase_chunk(chunk_type : UInt16, payload : Bytes) : Bytes
+  total = 6 + payload.size
+  io = IO::Memory.new(total)
+  io.write_bytes(total.to_u32, IO::ByteFormat::LittleEndian)
+  io.write_bytes(chunk_type, IO::ByteFormat::LittleEndian)
+  io.write(payload)
+  io.to_slice
+end
+
+private def write_ase_string(io : IO, str : String) : Nil
+  raw = str.to_slice
+  io.write_bytes(raw.size.to_u16, IO::ByteFormat::LittleEndian)
+  io.write(raw)
+end
+
+private def ase_rgba_block(w : Int32, h : Int32, r : UInt8, g : UInt8, b : UInt8, a : UInt8) : Bytes
+  buf = Bytes.new(w * h * 4)
+  (w * h).times do |i|
+    off = i * 4
+    buf[off] = r
+    buf[off + 1] = g
+    buf[off + 2] = b
+    buf[off + 3] = a
+  end
+  buf
+end
+
+private def ase_zlib(bytes : Bytes) : Bytes
+  buf = IO::Memory.new
+  Compress::Zlib::Writer.open(buf, &.write(bytes))
+  buf.to_slice
+end
+
+private def ase_layer_chunk(name : String, visible : Bool = true, layer_type : UInt16 = 0_u16, tileset_index : UInt32? = nil) : Bytes
+  io = IO::Memory.new
+  io.write_bytes(visible ? 0x01_u16 : 0x00_u16, IO::ByteFormat::LittleEndian)
+  io.write_bytes(layer_type, IO::ByteFormat::LittleEndian)
+  io.write_bytes(0_u16, IO::ByteFormat::LittleEndian)
+  io.write_bytes(0_u16, IO::ByteFormat::LittleEndian)
+  io.write_bytes(0_u16, IO::ByteFormat::LittleEndian)
+  io.write_bytes(0_u16, IO::ByteFormat::LittleEndian)
+  io.write_byte(255_u8)
+  io.write(Bytes.new(3, 0_u8))
+  write_ase_string(io, name)
+  if layer_type == 2_u16
+    io.write_bytes(tileset_index || 0_u32, IO::ByteFormat::LittleEndian)
+  end
+  make_ase_chunk(0x2004_u16, io.to_slice)
+end
+
+private def ase_cel_chunk(layer_idx : Int32, x : Int32, y : Int32, w : Int32, h : Int32, pixels : Bytes) : Bytes
+  io = IO::Memory.new
+  io.write_bytes(layer_idx.to_u16, IO::ByteFormat::LittleEndian)
+  io.write_bytes(x.to_i16, IO::ByteFormat::LittleEndian)
+  io.write_bytes(y.to_i16, IO::ByteFormat::LittleEndian)
+  io.write_byte(255_u8)
+  io.write_bytes(2_u16, IO::ByteFormat::LittleEndian)
+  io.write_bytes(0_i16, IO::ByteFormat::LittleEndian)
+  io.write(Bytes.new(5, 0_u8))
+  io.write_bytes(w.to_u16, IO::ByteFormat::LittleEndian)
+  io.write_bytes(h.to_u16, IO::ByteFormat::LittleEndian)
+  io.write(ase_zlib(pixels))
+  make_ase_chunk(0x2005_u16, io.to_slice)
+end
+
+private def ase_tags_chunk(tags : Array({String, Int32, Int32, UInt8, Int32})) : Bytes
+  io = IO::Memory.new
+  io.write_bytes(tags.size.to_u16, IO::ByteFormat::LittleEndian)
+  io.write(Bytes.new(8, 0_u8))
+  tags.each do |(name, from_f, to_f, dir, repeat)|
+    io.write_bytes(from_f.to_u16, IO::ByteFormat::LittleEndian)
+    io.write_bytes(to_f.to_u16, IO::ByteFormat::LittleEndian)
+    io.write_byte(dir)
+    io.write_bytes(repeat.to_u16, IO::ByteFormat::LittleEndian)
+    io.write(Bytes.new(10, 0_u8))
+    write_ase_string(io, name)
+  end
+  make_ase_chunk(0x2018_u16, io.to_slice)
+end
+
+private def ase_slice_chunk(name : String, bounds : Strata::Rect, center : Strata::Rect) : Bytes
+  io = IO::Memory.new
+  io.write_bytes(1_u32, IO::ByteFormat::LittleEndian)
+  io.write_bytes(0x01_u32, IO::ByteFormat::LittleEndian)
+  io.write_bytes(0_u32, IO::ByteFormat::LittleEndian)
+  write_ase_string(io, name)
+  io.write_bytes(0_u32, IO::ByteFormat::LittleEndian)
+  io.write_bytes(bounds.x.to_i32, IO::ByteFormat::LittleEndian)
+  io.write_bytes(bounds.y.to_i32, IO::ByteFormat::LittleEndian)
+  io.write_bytes(bounds.w.to_u32, IO::ByteFormat::LittleEndian)
+  io.write_bytes(bounds.h.to_u32, IO::ByteFormat::LittleEndian)
+  io.write_bytes(center.x.to_i32, IO::ByteFormat::LittleEndian)
+  io.write_bytes(center.y.to_i32, IO::ByteFormat::LittleEndian)
+  io.write_bytes(center.w.to_u32, IO::ByteFormat::LittleEndian)
+  io.write_bytes(center.h.to_u32, IO::ByteFormat::LittleEndian)
+  make_ase_chunk(0x2022_u16, io.to_slice)
+end
+
+private def ase_tileset_chunk(id : UInt32, name : String, count : Int32, tw : Int32, th : Int32, stacked : Bytes) : Bytes
+  io = IO::Memory.new
+  io.write_bytes(id, IO::ByteFormat::LittleEndian)
+  io.write_bytes(0x06_u32, IO::ByteFormat::LittleEndian)
+  io.write_bytes(count.to_u32, IO::ByteFormat::LittleEndian)
+  io.write_bytes(tw.to_u16, IO::ByteFormat::LittleEndian)
+  io.write_bytes(th.to_u16, IO::ByteFormat::LittleEndian)
+  io.write_bytes(1_i16, IO::ByteFormat::LittleEndian)
+  io.write(Bytes.new(14, 0_u8))
+  write_ase_string(io, name)
+  compressed = ase_zlib(stacked)
+  io.write_bytes(compressed.size.to_u32, IO::ByteFormat::LittleEndian)
+  io.write(compressed)
+  make_ase_chunk(0x2023_u16, io.to_slice)
+end
+
+private def write_aseprite_file(path : String, w : Int32, h : Int32, frames : Array({Int32, Array(Bytes)})) : Nil
+  frame_blobs = frames.map do |(dur_ms, chunks)|
+    fsize = 16 + chunks.sum(&.size)
+    fio = IO::Memory.new(fsize)
+    fio.write_bytes(fsize.to_u32, IO::ByteFormat::LittleEndian)
+    fio.write_bytes(0xF1FA_u16, IO::ByteFormat::LittleEndian)
+    fio.write_bytes(chunks.size.to_u16, IO::ByteFormat::LittleEndian)
+    fio.write_bytes(dur_ms.to_u16, IO::ByteFormat::LittleEndian)
+    fio.write(Bytes.new(2, 0_u8))
+    fio.write_bytes(chunks.size.to_u32, IO::ByteFormat::LittleEndian)
+    chunks.each { |chunk| fio.write(chunk) }
+    fio.to_slice
+  end
+
+  total = 128 + frame_blobs.sum(&.size)
+  io = IO::Memory.new(total)
+  io.write_bytes(total.to_u32, IO::ByteFormat::LittleEndian)
+  io.write_bytes(0xA5E0_u16, IO::ByteFormat::LittleEndian)
+  io.write_bytes(frames.size.to_u16, IO::ByteFormat::LittleEndian)
+  io.write_bytes(w.to_u16, IO::ByteFormat::LittleEndian)
+  io.write_bytes(h.to_u16, IO::ByteFormat::LittleEndian)
+  io.write_bytes(32_u16, IO::ByteFormat::LittleEndian)
+  io.write_bytes(0x03_u32, IO::ByteFormat::LittleEndian)
+  io.write_bytes(100_u16, IO::ByteFormat::LittleEndian)
+  io.write(Bytes.new(108, 0_u8))
+  frame_blobs.each { |blob| io.write(blob) }
+  File.write(path, io.to_slice)
+end
 
 describe "Geode Strata providers (strata.sprite & strata.atlas)" do
   it "discovers, cooks, checks, and inspects 2D sprites via strata.sprite" do
@@ -340,6 +484,445 @@ describe "Geode Strata providers (strata.sprite & strata.atlas)" do
       rules = diags.map(&.rule)
       rules.should contain("strata.max_pages")
       rules.should contain("strata.min_fill_ratio")
+    end
+  end
+
+  it "cooks .aseprite sprites with frame/layer selection and packs Aseprite tags/slices and group_by_dir atlases" do
+    with_temp_dir do |dir|
+      raw_sprite = File.join(dir, "raw", "single")
+      raw_hero = File.join(dir, "raw", "hero")
+      raw_ui = File.join(dir, "raw", "ui")
+      raw_groups = File.join(dir, "raw", "groups")
+      res_dir = File.join(dir, "game")
+      [raw_sprite, raw_hero, raw_ui, File.join(raw_groups, "icons"), File.join(raw_groups, "badges"), res_dir].each do |path|
+        FileUtils.mkdir_p(path)
+      end
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+      # Multi-frame .aseprite with selectable layer & frame
+      write_aseprite_file(
+        File.join(raw_sprite, "gem.aseprite"),
+        4,
+        4,
+        [
+          {
+            100,
+            [
+              ase_layer_chunk("base"),
+              ase_layer_chunk("fx"),
+              ase_cel_chunk(0, 0, 0, 4, 4, ase_rgba_block(4, 4, 200_u8, 20_u8, 20_u8, 255_u8)),
+            ],
+          },
+          {
+            100,
+            [
+              ase_cel_chunk(0, 0, 0, 4, 4, ase_rgba_block(4, 4, 20_u8, 40_u8, 240_u8, 255_u8)),
+              ase_cel_chunk(1, 0, 0, 4, 4, ase_rgba_block(4, 4, 20_u8, 240_u8, 20_u8, 255_u8)),
+            ],
+          },
+        ]
+      )
+
+      # Animated .aseprite with tags for strata.atlas
+      write_aseprite_file(
+        File.join(raw_hero, "knight.aseprite"),
+        8,
+        8,
+        [
+          {
+            100,
+            [
+              ase_layer_chunk("body"),
+              ase_tags_chunk([{"idle", 0, 1, 0_u8, 0}]),
+              ase_cel_chunk(0, 0, 0, 8, 8, ase_rgba_block(8, 8, 230_u8, 80_u8, 80_u8, 255_u8)),
+            ],
+          },
+          {
+            200,
+            [
+              ase_cel_chunk(0, 0, 0, 8, 8, ase_rgba_block(8, 8, 80_u8, 230_u8, 80_u8, 255_u8)),
+            ],
+          },
+        ]
+      )
+
+      # UI panel .aseprite with 9-patch Slice chunk
+      write_aseprite_file(
+        File.join(raw_ui, "panels.aseprite"),
+        16,
+        16,
+        [
+          {
+            100,
+            [
+              ase_layer_chunk("panel"),
+              ase_cel_chunk(0, 0, 0, 16, 16, ase_rgba_block(16, 16, 180_u8, 120_u8, 40_u8, 255_u8)),
+              ase_slice_chunk("button", Strata::Rect.new(1, 2, 12, 10), Strata::Rect.new(3, 3, 6, 4)),
+            ],
+          },
+        ]
+      )
+
+      # Grouped folders for group_by_dir
+      write_solid_png(File.join(raw_groups, "icons", "sword.png"), 8, 8, 0.9_f32, 0.2_f32, 0.2_f32)
+      write_solid_png(File.join(raw_groups, "badges", "star.png"), 8, 8, 0.9_f32, 0.8_f32, 0.2_f32)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        pipelines:
+          - name: gem_sprite
+            provider: strata.sprite
+            source: single
+            output: assets/sprites
+            options:
+              frame: 1
+              layers: ["base"]
+          - name: knight_atlas
+            provider: strata.atlas
+            source: hero
+            output: assets/knight
+            options:
+              name: knight
+              extrude: 1
+              bleed: false
+              emit_godot_sprite_frames: true
+          - name: ui_atlas
+            provider: strata.atlas
+            source: ui
+            output: assets/ui
+            options:
+              name: ui
+              trim: false
+              bleed: false
+              extract_slices: true
+              emit_godot_atlas: true
+          - name: grouped_atlases
+            provider: strata.atlas
+            source: groups
+            output: assets/groups
+            options:
+              group_by_dir: true
+              trim: false
+              bleed: false
+        YAML
+
+      cfg = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path)
+
+      sprite_prov = Geode::Providers::StrataSprite.new
+      s_unit = sprite_prov.discover(cfg.pipelines[0], ctx)[0]
+      s_out = sprite_prov.cook(s_unit, ctx)
+      cooked_gem = Luster.read(s_out.artifacts[0].path, color_space: Luster::ColorSpace::SRGB)
+      cooked_gem.pixel(0, 0)[2].should be_close(Luster::ColorSpace.srgb_u8_to_linear(240_u8), 0.01_f32)
+
+      atlas_prov = Geode::Providers::StrataAtlas.new
+      k_unit = atlas_prov.discover(cfg.pipelines[1], ctx)[0]
+      atlas_prov.cook(k_unit, ctx)
+      frames_tres = File.read(File.join(res_dir, "assets", "knight", "knight_frames.tres"))
+      frames_tres.should contain("\"name\": &\"idle\"")
+      frames_tres.should contain("\"duration\": 2.0")
+
+      ui_unit = atlas_prov.discover(cfg.pipelines[2], ctx)[0]
+      atlas_prov.cook(ui_unit, ctx)
+      sb_path = File.join(res_dir, "assets", "ui", "button_stylebox.tres")
+      File.file?(sb_path).should be_true
+      File.read(sb_path).should contain("texture_margin_left = 3.0")
+
+      grp_units = atlas_prov.discover(cfg.pipelines[3], ctx)
+      grp_units.size.should eq(2)
+      grp_units.each { |unit| atlas_prov.cook(unit, ctx) }
+      File.file?(File.join(res_dir, "assets", "groups", "badges", "badges_0.png")).should be_true
+      File.file?(File.join(res_dir, "assets", "groups", "icons", "icons_0.png")).should be_true
+    end
+  end
+
+  it "cooks embedded Aseprite and PNG tilesets via strata.tileset with Godot 4 merge and auto .import rules" do
+    with_temp_dir do |dir|
+      raw_tiles = File.join(dir, "raw", "tiles")
+      raw_raster = File.join(dir, "raw", "raster_tiles")
+      res_dir = File.join(dir, "game")
+      [raw_tiles, raw_raster, res_dir].each { |path| FileUtils.mkdir_p(path) }
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+      # Embedded 0x2023 Aseprite tileset (tile 0 empty, tiles 1 & 2 opaque)
+      t0 = ase_rgba_block(4, 4, 0_u8, 0_u8, 0_u8, 0_u8)
+      t1 = ase_rgba_block(4, 4, 220_u8, 40_u8, 40_u8, 255_u8)
+      t2 = ase_rgba_block(4, 4, 40_u8, 200_u8, 40_u8, 255_u8)
+      stacked = Bytes.new(t0.size + t1.size + t2.size)
+      t0.copy_to(stacked)
+      t1.copy_to(stacked + t0.size)
+      t2.copy_to(stacked + t0.size + t1.size)
+
+      write_aseprite_file(
+        File.join(raw_tiles, "cavern.aseprite"),
+        4,
+        4,
+        [
+          {
+            100,
+            [
+              ase_tileset_chunk(0_u32, "cavern", 3, 4, 4, stacked),
+              ase_layer_chunk("ground", layer_type: 2_u16, tileset_index: 0_u32),
+            ],
+          },
+        ]
+      )
+
+      # Raster 8x4 PNG sheet with two 4x4 tiles
+      sheet = Luster::Image.new(8, 4, Luster::ColorSpace::SRGB)
+      4.times do |y|
+        4.times do |x|
+          sheet.set_pixel(x, y, 0.9_f32, 0.2_f32, 0.2_f32, 1.0_f32)
+          sheet.set_pixel(4 + x, y, 0.2_f32, 0.2_f32, 0.9_f32, 1.0_f32)
+        end
+      end
+      Luster.write(File.join(raw_raster, "bricks.png"), sheet, format: Luster::Format::PNG)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        godot:
+          enforce_imports_on_build: true
+        pipelines:
+          - name: cavern_ts
+            provider: strata.tileset
+            source: tiles
+            output: assets/tilesets
+            options:
+              extrude: 1
+              bleed: false
+              emit_godot_tileset: true
+              emit_godot_atlas_source: true
+          - name: brick_ts
+            provider: strata.tileset
+            source: raster_tiles
+            output: assets/brick_ts
+            options:
+              tile_width: 4
+              tile_height: 4
+              extrude: 1
+              bleed: false
+              emit_godot_tileset: true
+        YAML
+
+      cfg = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path)
+      ts_prov = Geode::Providers::StrataTileSet.new
+
+      ase_unit = ts_prov.discover(cfg.pipelines[0], ctx)[0]
+      ase_out = ts_prov.cook(ase_unit, ctx)
+      ase_out.artifacts.map(&.kind).should contain("tileset")
+      ase_out.artifacts.map(&.kind).should contain("resource")
+
+      tres_path = File.join(res_dir, "assets", "tilesets", "cavern.tres")
+      File.file?(tres_path).should be_true
+      File.read(tres_path).should contain("margins = Vector2i(1, 1)")
+
+      # Inject hand-edited physics polygon into TileSet .tres and re-cook to verify preservation
+      File.write(tres_path, File.read(tres_path) + "0:0/0/physics_layer_0/polygon_0/points = PackedVector2Array(-2, -2, 2, -2, 2, 2, -2, 2)\n")
+      ts_prov.cook(ase_unit, ctx)
+      File.read(tres_path).should contain("0:0/0/physics_layer_0/polygon_0/points = PackedVector2Array")
+
+      rec = ts_prov.inspect(ase_unit, ctx)[0]
+      rec.category.should eq("tileset")
+      rec.meta["tile_count"].should eq("2")
+
+      raster_unit = ts_prov.discover(cfg.pipelines[1], ctx)[0]
+      ts_prov.cook(raster_unit, ctx)
+
+      # Verify Godot4 target generates 2d_ui import rules for strata.tileset
+      target = Geode::Targets::Godot4.new
+      img_path = File.join(res_dir, "assets", "tilesets", "cavern.png")
+      File.write("#{img_path}.import", "[remap]\nimporter=\"texture\"\n[params]\ncompress/mode=2\nmipmaps/generate=true\n")
+      target.enforce_imports(ctx)
+      File.read("#{img_path}.import").should contain("compress/mode=0")
+
+      # Undersized process/size_limit triggers is_atlas error
+      File.write("#{img_path}.import", "[remap]\nimporter=\"texture\"\n[params]\ncompress/mode=0\ncompress/normal_map=0\ndetect_3d/compress_to=0\nmipmaps/generate=false\nprocess/size_limit=4\n")
+      diags = ts_prov.check(ase_unit, ctx)
+      size_diag = diags.find { |diag| diag.rule == "godot4.2d_size_limit_downscale" }
+      size_diag.should_not be_nil
+      size_diag.not_nil!.error?.should be_true
+    end
+  end
+
+  it "resolves cache:// staging URIs, rasterizes SVGs with strata.svg, and runs a 2-wave SVG->Atlas HUD build" do
+    with_temp_dir do |dir|
+      raw_hud = File.join(dir, "raw", "hud_svg")
+      raw_direct = File.join(dir, "raw", "direct_svg")
+      res_dir = File.join(dir, "game")
+      [raw_hud, raw_direct, res_dir].each { |path| FileUtils.mkdir_p(path) }
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+      reticle_svg = <<-SVG
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+          <rect x="4" y="4" width="8" height="8" fill="#00e5ff"/>
+        </svg>
+        SVG
+      shield_svg = <<-SVG
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+          <circle cx="8" cy="8" r="5" fill="#ff9900"/>
+        </svg>
+        SVG
+      File.write(File.join(raw_hud, "reticle.svg"), reticle_svg)
+      File.write(File.join(raw_hud, "shield.svg"), shield_svg)
+      File.write(File.join(raw_direct, "emblem.svg"), reticle_svg)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        cache_dir: ./.geode-cache
+        pipelines:
+          - name: emblem_scaled
+            provider: strata.svg
+            source: direct_svg
+            output: assets/ui/direct
+            options:
+              scale: 2.0
+              bleed: true
+          - name: hud_svg
+            provider: strata.svg
+            source: hud_svg
+            output: cache://hud_png
+            options:
+              width: 32
+              height: 32
+          - name: hud_atlas
+            provider: strata.atlas
+            depends_on: [hud_svg]
+            source: cache://hud_png
+            output: assets/ui/hud
+            options:
+              name: hud
+              extrude: 2
+              bleed: false
+              emit_godot_atlas: true
+        YAML
+
+      cfg = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path)
+
+      # Verify cache:// URI resolution
+      ctx.resolve_output("cache://hud_png").should eq(File.expand_path(File.join(dir, ".geode-cache", "hud_png")))
+      ctx.resolve_pipeline_source(cfg.pipelines[2]).should eq(File.expand_path(File.join(dir, ".geode-cache", "hud_png")))
+
+      registry = Geode.default_registry
+      target = Geode::Targets::Godot4.new
+      cache = Geode::Engine::CacheStore.new(ctx.cache_dir)
+      plan = Geode::Engine::Planner.plan(ctx, registry, defer_dependent_waves: true)
+      report = Geode::Engine::Executor.run(plan, ctx, registry, target, cache)
+
+      report.failed_units.should eq(0)
+      report.total_units.should eq(4) # emblem + 2 hud SVGs + 1 atlas
+
+      # Direct scaled SVG preserved transparent corner and scaled 16x16 @ 2.0 -> 32x32
+      emblem_png = File.join(res_dir, "assets", "ui", "direct", "emblem.png")
+      File.file?(emblem_png).should be_true
+      emblem_img = Luster.read(emblem_png, color_space: Luster::ColorSpace::SRGB)
+      emblem_img.width.should eq(32)
+      emblem_img.height.should eq(32)
+      emblem_img.pixel(0, 0)[3].should be_close(0.0_f32, 0.01_f32)
+      emblem_img.pixel(16, 16)[3].should be_close(1.0_f32, 0.01_f32)
+
+      # Intermediate HUD PNGs staged strictly in .geode-cache/hud_png/ (not res://)
+      staged_reticle = File.join(dir, ".geode-cache", "hud_png", "reticle.png")
+      File.file?(staged_reticle).should be_true
+      File.exists?(File.join(res_dir, "hud_png")).should be_false
+
+      # Atlas + Godot .tres emitted cleanly in Wave 2
+      File.file?(File.join(res_dir, "assets", "ui", "hud", "hud_0.png")).should be_true
+      File.file?(File.join(res_dir, "assets", "ui", "hud", "reticle.tres")).should be_true
+      File.file?(File.join(res_dir, "assets", "ui", "hud", "shield.tres")).should be_true
+
+      # strata.svg#inspect skips cache:// outputs so VRAM isn't double-counted
+      svg_prov = registry.fetch("strata.svg")
+      hud_unit = svg_prov.discover(cfg.pipelines[1], ctx)[0]
+      svg_prov.inspect(hud_unit, ctx).should be_empty
+
+      # Godot4 enforces 2d_ui import rules on direct strata.svg output under res_root
+      File.write("#{emblem_png}.import", "[remap]\nimporter=\"texture\"\n[params]\ncompress/mode=2\nmipmaps/generate=true\n")
+      target.enforce_imports(ctx)
+      File.read("#{emblem_png}.import").should contain("compress/mode=0")
+
+      # Second Executor run hits cache completely
+      plan2 = Geode::Engine::Planner.plan(ctx, registry, defer_dependent_waves: true)
+      report2 = Geode::Engine::Executor.run(plan2, ctx, registry, target, cache)
+      report2.cooked_units.should eq(0)
+      report2.cached_units.should eq(4)
+    end
+  end
+
+  it "cooks UI cards and sprites with look-dev options via strata.sprite" do
+    with_temp_dir do |dir|
+      raw_dir = File.join(dir, "raw", "cards")
+      res_dir = File.join(dir, "game")
+      FileUtils.mkdir_p(raw_dir)
+      FileUtils.mkdir_p(res_dir)
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+      # 64x32 striped portrait
+      src = Luster::Image.new(64, 32, Luster::ColorSpace::SRGB)
+      (0...32).each do |y|
+        (0...64).each do |x|
+          val = (x % 8 < 4) ? 0.8_f32 : 0.4_f32
+          src.set_pixel(x, y, val, val * 0.7_f32, 0.3_f32, 1.0_f32)
+        end
+      end
+      Luster.write(File.join(raw_dir, "portrait.png"), src, format: Luster::Format::PNG)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        pipelines:
+          - name: card_portraits
+            provider: strata.sprite
+            source: cards
+            output: assets/ui/cards
+            options:
+              format: png
+              width: 32
+              height: 32
+              fit_mode: cover
+              sharpen_amount: 0.4
+              vignette: 0.25
+              corner_radius: 6
+              outline_width: 2
+              outline_color: "#ffffff"
+              shadow_offset_y: 2
+              shadow_blur: 2
+              shadow_color: "#00000080"
+        YAML
+
+      cfg = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path)
+      provider = Geode::Providers::StrataSprite.new
+
+      units = provider.discover(cfg.pipelines[0], ctx)
+      units.size.should eq(1)
+
+      outcome = provider.cook(units[0], ctx)
+      out_png = outcome.artifacts[0].path
+      File.file?(out_png).should be_true
+
+      cooked = Luster.read(out_png, color_space: Luster::ColorSpace::SRGB)
+      # 32x32 + 2px outline on each side -> 36x36 + shadow padding (blur_pad=6, offset_y=2 -> +12x, +4 top / +8 bottom)
+      cooked.width.should eq(48)
+      cooked.height.should eq(48)
+      cooked.pixel(0, 0)[3].should be_close(0.0_f32, 0.001_f32)
+      cooked.pixel(24, 22)[3].should be_close(1.0_f32, 0.001_f32)
     end
   end
 end

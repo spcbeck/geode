@@ -399,7 +399,8 @@ module Geode
         pattern_order = [] of String
 
         ctx.manifest.pipelines.each do |pipeline|
-          next unless pipeline.provider.in?("strata.sprite", "strata.atlas")
+          next unless pipeline.provider.in?("strata.sprite", "strata.atlas", "strata.tileset", "strata.svg")
+          next if pipeline.output.starts_with?("cache://")
           out_abs = File.expand_path(ctx.resolve_output(pipeline.output))
           rel = Providers::Helpers.relative_posix(out_abs, ctx.res_root)
           next if rel.starts_with?("..")
@@ -517,11 +518,12 @@ module Geode
         import_cfg : Facet::GodotImports::GodotImportConfigFile? = nil,
       ) : Nil
         strata_outputs = ctx.manifest.pipelines.compact_map do |pipeline|
-          next unless pipeline.provider.in?("strata.sprite", "strata.atlas")
+          next unless pipeline.provider.in?("strata.sprite", "strata.atlas", "strata.tileset", "strata.svg")
+          next if pipeline.output.starts_with?("cache://")
           {
             File.expand_path(ctx.resolve_output(pipeline.output)),
             pipeline.budget_bool("require_lossless") == true,
-            pipeline.provider == "strata.atlas",
+            pipeline.provider.in?("strata.atlas", "strata.tileset"),
             pipeline.option_bool("premultiply_alpha") == true,
           }
         end

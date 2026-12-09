@@ -1,6 +1,6 @@
 # Geode Provider Reference
 
-Geode includes eight built-in providers covering 3D/glTF, PBR textures, HDR skyboxes, audio, 2D sprites/atlases, and external CLI tools. Unknown `options` or `budgets` keys trigger `manifest.unknown_option` / `manifest.unknown_budget` diagnostics during `geode build` and `geode check` (validated against [`schemas/geode.schema.json`](../schemas/geode.schema.json)).
+Geode includes ten built-in providers covering 3D/glTF, PBR textures, HDR skyboxes, audio, 2D sprites/atlases/tilesets/SVG UI icons, and external CLI tools. Unknown `options` or `budgets` keys trigger `manifest.unknown_option` / `manifest.unknown_budget` diagnostics during `geode build` and `geode check` (validated against [`schemas/geode.schema.json`](../schemas/geode.schema.json)).
 
 ---
 
@@ -52,9 +52,9 @@ Geode includes eight built-in providers covering 3D/glTF, PBR textures, HDR skyb
 
 ---
 
-## 4. `chime.audio` (WAV / AIFF / FLAC / OGG Audio DSP)
+## 4. `chime.audio` (WAV / AIFF / FLAC / OGG / MP3 Audio DSP)
 
-* **Default `match`:** `["**/*.wav", "**/*.ogg", "**/*.flac", "**/*.aiff", "**/*.aif", "**/*.aifc"]`
+* **Default `match`:** `["**/*.wav", "**/*.wave", "**/*.ogg", "**/*.oga", "**/*.flac", "**/*.aiff", "**/*.aif", "**/*.aifc", "**/*.mp3"]`
 * **Outputs:** `<stem>.ogg`, `<stem>.wav`, or `<stem>.aiff`
 * **Telemetry:** Reports `audio_ram_bytes` (decoded PCM RAM) and `duration_sec` to `geode inspect`, `geode diff`, and project-wide `max_total_audio_ram` / `max_total_audio_duration` budgets.
 * **Duplicate detection:** Acoustic + exact PCM deduplication via `Chime::Deduplicator` when `budgets.forbid_duplicates: true`.
@@ -62,7 +62,7 @@ Geode includes eight built-in providers covering 3D/glTF, PBR textures, HDR skyb
 
 ### `options`
 * **Encoding & format:** `format`, `quality`, `bit_depth`, `mono`, `channels`, `auto_mono`, `sample_rate`, `dither`, `preserve_loop_markers`, `verify_encoded`
-* **DSP & normalization:** `highpass_hz`, `remove_dc`, `trim_silence`, `trim_threshold_db`, `trim_pad_ms`, `trim_fade_ms`, `fade_in_ms`, `fade_out_ms`, `loop_crossfade_ms`, `auto_loop_crossfade_ms`, `target_lufs`, `target_peak_db`, `ceiling_db`, `no_limiter`
+* **DSP & normalization:** `highpass_hz`, `remove_dc`, `trim_silence`, `trim_threshold_db`, `trim_pad_ms`, `trim_fade_ms`, `fade_in_ms`, `fade_out_ms`, `loop_crossfade_ms`, `auto_loop_crossfade_ms`, `target_lufs`, `target_peak_db`, `ceiling_db`, `no_limiter`, `true_peak_limit`, `auto_headroom`
 
 ### `budgets`
 `max_duration`, `min_duration`, `max_file_size`, `max_ram`, `sample_rate`, `channels`, `require_mono`, `max_peak_db`, `max_true_peak_dbtp`, `min_lufs`, `max_lufs`, `min_rms_db`, `max_rms_db`, `forbid_clipping`, `max_dc_offset`, `max_leading_silence_ms`, `max_trailing_silence_ms`, `forbid_fake_stereo`, `min_stereo_correlation`, `max_loop_seam_db`, `max_lra_lu`, `strict`
@@ -84,12 +84,12 @@ None.
 
 ## 5. `strata.sprite` (2D Sprites & UI Textures)
 
-* **Default `match`:** `["**/*.png", "**/*.webp", "**/*.jpg", "**/*.jpeg", "**/*.tga"]`
+* **Default `match`:** `["**/*.png", "**/*.webp", "**/*.jpg", "**/*.jpeg", "**/*.tga", "**/*.ase", "**/*.aseprite"]`
 * **Outputs:** Cooked 2D image files.
 * **Godot 4 `.import` handling:** Output directories automatically receive `2d_ui` import rules (`compress/mode=0`, `mipmaps/generate=false`, `compress/normal_map=0`) and are audited by `Strata::Godot::ImportAuditor` instead of `Luster`.
 
 ### `options`
-`format`, `quality`, `max_size`, `width`, `height`, `scale`, `filter`, `trim`, `alpha_threshold`, `bleed`, `bleed_radius`, `pot`, `pot_mode`, `margin`, `premultiply_alpha`
+`format`, `quality`, `max_size`, `width`, `height`, `scale`, `filter`, `fit_mode`, `trim`, `alpha_threshold`, `bleed`, `bleed_radius`, `pot`, `pot_mode`, `margin`, `premultiply_alpha`, `sharpen_amount`, `sharpen_radius`, `sharpen_threshold`, `vignette`, `vignette_softness`, `corner_radius`, `outline_width`, `outline_color`, `outline_expand`, `shadow_offset_x`, `shadow_offset_y`, `shadow_blur`, `shadow_color`, `shadow_expand`, `frame`, `layers`, `exclude_layers`, `include_hidden`
 
 ### `budgets`
 `max_width`, `max_height`, `min_width`, `min_height`, `max_size`, `max_file_size`, `max_ram`, `require_pot`, `require_even_dimensions`, `max_transparent_ratio`, `max_wasted_margin_ratio`, `forbid_unused_alpha`, `forbid_fully_transparent`, `forbid_semitransparent`, `require_lossless`, `strict`
@@ -98,15 +98,71 @@ None.
 
 ## 6. `strata.atlas` (MaxRects 2D Texture Atlases)
 
-* **Default `match`:** `["**/*.png", "**/*.webp", "**/*.jpg", "**/*.jpeg", "**/*.tga"]`
-* **Outputs:** `<name>_<page>.<ext>`, optional JSON atlas manifest (`emit_json`), Godot `AtlasTexture` `.tres` (`emit_godot_atlas`), and `SpriteFrames` `.tres` (`emit_godot_sprite_frames`).
+* **Default `match`:** `["**/*.png", "**/*.webp", "**/*.jpg", "**/*.jpeg", "**/*.tga", "**/*.ase", "**/*.aseprite"]`
+* **Outputs:** `<name>_<page>.<ext>`, optional JSON atlas manifest (`emit_json`), Godot `AtlasTexture` `.tres` (`emit_godot_atlas`), `SpriteFrames` `.tres` (`emit_godot_sprite_frames`), and `StyleBoxTexture` `.tres` (`nine_slice_config` / `extract_slices`).
 * **Godot 4 `.import` handling:** Automatically assigned `2d_ui` rules and audited by `Strata::Godot::ImportAuditor`.
 
 ### `options`
-`name`, `format`, `max_width`, `max_height`, `padding`, `extrude`, `trim`, `alpha_threshold`, `bleed`, `bleed_radius`, `pot`, `quality`, `emit_json`, `emit_godot_atlas`, `emit_godot_sprite_frames`, `godot_filter_clip`, `anim_config`, `nine_slice_config`, `preserve_subdirs`, `heuristic`, `compact`, `deduplicate`, `allow_rotation`, `clean_stale`, `debug_overlay`, `fps`, `tile_width`, `tile_height`, `columns`, `rows`, `sheet_margin`, `sheet_spacing`, `sheet_prefix`, `skip_empty`
+`name`, `format`, `max_width`, `max_height`, `padding`, `extrude`, `trim`, `alpha_threshold`, `bleed`, `bleed_radius`, `pot`, `quality`, `emit_json`, `emit_godot_atlas`, `emit_godot_sprite_frames`, `godot_filter_clip`, `anim_config`, `nine_slice_config`, `preserve_subdirs`, `group_by_dir`, `heuristic`, `compact`, `deduplicate`, `allow_rotation`, `clean_stale`, `debug_overlay`, `fps`, `tile_width`, `tile_height`, `columns`, `rows`, `sheet_margin`, `sheet_spacing`, `sheet_prefix`, `skip_empty`, `layers`, `exclude_layers`, `include_hidden`, `extract_slices`
 
 ### `budgets`
 `max_width`, `max_height`, `min_width`, `min_height`, `max_size`, `max_file_size`, `max_ram`, `require_pot`, `require_even_dimensions`, `require_lossless`, `forbid_fully_transparent`, `max_pages`, `min_fill_ratio`, `strict`
+
+---
+
+## 6b. `strata.tileset` (Extruded 2D & Aseprite TileSets)
+
+* **Default `match`:** `["**/*.png", "**/*.webp", "**/*.jpg", "**/*.jpeg", "**/*.tga", "**/*.ase", "**/*.aseprite"]`
+* **Outputs:** `<name>.<ext>` extruded tileset atlas, `<name>.json` manifest, and optional non-destructively merged Godot 4 `TileSet` (`<name>.tres`) / `TileSetAtlasSource` (`<name>_source.tres`).
+* **Godot 4 `.import` handling:** Automatically assigned `2d_ui` rules and audited by `Strata::Godot::ImportAuditor` with `is_atlas: true`.
+
+### `options`
+`name`, `mode`, `format`, `quality`, `tile_width`, `tile_height`, `columns`, `rows`, `sheet_margin`, `sheet_spacing`, `preserve_layout`, `skip_empty`, `extrude`, `padding`, `bleed`, `bleed_radius`, `alpha_threshold`, `pot`, `emit_json`, `emit_godot_tileset`, `emit_godot_atlas_source`, `merge_existing`, `prune_removed_tiles`, `debug_overlay`, `tileset_index`, `tileset_name`, `layers`, `exclude_layers`, `include_hidden`
+
+### `budgets`
+`max_width`, `max_height`, `min_width`, `min_height`, `max_size`, `max_file_size`, `max_ram`, `require_pot`, `require_even_dimensions`, `require_lossless`, `forbid_fully_transparent`, `strict`
+
+---
+
+## 6c. `strata.svg` (Vector HUD / UI Icons -> Raster & Atlas Staging)
+
+* **Default `match`:** `["**/*.svg"]`
+* **Backends (`backend`):** Auto-detects `resvg`, `rsvg-convert`, `magick`, or `inkscape` (prefer `resvg` for crisp anti-aliased UI icons).
+* **Outputs:** Rasterized 2D textures under `res_root`, or staged inside `.geode-cache/` when `output: cache://...` so downstream `strata.atlas` pipelines pack them into a single HUD atlas without cluttering `res://`.
+* **Godot 4 `.import` handling:** Outputs under `res_root` automatically receive `2d_ui` import rules (`compress/mode=0`, `mipmaps/generate=false`, `compress/normal_map=0`) and are audited by `Strata::Godot::ImportAuditor`; `cache://` staging outputs are skipped from `res://` import rules and `inspect` VRAM totals.
+
+### `options`
+`backend`, `width`, `height`, `scale`, `dpi`, `format`, `quality`, `trim`, `alpha_threshold`, `bleed`, `bleed_radius`, `pot`, `pot_mode`, `margin`, `premultiply_alpha`
+
+### `budgets`
+`max_width`, `max_height`, `min_width`, `min_height`, `max_size`, `max_file_size`, `max_ram`, `require_pot`, `require_even_dimensions`, `max_transparent_ratio`, `max_wasted_margin_ratio`, `forbid_unused_alpha`, `forbid_fully_transparent`, `forbid_semitransparent`, `require_lossless`, `strict`
+
+### Space-Game HUD 2-Wave Example (`strata.svg` -> `strata.atlas`)
+
+```yaml
+pipelines:
+  - name: hud_svg
+    provider: strata.svg
+    source: ui/svg_icons
+    output: cache://hud_icons_2x      # Stages PNGs inside .geode-cache/, keeps res:// clean
+    options:
+      width: 64
+      height: 64
+      bleed: true
+
+  - name: hud_atlas
+    provider: strata.atlas
+    depends_on: [hud_svg]
+    source: cache://hud_icons_2x      # Consumes Wave 1 staged PNGs
+    output: assets/ui/hud
+    options:
+      name: hud
+      extrude: 2
+      pot: true
+      emit_godot_atlas: true
+```
+
+*(Need custom rasterization flags not covered by `strata.svg`? Use the `exec` provider with `output: cache://...` and `cook_cmd: "resvg --width 64 --height 64 {input} {output}"` feeding the same downstream `strata.atlas` pipeline.)*
 
 ---
 

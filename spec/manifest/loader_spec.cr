@@ -256,6 +256,8 @@ describe Geode::Manifest::Loader do
       "chime.randomizer" => {"chimeRandomizerOptions", "chimeRandomizerBudgets"},
       "strata.sprite"    => {"strataSpriteOptions", "strataSpriteBudgets"},
       "strata.atlas"     => {"strataAtlasOptions", "strataAtlasBudgets"},
+      "strata.tileset"   => {"strataTileSetOptions", "strataTileSetBudgets"},
+      "strata.svg"       => {"strataSvgOptions", "strataSvgBudgets"},
       "exec"             => {"execOptions", "execBudgets"},
     }
 

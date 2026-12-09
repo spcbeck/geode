@@ -4,7 +4,7 @@ module Geode
   module Providers
     # Built-in MaxRects 2D sprite atlas packer backed in-process by the `strata` shard.
     class StrataAtlas < Provider
-      DEFAULT_GLOBS = ["**/*.png", "**/*.webp", "**/*.jpg", "**/*.jpeg", "**/*.tga"]
+      DEFAULT_GLOBS = ["**/*.png", "**/*.webp", "**/*.jpg", "**/*.jpeg", "**/*.tga", "**/*.ase", "**/*.aseprite"]
       IMAGE_EXTS    = Set{".png", ".webp", ".jpg", ".jpeg", ".tga"}
 
       KNOWN_OPTIONS = Set{
@@ -26,6 +26,7 @@ module Geode
         "godot_filter_clip",
         "anim_config",
         "preserve_subdirs",
+        "group_by_dir",
         "heuristic",
         "compact",
         "deduplicate",
@@ -42,6 +43,10 @@ module Geode
         "sheet_spacing",
         "sheet_prefix",
         "skip_empty",
+        "layers",
+        "exclude_layers",
+        "include_hidden",
+        "extract_slices",
       }
 
       KNOWN_BUDGETS = Set{
@@ -82,10 +87,59 @@ module Geode
         files = Helpers.collect_matching_files(source_path, DEFAULT_GLOBS, pipeline.match, pipeline.exclude)
         return [] of Core::WorkUnit if files.empty?
 
-        atlas_name = pipeline.option_string("name") || pipeline.name
-        out_dir = File.expand_path(ctx.resolve_output(pipeline.output))
+        out_base = File.expand_path(ctx.resolve_output(pipeline.output))
         out_fmt = Strata.parse_output_format(pipeline.option_string("format") || "png")
-        expected = [File.join(out_dir, "#{atlas_name}_0#{out_fmt.extension}")]
+
+        if pipeline.option_bool("group_by_dir") == true && Dir.exists?(source_path)
+          grouped = Hash(String, Array(String)).new { |hash, key| hash[key] = [] of String }
+          files.sort!.each do |path|
+            rel = Helpers.relative_posix(path, source_path)
+            top = rel.includes?('/') ? rel.split('/').first : ""
+            grouped[top] << path
+          end
+
+          units = [] of Core::WorkUnit
+          if root_files = grouped[""]?
+            atlas_name = pipeline.option_string("name") || pipeline.name
+            units << Core::WorkUnit.new(
+              id: "#{pipeline.name}:#{atlas_name}",
+              pipeline: pipeline,
+              provider_name: name,
+              inputs: root_files,
+              output_dir: out_base,
+              expected_outputs: [File.join(out_base, "#{atlas_name}_0#{out_fmt.extension}")],
+              depends_on_pipelines: pipeline.depends_on.dup,
+              meta: {
+                "atlas_name" => atlas_name,
+                "source_dir" => File.expand_path(source_path),
+              }
+            )
+          end
+
+          grouped.keys.reject(&.empty?).sort!.each do |sub|
+            sub_files = grouped[sub]
+            sub_out = File.expand_path(File.join(out_base, sub))
+            sub_src = File.expand_path(File.join(source_path, sub))
+            units << Core::WorkUnit.new(
+              id: "#{pipeline.name}:#{sub}",
+              pipeline: pipeline,
+              provider_name: name,
+              inputs: sub_files,
+              output_dir: sub_out,
+              expected_outputs: [File.join(sub_out, "#{sub}_0#{out_fmt.extension}")],
+              depends_on_pipelines: pipeline.depends_on.dup,
+              meta: {
+                "atlas_name" => sub,
+                "source_dir" => sub_src,
+              }
+            )
+          end
+
+          return units
+        end
+
+        atlas_name = pipeline.option_string("name") || pipeline.name
+        expected = [File.join(out_base, "#{atlas_name}_0#{out_fmt.extension}")]
 
         [
           Core::WorkUnit.new(
@@ -93,7 +147,7 @@ module Geode
             pipeline: pipeline,
             provider_name: name,
             inputs: files.sort!,
-            output_dir: out_dir,
+            output_dir: out_base,
             expected_outputs: expected,
             depends_on_pipelines: pipeline.depends_on.dup,
             meta: {
@@ -120,7 +174,22 @@ module Geode
         has_slice_opts = !(p.option_int("tile_width").nil? && p.option_int("tile_height").nil? &&
                            p.option_int("columns").nil? && p.option_int("rows").nil?)
 
-        result = if unit.inputs.size == 1 && has_slice_opts
+        only_layers = p.option_string_array("layers")
+        exclude_layers = p.option_string_array("exclude_layers")
+        include_hidden = p.option_bool("include_hidden") == true
+        extract_slices = p.option_bool("extract_slices") == true
+
+        result = if unit.inputs.size == 1 && Strata::Codec::Aseprite.aseprite_file?(unit.inputs[0])
+                   Strata::Atlas::Packer.pack_aseprite(
+                     unit.inputs[0],
+                     opts,
+                     only_layers: only_layers,
+                     exclude_layers: exclude_layers,
+                     include_hidden: include_hidden,
+                     extract_slices: extract_slices,
+                     prefix: p.option_string("sheet_prefix")
+                   )
+                 elsif unit.inputs.size == 1 && has_slice_opts
                    slice_opts = Strata::Transforms::Slice::SliceOptions.new(
                      tile_width: p.option_int("tile_width"),
                      tile_height: p.option_int("tile_height"),
@@ -135,17 +204,34 @@ module Geode
                  else
                    source_dir = unit.meta["source_dir"]
                    is_single = File.file?(source_dir)
-                   inputs = Strata::Parallel.map(unit.inputs, jobs: ctx.jobs) do |path|
+                   per_file = Strata::Parallel.map(unit.inputs, jobs: ctx.jobs) do |path|
                      stem = if is_single
                               File.basename(path, File.extname(path))
                             else
                               rel = Helpers.relative_posix(path, source_dir)
                               rel.sub(/\.[^.\/]+\z/, "")
                             end
-                     img = Luster.read(path, color_space: Luster::ColorSpace::SRGB)
-                     {stem, img}
+                     if Strata::Codec::Aseprite.aseprite_file?(path)
+                       doc = Strata::Codec::Aseprite.read(
+                         path,
+                         only_layers: only_layers,
+                         exclude_layers: exclude_layers,
+                         include_hidden: include_hidden
+                       )
+                       if doc.frames.size == 1
+                         [{stem, doc.frames[0].image}]
+                       else
+                         pad_w = Math.max(2, doc.frames.size.to_s.size)
+                         doc.frames.map_with_index do |frame, idx|
+                           {"#{stem}_#{idx.to_s.rjust(pad_w, '0')}", frame.image}
+                         end
+                       end
+                     else
+                       img = Luster.read(path, color_space: Luster::ColorSpace::SRGB)
+                       [{stem, img}]
+                     end
                    end
-                   Strata::Atlas::Packer.pack(inputs, opts)
+                   Strata::Atlas::Packer.pack(per_file.flatten, opts)
                  end
 
         artifacts = [] of Core::Artifact

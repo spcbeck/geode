@@ -46,16 +46,19 @@ module Geode
         @cache_dir = File.expand_path(@manifest.cache_dir, @base_dir)
       end
 
-      # Resolves a pipeline `source` path relative to `source_root` (or `res_root` when prefixed with `res://`).
+      # Resolves a pipeline `source` path relative to `source_root` (`res_root` for `res://`, `cache_dir` for `cache://`).
       def resolve_source(path : String) : String
         return File.expand_path(path.lchop("res://"), @res_root) if path.starts_with?("res://")
+        return File.expand_path(path.lchop("cache://"), @cache_dir) if path.starts_with?("cache://")
         File.expand_path(path, @source_root)
       end
 
       # Resolves a pipeline `source` path, falling back to `res_root` when the pipeline
       # depends on upstream waves and consumes cooked artifacts generated under `res_root`.
       def resolve_pipeline_source(pipeline : Manifest::PipelineEntry) : String
-        return resolve_source(pipeline.source) if pipeline.source.starts_with?("res://")
+        if pipeline.source.starts_with?("res://") || pipeline.source.starts_with?("cache://")
+          return resolve_source(pipeline.source)
+        end
 
         src_cand = resolve_source(pipeline.source)
         return src_cand if File.exists?(src_cand)
@@ -68,8 +71,9 @@ module Geode
         src_cand
       end
 
-      # Resolves a pipeline `output` path relative to `res_root`.
+      # Resolves a pipeline `output` path relative to `res_root` (or `cache_dir` when prefixed with `cache://`).
       def resolve_output(path : String) : String
+        return File.expand_path(path.lchop("cache://"), @cache_dir) if path.starts_with?("cache://")
         File.expand_path(path, @res_root)
       end
 

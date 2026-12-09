@@ -216,7 +216,7 @@
         "name": { "type": "string", "minLength": 1 },
         "provider": {
           "type": "string",
-          "enum": ["facet.3d", "luster.pbr", "luster.sky", "chime.audio", "chime.randomizer", "strata.sprite", "strata.atlas", "exec"]
+          "enum": ["facet.3d", "luster.pbr", "luster.sky", "chime.audio", "chime.randomizer", "strata.sprite", "strata.atlas", "strata.tileset", "strata.svg", "exec"]
         },
         "source": { "type": "string" },
         "output": { "type": "string" },
@@ -305,6 +305,24 @@
             "properties": {
               "options": { "$ref": "#/$defs/strataAtlasOptions" },
               "budgets": { "$ref": "#/$defs/strataAtlasBudgets" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "provider": { "const": "strata.tileset" } } },
+          "then": {
+            "properties": {
+              "options": { "$ref": "#/$defs/strataTileSetOptions" },
+              "budgets": { "$ref": "#/$defs/strataTileSetBudgets" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "provider": { "const": "strata.svg" } } },
+          "then": {
+            "properties": {
+              "options": { "$ref": "#/$defs/strataSvgOptions" },
+              "budgets": { "$ref": "#/$defs/strataSvgBudgets" }
             }
           }
         },
@@ -492,6 +510,8 @@
         "target_peak_db": { "type": ["number", "null"] },
         "ceiling_db": { "type": ["number", "null"] },
         "no_limiter": { "type": "boolean" },
+        "true_peak_limit": { "type": "boolean" },
+        "auto_headroom": { "type": "boolean" },
         "dither": { "type": "boolean" },
         "preserve_loop_markers": { "type": "boolean" },
         "verify_encoded": { "type": "boolean" }
@@ -552,6 +572,7 @@
         "height": { "type": ["integer", "null"] },
         "scale": { "type": ["number", "null"], "exclusiveMinimum": 0 },
         "filter": { "type": "string" },
+        "fit_mode": { "type": "string", "enum": ["stretch", "cover", "crop", "fill", "contain", "pad", "fit"] },
         "trim": { "type": "boolean" },
         "alpha_threshold": { "type": "number" },
         "bleed": { "type": "boolean" },
@@ -559,7 +580,25 @@
         "pot": { "type": "boolean" },
         "pot_mode": { "type": "string", "enum": ["stretch", "pad", "pad_center", "pad_top_left"] },
         "margin": { "type": "integer", "minimum": 0 },
-        "premultiply_alpha": { "type": "boolean" }
+        "premultiply_alpha": { "type": "boolean" },
+        "sharpen_amount": { "type": ["number", "null"], "minimum": 0 },
+        "sharpen_radius": { "type": "number", "exclusiveMinimum": 0 },
+        "sharpen_threshold": { "type": "number", "minimum": 0 },
+        "vignette": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "vignette_softness": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "corner_radius": { "type": ["number", "null"], "minimum": 0 },
+        "outline_width": { "type": "integer", "minimum": 0 },
+        "outline_color": { "type": "string" },
+        "outline_expand": { "type": "boolean" },
+        "shadow_offset_x": { "type": "integer" },
+        "shadow_offset_y": { "type": "integer" },
+        "shadow_blur": { "type": "number", "minimum": 0 },
+        "shadow_color": { "type": "string" },
+        "shadow_expand": { "type": "boolean" },
+        "frame": { "type": "integer", "minimum": 0 },
+        "layers": { "type": "array", "items": { "type": "string" } },
+        "exclude_layers": { "type": "array", "items": { "type": "string" } },
+        "include_hidden": { "type": "boolean" }
       }
     },
     "strataSpriteBudgets": {
@@ -606,6 +645,7 @@
         "godot_filter_clip": { "type": "boolean" },
         "anim_config": { "type": "string" },
         "preserve_subdirs": { "type": "boolean" },
+        "group_by_dir": { "type": "boolean" },
         "heuristic": { "type": "string", "enum": ["bssf", "blsf", "baf", "best"] },
         "compact": { "type": "boolean" },
         "deduplicate": { "type": "boolean" },
@@ -621,7 +661,11 @@
         "sheet_margin": { "type": "integer", "minimum": 0 },
         "sheet_spacing": { "type": "integer", "minimum": 0 },
         "sheet_prefix": { "type": "string" },
-        "skip_empty": { "type": "boolean" }
+        "skip_empty": { "type": "boolean" },
+        "layers": { "type": "array", "items": { "type": "string" } },
+        "exclude_layers": { "type": "array", "items": { "type": "string" } },
+        "include_hidden": { "type": "boolean" },
+        "extract_slices": { "type": "boolean" }
       }
     },
     "strataAtlasBudgets": {
@@ -641,6 +685,102 @@
         "forbid_fully_transparent": { "type": "boolean" },
         "max_pages": { "type": "integer", "minimum": 1 },
         "min_fill_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "strict": { "type": "boolean" }
+      }
+    },
+    "strataTileSetOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "mode": { "type": "string", "enum": ["sheet", "directory"] },
+        "format": { "type": "string" },
+        "quality": { "type": "integer" },
+        "tile_width": { "type": ["integer", "null"] },
+        "tile_height": { "type": ["integer", "null"] },
+        "columns": { "type": ["integer", "null"] },
+        "rows": { "type": ["integer", "null"] },
+        "sheet_margin": { "type": "integer", "minimum": 0 },
+        "sheet_spacing": { "type": "integer", "minimum": 0 },
+        "preserve_layout": { "type": "boolean" },
+        "skip_empty": { "type": "boolean" },
+        "extrude": { "type": "integer", "minimum": 0 },
+        "padding": { "type": "integer", "minimum": 0 },
+        "bleed": { "type": "boolean" },
+        "bleed_radius": { "type": "integer", "minimum": 0 },
+        "alpha_threshold": { "type": "number" },
+        "pot": { "type": "boolean" },
+        "emit_json": { "type": "boolean" },
+        "emit_godot_tileset": { "type": "boolean" },
+        "emit_godot_atlas_source": { "type": "boolean" },
+        "merge_existing": { "type": "boolean" },
+        "prune_removed_tiles": { "type": "boolean" },
+        "debug_overlay": { "type": "boolean" },
+        "tileset_index": { "type": ["integer", "null"] },
+        "tileset_name": { "type": ["string", "null"] },
+        "layers": { "type": "array", "items": { "type": "string" } },
+        "exclude_layers": { "type": "array", "items": { "type": "string" } },
+        "include_hidden": { "type": "boolean" }
+      }
+    },
+    "strataTileSetBudgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_width": { "type": "integer" },
+        "max_height": { "type": "integer" },
+        "min_width": { "type": "integer" },
+        "min_height": { "type": "integer" },
+        "max_size": { "type": "integer" },
+        "max_file_size": { "$ref": "#/$defs/byteSize" },
+        "max_ram": { "$ref": "#/$defs/byteSize" },
+        "require_pot": { "type": "boolean" },
+        "require_even_dimensions": { "type": "boolean" },
+        "require_lossless": { "type": "boolean" },
+        "forbid_fully_transparent": { "type": "boolean" },
+        "strict": { "type": "boolean" }
+      }
+    },
+    "strataSvgOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "backend": { "type": "string", "enum": ["auto", "resvg", "rsvg-convert", "magick", "inkscape"] },
+        "width": { "type": ["integer", "null"], "minimum": 1 },
+        "height": { "type": ["integer", "null"], "minimum": 1 },
+        "scale": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "dpi": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "format": { "type": "string" },
+        "quality": { "type": "integer" },
+        "trim": { "type": "boolean" },
+        "alpha_threshold": { "type": "number" },
+        "bleed": { "type": "boolean" },
+        "bleed_radius": { "type": "integer", "minimum": 0 },
+        "pot": { "type": "boolean" },
+        "pot_mode": { "type": "string", "enum": ["stretch", "pad", "pad_center", "pad_top_left"] },
+        "margin": { "type": "integer", "minimum": 0 },
+        "premultiply_alpha": { "type": "boolean" }
+      }
+    },
+    "strataSvgBudgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_width": { "type": "integer" },
+        "max_height": { "type": "integer" },
+        "min_width": { "type": "integer" },
+        "min_height": { "type": "integer" },
+        "max_size": { "type": "integer" },
+        "max_file_size": { "$ref": "#/$defs/byteSize" },
+        "max_ram": { "$ref": "#/$defs/byteSize" },
+        "require_pot": { "type": "boolean" },
+        "require_even_dimensions": { "type": "boolean" },
+        "max_transparent_ratio": { "type": "number" },
+        "max_wasted_margin_ratio": { "type": "number" },
+        "forbid_unused_alpha": { "type": "boolean" },
+        "forbid_fully_transparent": { "type": "boolean" },
+        "forbid_semitransparent": { "type": "boolean" },
+        "require_lossless": { "type": "boolean" },
         "strict": { "type": "boolean" }
       }
     },

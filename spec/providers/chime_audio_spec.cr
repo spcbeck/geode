@@ -140,4 +140,50 @@ describe Geode::Providers::ChimeAudio do
       Geode::CLI.run(["check", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(0)
     end
   end
+
+  it "discovers and transcodes MP3 inputs by default when mpg123 is enabled" do
+    {% unless flag?(:without_mpg123) %}
+      if lame_bin = Process.find_executable("lame")
+        with_temp_dir do |dir|
+          raw_sfx = File.join(dir, "raw", "sfx")
+          res_dir = File.join(dir, "game")
+          FileUtils.mkdir_p(raw_sfx)
+          FileUtils.mkdir_p(res_dir)
+          File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+          wav_tmp = File.join(dir, "tone.wav")
+          mp3_in = File.join(raw_sfx, "alert.mp3")
+          tone = Chime::AudioBuffer.sine(frames: 22050, sample_rate: 44100, channels: 2, frequency: 440.0, amplitude: 0.4_f32)
+          Chime.write(wav_tmp, tone, format: Chime::Format::WAV)
+          Process.run(lame_bin, ["--silent", wav_tmp, mp3_in]).success?.should be_true
+
+          manifest_path = File.join(dir, "geode.yml")
+          File.write(manifest_path, <<-YAML)
+            version: 1
+            target: godot4
+            source_root: ./raw
+            res_root: ./game
+            pipelines:
+              - name: sfx
+                provider: chime.audio
+                source: sfx
+                output: assets/audio/sfx
+                options:
+                  format: ogg
+                  target_lufs: -16.0
+                budgets:
+                  forbid_clipping: true
+            YAML
+
+          stdout_io = IO::Memory.new
+          stderr_io = IO::Memory.new
+          Geode::CLI.run(["build", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(0)
+          File.file?(File.join(res_dir, "assets", "audio", "sfx", "alert.ogg")).should be_true
+
+          stdout_io.clear
+          Geode::CLI.run(["check", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(0)
+        end
+      end
+    {% end %}
+  end
 end

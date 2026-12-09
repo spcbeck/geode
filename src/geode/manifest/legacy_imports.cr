@@ -115,6 +115,8 @@ module Geode
           set_opt_float(opts, "target_peak_db", entry.target_peak_db || defs.try(&.target_peak_db))
           set_opt_float(opts, "ceiling_db", entry.ceiling_db || defs.try(&.ceiling_db))
           set_opt_bool(opts, "no_limiter", pick_bool(entry.no_limiter?, defs.try(&.no_limiter?)))
+          set_opt_bool(opts, "true_peak_limit", pick_bool(entry.true_peak_limit?, defs.try(&.true_peak_limit?)))
+          set_opt_bool(opts, "auto_headroom", pick_bool(entry.auto_headroom?, defs.try(&.auto_headroom?)))
           set_opt_bool(opts, "dither", pick_bool(entry.dither?, defs.try(&.dither?)))
           set_opt_bool(opts, "preserve_loop_markers", pick_bool(entry.preserve_loop_markers?, defs.try(&.preserve_loop_markers?)))
           set_opt_bool(opts, "verify_encoded", pick_bool(entry.verify_encoded?, defs.try(&.verify_encoded?)))

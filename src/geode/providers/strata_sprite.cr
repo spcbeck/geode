@@ -4,7 +4,7 @@ module Geode
   module Providers
     # Built-in 2D sprite and UI texture cooker backed in-process by the `strata` shard.
     class StrataSprite < Provider
-      DEFAULT_GLOBS = ["**/*.png", "**/*.webp", "**/*.jpg", "**/*.jpeg", "**/*.tga"]
+      DEFAULT_GLOBS = ["**/*.png", "**/*.webp", "**/*.jpg", "**/*.jpeg", "**/*.tga", "**/*.ase", "**/*.aseprite"]
 
       KNOWN_OPTIONS = Set{
         "format",
@@ -14,6 +14,7 @@ module Geode
         "height",
         "scale",
         "filter",
+        "fit_mode",
         "trim",
         "alpha_threshold",
         "bleed",
@@ -22,6 +23,24 @@ module Geode
         "pot_mode",
         "margin",
         "premultiply_alpha",
+        "sharpen_amount",
+        "sharpen_radius",
+        "sharpen_threshold",
+        "vignette",
+        "vignette_softness",
+        "corner_radius",
+        "outline_width",
+        "outline_color",
+        "outline_expand",
+        "shadow_offset_x",
+        "shadow_offset_y",
+        "shadow_blur",
+        "shadow_color",
+        "shadow_expand",
+        "frame",
+        "layers",
+        "exclude_layers",
+        "include_hidden",
       }
 
       KNOWN_BUDGETS = Set{
@@ -95,9 +114,18 @@ module Geode
         started = Time.instant
         input_path = unit.inputs.first
         out_path = unit.meta["output_path"]
-        opts = build_cook_options(unit.pipeline)
+        p = unit.pipeline
+        opts = build_cook_options(p)
 
-        result = Strata::Cooker.cook_file(input_path, out_path, opts)
+        result = Strata::Cooker.cook_file(
+          input_path,
+          out_path,
+          opts,
+          frame: p.option_int("frame") || 0,
+          only_layers: p.option_string_array("layers"),
+          exclude_layers: p.option_string_array("exclude_layers"),
+          include_hidden: p.option_bool("include_hidden") == true
+        )
         artifact = Helpers.build_artifact(out_path, name, unit.pipeline.name, ctx, kind: "sprite")
         warnings = result.warnings.map do |msg|
           Core::Diagnostic.new(
@@ -171,6 +199,7 @@ module Geode
           height: pipeline.option_int("height"),
           scale: pipeline.option_float("scale"),
           filter: pipeline.option_string("filter") || "lanczos",
+          fit_mode: pipeline.option_string("fit_mode") || "stretch",
           trim: pipeline.option_bool("trim") == true,
           alpha_threshold: (pipeline.option_float("alpha_threshold") || 0.0).to_f32,
           bleed: pipeline.option_bool("bleed") == true,
@@ -178,7 +207,21 @@ module Geode
           pot: pipeline.option_bool("pot") == true,
           pot_mode: pipeline.option_string("pot_mode") || "stretch",
           margin: pipeline.option_int("margin") || 0,
-          premultiply_alpha: pipeline.option_bool("premultiply_alpha") == true
+          premultiply_alpha: pipeline.option_bool("premultiply_alpha") == true,
+          sharpen_amount: pipeline.option_float("sharpen_amount"),
+          sharpen_radius: pipeline.option_float("sharpen_radius") || 1.0,
+          sharpen_threshold: pipeline.option_float("sharpen_threshold") || 0.0,
+          vignette: pipeline.option_float("vignette"),
+          vignette_softness: pipeline.option_float("vignette_softness") || 0.5,
+          corner_radius: pipeline.option_float("corner_radius"),
+          outline_width: pipeline.option_int("outline_width") || 0,
+          outline_color: pipeline.option_string("outline_color") || "#000000ff",
+          outline_expand: pipeline.option_bool("outline_expand") != false,
+          shadow_offset_x: pipeline.option_int("shadow_offset_x") || 0,
+          shadow_offset_y: pipeline.option_int("shadow_offset_y") || 0,
+          shadow_blur: pipeline.option_float("shadow_blur") || 0.0,
+          shadow_color: pipeline.option_string("shadow_color") || "#00000080",
+          shadow_expand: pipeline.option_bool("shadow_expand") != false
         )
       end
 

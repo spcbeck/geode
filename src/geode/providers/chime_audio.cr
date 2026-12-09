@@ -4,7 +4,7 @@ module Geode
   module Providers
     # Built-in game audio cooker and validator backed in-process by the `chime` shard.
     class ChimeAudio < Provider
-      {% if flag?(:with_mpg123) %}
+      {% unless flag?(:without_mpg123) %}
         DEFAULT_GLOBS = ["**/*.wav", "**/*.wave", "**/*.ogg", "**/*.oga", "**/*.flac", "**/*.aiff", "**/*.aif", "**/*.aifc", "**/*.mp3"]
       {% else %}
         DEFAULT_GLOBS = ["**/*.wav", "**/*.wave", "**/*.ogg", "**/*.oga", "**/*.flac", "**/*.aiff", "**/*.aif", "**/*.aifc"]
@@ -32,6 +32,8 @@ module Geode
         "target_peak_db",
         "ceiling_db",
         "no_limiter",
+        "true_peak_limit",
+        "auto_headroom",
         "dither",
         "preserve_loop_markers",
         "verify_encoded",
@@ -234,6 +236,8 @@ module Geode
           target_lufs: pipeline.option_float("target_lufs"),
           target_peak_db: pipeline.option_float("target_peak_db"),
           ceiling_db: ceiling_db,
+          true_peak_limit: pipeline.option_bool("true_peak_limit").nil? ? true : (pipeline.option_bool("true_peak_limit") == true),
+          auto_headroom: pipeline.option_bool("auto_headroom").nil? ? true : (pipeline.option_bool("auto_headroom") == true),
           dither: pipeline.option_bool("dither") == true,
           preserve_loop_markers: pipeline.option_bool("preserve_loop_markers").nil? ? true : (pipeline.option_bool("preserve_loop_markers") == true),
           verify_encoded: pipeline.option_bool("verify_encoded").nil? ? true : (pipeline.option_bool("verify_encoded") == true)

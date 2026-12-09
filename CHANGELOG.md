@@ -4,6 +4,22 @@ All notable changes to `geode` are documented in this file.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-08
+
+### Added
+* **2D TileSets & SVG UI Icons (`strata.tileset` & `strata.svg`):**
+  * Added built-in `strata.tileset` (`Providers::StrataTileSet`) and `strata.svg` (`Providers::StrataSVG`) providers and `cache://` intermediate pipeline staging URIs.
+  * Added Aseprite layer/frame/slice options (`frame`, `layers`, `exclude_layers`, `include_hidden`, `extract_slices`) across `strata.sprite`, `strata.atlas`, and `strata.tileset`.
+* **Post-Downscale Look-Dev & Framing on `strata.sprite` (via `strata ~> 0.4.0`):**
+  * Added `fit_mode` (`stretch`, `cover`, `contain`), linear-light unsharp mask (`sharpen_amount`, `sharpen_radius`, `sharpen_threshold`), radial `vignette` / `vignette_softness`, `corner_radius`, `outline_*`, and `shadow_*` options with updated `schemas/geode.schema.json` and `docs/providers.md`.
+* **Audio Upgrades (`chime.audio`):**
+  * Enabled `true_peak_limit`, `auto_headroom`, and default `libmpg123` MP3 decoding support, along with updated CI/release workflows and Homebrew formula dependencies.
+
+## [0.4.2] - 2026-12-08
+
+### Fixed
+* Support inspecting lossy VP8 WebP imports via `luster ~> 0.5.2`.
+
 ## [0.4.1] - 2026-12-08
 
 ### Fixed

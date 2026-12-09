@@ -10,6 +10,7 @@ class Geode < Formula
   depends_on "crystal" => :build
   depends_on "libogg"
   depends_on "libvorbis"
+  depends_on "mpg123"
 
   def install
     system "shards", "install", "--production"

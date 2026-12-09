@@ -19,7 +19,7 @@ brew install --build-from-source ./packaging/homebrew/geode.rb
 ### Prerequisites (Build from source)
 
 - Crystal `>= 1.14.0` and a C/C++ toolchain + `cmake` (`facet` builds native extensions via `ext/build_all.sh` during `shards install`)
-- `libogg` and `libvorbis` development libraries (`chime` links against native Vorbis/Ogg for `.ogg` encoding/decoding)
+- `libogg`, `libvorbis`, and `libmpg123` development libraries (`chime` links against native Vorbis/Ogg for `.ogg` and `libmpg123` for `.mp3` decoding; pass `-Dwithout_mpg123` to build without `libmpg123`)
 
 ### Build from source
 
