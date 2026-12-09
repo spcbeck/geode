@@ -12,6 +12,11 @@ module Geode
         "filter",
         "normal_convention",
         "max_size",
+        "color_max_size",
+        "normal_max_size",
+        "orm_max_size",
+        "emissive_max_size",
+        "data_max_size",
         "quality",
         "bleed",
         "bleed_radius",
@@ -20,16 +25,13 @@ module Geode
         "mips",
         "pixel_format",
         "supercompression",
+        "ktx2_mode",
         "bit_depth",
+        "lossless",
+        "include_unmatched",
       }
 
-      KNOWN_BUDGETS = Set{
-        "vram_format",
-        "max_vram",
-        "max_size",
-        "require_pot",
-        "strict",
-      }
+      KNOWN_BUDGETS = LusterHelpers::LUSTER_BUDGETS
 
       def known_option_keys : Set(String)?
         KNOWN_OPTIONS
@@ -54,7 +56,8 @@ module Geode
         end
 
         recursive = pipeline.option_bool("recursive") == true
-        sets = Luster::PBR::Detector.discover_sets(source_dir, recursive: recursive)
+        include_unmatched = pipeline.option_bool("include_unmatched") == true
+        sets = Luster::PBR::Detector.discover_sets(source_dir, recursive: recursive, include_unmatched: include_unmatched)
         out_dir = File.expand_path(ctx.resolve_output(pipeline.output))
 
         sets.compact_map do |set|
@@ -65,7 +68,13 @@ module Geode
             next if exclude_globs.any? { |pat| Core::Units.glob_match?(pat, set.name) }
           end
 
-          meta = {"set_name" => set.name}
+          meta = {
+            "set_name"          => set.name,
+            "preserve_filename" => set.preserve_filename?.to_s,
+          }
+          unless set.shared_slots.empty?
+            meta["shared_slots"] = set.shared_slots.map(&.to_s).sort!.join(",")
+          end
           set.slots.each do |slot, path|
             meta["slot:#{slot}"] = path
           end
@@ -121,26 +130,9 @@ module Geode
         images = cooked_image_outputs(unit)
         return [] of Core::Diagnostic if images.empty?
 
-        vram_fmt_str = unit.pipeline.budget_string("vram_format") || ctx.manifest.budgets.try(&.vram_format) || "bc7"
-        vram_fmt = Luster::VramFormat.parse(vram_fmt_str)
-        max_vram = if val = unit.pipeline.budgets["max_vram"]?
-                     case raw = val.raw
-                     when Int64  then Core::Units.parse_bytes(raw)
-                     when String then Core::Units.parse_bytes(raw)
-                     end
-                   end
-
-        cfg = Luster::Checker::Config.new(
-          max_size: unit.pipeline.budget_int("max_size"),
-          require_pot: unit.pipeline.budget_bool("require_pot") == true,
-          max_vram_bytes: max_vram,
-          vram_format: vram_fmt,
-          target: ctx.manifest.target == "godot4" ? Luster::Target::Godot4 : nil,
-          strict: ctx.strict? || (unit.pipeline.budget_bool("strict") == true)
-        )
-
+        cfg = LusterHelpers.build_checker_config(unit.pipeline, ctx)
         report = Luster::Checker.run(images, cfg)
-        report.issues.map do |issue|
+        diagnostics = report.issues.map do |issue|
           sev = Core::Severity.parse(issue.severity.label)
           Core::Diagnostic.new(
             severity: sev,
@@ -151,6 +143,9 @@ module Geode
             message: issue.message
           )
         end
+
+        diagnostics.concat(LusterHelpers.check_extra_budgets(images, unit.pipeline, name, ctx))
+        diagnostics
       rescue ex : Luster::Error
         raise ProviderError.new("luster.pbr check failed for '#{unit.id}': #{ex.message}")
       end
@@ -204,7 +199,21 @@ module Geode
           slot_name = key.lchop("slot:")
           slots[Luster::PBR::Slot.parse(slot_name)] = path
         end
-        Luster::PBR::Set.new(name: set_name, slots: slots)
+
+        shared_slots = ::Set(Luster::PBR::Slot).new
+        if raw_shared = unit.meta["shared_slots"]?
+          raw_shared.split(',', remove_empty: true).each do |slot_name|
+            shared_slots << Luster::PBR::Slot.parse(slot_name)
+          end
+        end
+
+        preserve_filename = unit.meta["preserve_filename"]? == "true"
+        Luster::PBR::Set.new(
+          name: set_name,
+          slots: slots,
+          shared_slots: shared_slots,
+          preserve_filename: preserve_filename
+        )
       end
 
       private def build_cook_options(unit : Core::WorkUnit, ctx : Core::BuildContext) : Luster::PBR::CookOptions
@@ -230,12 +239,18 @@ module Geode
                     else
                       Luster::Codec::KTX2::Supercompression::None
                     end
+        ktx2_mode = p.option_string("ktx2_mode").try { |mode_str| Luster::Ktx2Mode.parse(mode_str) }
 
         Luster::PBR::CookOptions.new(
           output_dir: unit.output_dir,
           target: ctx.manifest.target == "godot4" ? Luster::Target::Godot4 : nil,
           res_root: ctx.res_root,
           max_size: p.option_int("max_size"),
+          color_max_size: p.option_int("color_max_size"),
+          normal_max_size: p.option_int("normal_max_size"),
+          orm_max_size: p.option_int("orm_max_size"),
+          emissive_max_size: p.option_int("emissive_max_size"),
+          data_max_size: p.option_int("data_max_size"),
           format: fmt,
           quality: p.option_int("quality") || 90,
           filter: filter,
@@ -249,7 +264,10 @@ module Geode
           mips: p.option_bool("mips") == true,
           pixel_format: pixel_fmt,
           supercompression: supercomp,
-          bit_depth: p.option_int("bit_depth") || 8
+          ktx2_mode: ktx2_mode,
+          bit_depth: p.option_int("bit_depth") || 8,
+          lossless: p.option_bool("lossless"),
+          include_unmatched: p.option_bool("include_unmatched") == true
         )
       end
 
@@ -257,6 +275,7 @@ module Geode
         set_name = unit.meta["set_name"]
         set_dir = File.dirname(File.join(unit.output_dir, "#{set_name}_probe"))
         return [] of String unless Dir.exists?(set_dir)
+
         fmt = if str = unit.pipeline.option_string("format")
                 Luster::Format.parse(str)
               else
@@ -264,10 +283,33 @@ module Geode
               end
         ext = fmt.extension
         base = File.basename(set_name)
-        {"_albedo", "_orm", "_normal", "_emissive"}.compact_map do |suffix|
+        found = Set(String).new
+
+        {"_albedo", "_orm", "_normal", "_emissive", "_data", ""}.each do |suffix|
           full = File.join(set_dir, "#{base}#{suffix}#{ext}")
-          File.file?(full) ? full : nil
+          found << File.expand_path(full) if File.file?(full)
         end
+
+        if raw_shared = unit.meta["shared_slots"]?
+          if raw_shared.includes?("Normal")
+            shared_norm = File.join(set_dir, "normal#{ext}")
+            found << File.expand_path(shared_norm) if File.file?(shared_norm)
+          end
+        end
+
+        unit.meta.each do |key, src_path|
+          next unless key.starts_with?("slot:")
+          src_base = File.basename(src_path)
+          src_stem = File.basename(src_path, File.extname(src_path))
+          [
+            File.join(set_dir, src_base),
+            File.join(set_dir, "#{src_stem}#{ext}"),
+          ].each do |cand|
+            found << File.expand_path(cand) if File.file?(cand)
+          end
+        end
+
+        found.to_a.sort!
       end
 
       private def project_vram_format(ctx : Core::BuildContext) : Luster::VramFormat

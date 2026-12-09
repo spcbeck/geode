@@ -1,9 +1,10 @@
 require "../spec_helper"
 
 describe Geode::Targets do
-  it "resolves godot4 and generic targets and rejects unknown targets" do
+  it "resolves godot4, generic, and web targets and rejects unknown targets" do
     Geode::Targets.resolve("godot4").name.should eq("godot4")
     Geode::Targets.resolve("generic").name.should eq("generic")
+    Geode::Targets.resolve("web").name.should eq("web")
 
     expect_raises(Geode::ConfigError, /Unsupported target/) do
       Geode::Targets.resolve("unity")

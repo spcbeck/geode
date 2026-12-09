@@ -46,6 +46,12 @@ module Geode
       getter audio_duration_before : Float64? = nil
       getter audio_duration_after : Float64? = nil
       getter audio_duration_delta : Float64? = nil
+      @[JSON::Field(emit_null: false)]
+      getter gzip_bytes_before : Int64? = nil
+      @[JSON::Field(emit_null: false)]
+      getter gzip_bytes_after : Int64? = nil
+      @[JSON::Field(emit_null: false)]
+      getter gzip_delta : Int64? = nil
 
       def initialize(
         @logical_path : String,
@@ -68,6 +74,9 @@ module Geode
         @audio_duration_before : Float64? = nil,
         @audio_duration_after : Float64? = nil,
         @audio_duration_delta : Float64? = nil,
+        @gzip_bytes_before : Int64? = nil,
+        @gzip_bytes_after : Int64? = nil,
+        @gzip_delta : Int64? = nil,
       )
       end
     end
@@ -101,6 +110,18 @@ module Geode
       getter audio_duration_before : Float64 = 0.0
       getter audio_duration_after : Float64 = 0.0
       getter audio_duration_delta : Float64 = 0.0
+      @[JSON::Field(emit_null: false)]
+      getter gzip_bytes_before : Int64? = nil
+      @[JSON::Field(emit_null: false)]
+      getter gzip_bytes_after : Int64? = nil
+      @[JSON::Field(emit_null: false)]
+      getter gzip_delta : Int64? = nil
+      getter extracted_texture_disk_before : Int64 = 0_i64
+      getter extracted_texture_disk_after : Int64 = 0_i64
+      getter extracted_texture_disk_delta : Int64 = 0_i64
+      getter estimated_pck_before : Int64 = 0_i64
+      getter estimated_pck_after : Int64 = 0_i64
+      getter estimated_pck_delta : Int64 = 0_i64
       getter? passed : Bool = true
       getter violations : Array(Core::Diagnostic) = [] of Core::Diagnostic
       getter deltas : Array(AssetDelta)
@@ -132,6 +153,15 @@ module Geode
         @audio_duration_before : Float64 = 0.0,
         @audio_duration_after : Float64 = 0.0,
         @audio_duration_delta : Float64 = 0.0,
+        @gzip_bytes_before : Int64? = nil,
+        @gzip_bytes_after : Int64? = nil,
+        @gzip_delta : Int64? = nil,
+        @extracted_texture_disk_before : Int64 = 0_i64,
+        @extracted_texture_disk_after : Int64 = 0_i64,
+        @extracted_texture_disk_delta : Int64 = 0_i64,
+        @estimated_pck_before : Int64 = 0_i64,
+        @estimated_pck_after : Int64 = 0_i64,
+        @estimated_pck_delta : Int64 = 0_i64,
         @passed : Bool = true,
         @violations : Array(Core::Diagnostic) = [] of Core::Diagnostic,
       )
@@ -186,7 +216,10 @@ module Geode
               audio_ram_delta: a.audio_ram_bytes,
               audio_duration_before: nil,
               audio_duration_after: a.duration_sec,
-              audio_duration_delta: a.duration_sec
+              audio_duration_delta: a.duration_sec,
+              gzip_bytes_before: nil,
+              gzip_bytes_after: a.gzip_bytes,
+              gzip_delta: a.gzip_bytes
             )
           elsif b && a.nil?
             removed += 1
@@ -210,7 +243,10 @@ module Geode
               audio_ram_delta: b.audio_ram_bytes.try { |bytes| -bytes },
               audio_duration_before: b.duration_sec,
               audio_duration_after: nil,
-              audio_duration_delta: b.duration_sec.try { |dur| -dur }
+              audio_duration_delta: b.duration_sec.try { |dur| -dur },
+              gzip_bytes_before: b.gzip_bytes,
+              gzip_bytes_after: nil,
+              gzip_delta: b.gzip_bytes.try { |gzip_sz| -gzip_sz }
             )
           elsif b && a
             d_delta = a.disk_bytes - b.disk_bytes
@@ -219,13 +255,15 @@ module Geode
             dc_delta = opt_diff_i32(b.draw_calls, a.draw_calls)
             ar_delta = opt_diff_i64(b.audio_ram_bytes, a.audio_ram_bytes)
             ad_delta = opt_diff_f64(b.duration_sec, a.duration_sec)
+            gz_delta = opt_diff_i64(b.gzip_bytes, a.gzip_bytes)
 
             is_changed = d_delta != 0 ||
                          v_delta != 0 ||
                          (t_delta && t_delta != 0) ||
                          (dc_delta && dc_delta != 0) ||
                          (ar_delta && ar_delta != 0) ||
-                         (ad_delta && ad_delta.abs > 1e-6)
+                         (ad_delta && ad_delta.abs > 1e-6) ||
+                         (gz_delta && gz_delta != 0)
             if is_changed
               changed += 1
               deltas << AssetDelta.new(
@@ -248,7 +286,10 @@ module Geode
                 audio_ram_delta: ar_delta,
                 audio_duration_before: b.duration_sec,
                 audio_duration_after: a.duration_sec,
-                audio_duration_delta: ad_delta
+                audio_duration_delta: ad_delta,
+                gzip_bytes_before: b.gzip_bytes,
+                gzip_bytes_after: a.gzip_bytes,
+                gzip_delta: gz_delta
               )
             else
               unchanged += 1
@@ -262,6 +303,9 @@ module Geode
         dc_delta = current.total_draw_calls - baseline.total_draw_calls
         audio_ram_delta = current.total_audio_ram_bytes - baseline.total_audio_ram_bytes
         audio_dur_delta = (current.total_audio_duration_sec - baseline.total_audio_duration_sec).round(4)
+        gzip_delta = opt_diff_i64(baseline.total_gzip_bytes, current.total_gzip_bytes)
+        ext_disk_delta = current.extracted_texture_disk_bytes - baseline.extracted_texture_disk_bytes
+        pck_delta = current.estimated_pck_bytes - baseline.estimated_pck_bytes
 
         violations = evaluate_thresholds(
           thresholds: thresholds,
@@ -300,6 +344,15 @@ module Geode
           audio_duration_before: baseline.total_audio_duration_sec,
           audio_duration_after: current.total_audio_duration_sec,
           audio_duration_delta: audio_dur_delta,
+          gzip_bytes_before: baseline.total_gzip_bytes,
+          gzip_bytes_after: current.total_gzip_bytes,
+          gzip_delta: gzip_delta,
+          extracted_texture_disk_before: baseline.extracted_texture_disk_bytes,
+          extracted_texture_disk_after: current.extracted_texture_disk_bytes,
+          extracted_texture_disk_delta: ext_disk_delta,
+          estimated_pck_before: baseline.estimated_pck_bytes,
+          estimated_pck_after: current.estimated_pck_bytes,
+          estimated_pck_delta: pck_delta,
           passed: violations.empty?,
           violations: violations,
           deltas: deltas

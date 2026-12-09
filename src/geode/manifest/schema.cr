@@ -30,6 +30,69 @@ module Geode
       end
     end
 
+    # Reusable pipeline template in `geode.yml` referenced via `extends:`.
+    class PipelineTemplate
+      include YAML::Serializable
+
+      property extends : String? = nil
+      property provider : String? = nil
+      property source : String? = nil
+      property output : String? = nil
+      property tags : Array(String)? = nil
+      property groups : Array(String)? = nil
+      property match : Array(String)? = nil
+      property exclude : Array(String)? = nil
+      property depends_on : Array(String)? = nil
+      property staging : Bool? = nil
+      property max_jobs : Int32? = nil
+      property pre_hooks : Array(String)? = nil
+      property post_hooks : Array(String)? = nil
+      property vars : Hash(String, String)? = nil
+      property options : Hash(String, YAML::Any) = {} of String => YAML::Any
+      property budgets : Hash(String, YAML::Any) = {} of String => YAML::Any
+
+      def initialize(
+        @extends : String? = nil,
+        @provider : String? = nil,
+        @source : String? = nil,
+        @output : String? = nil,
+        @tags : Array(String)? = nil,
+        @groups : Array(String)? = nil,
+        @match : Array(String)? = nil,
+        @exclude : Array(String)? = nil,
+        @depends_on : Array(String)? = nil,
+        @staging : Bool? = nil,
+        @max_jobs : Int32? = nil,
+        @pre_hooks : Array(String)? = nil,
+        @post_hooks : Array(String)? = nil,
+        @vars : Hash(String, String)? = nil,
+        @options : Hash(String, YAML::Any) = {} of String => YAML::Any,
+        @budgets : Hash(String, YAML::Any) = {} of String => YAML::Any,
+      )
+      end
+
+      def clone : PipelineTemplate
+        PipelineTemplate.new(
+          extends: @extends,
+          provider: @provider,
+          source: @source,
+          output: @output,
+          tags: @tags.try(&.dup),
+          groups: @groups.try(&.dup),
+          match: @match.try(&.dup),
+          exclude: @exclude.try(&.dup),
+          depends_on: @depends_on.try(&.dup),
+          staging: @staging,
+          max_jobs: @max_jobs,
+          pre_hooks: @pre_hooks.try(&.dup),
+          post_hooks: @post_hooks.try(&.dup),
+          vars: @vars.try(&.dup),
+          options: @options.dup,
+          budgets: @budgets.dup
+        )
+      end
+    end
+
     # Single asset-centric pipeline entry in `geode.yml`.
     class PipelineEntry
       include YAML::Serializable
@@ -38,9 +101,14 @@ module Geode
       property provider : String
       property source : String
       property output : String
+      property tags : Array(String) = [] of String
+      property groups : Array(String) = [] of String
+      property extends : String? = nil
+      property vars : Hash(String, String)? = nil
       property match : Array(String)? = nil
       property exclude : Array(String)? = nil
       property depends_on : Array(String) = [] of String
+      property staging : Bool? = nil
       property max_jobs : Int32? = nil
       property pre_hooks : Array(String) = [] of String
       property post_hooks : Array(String) = [] of String
@@ -58,9 +126,14 @@ module Geode
         @provider : String,
         @source : String,
         @output : String,
+        @tags : Array(String) = [] of String,
+        @groups : Array(String) = [] of String,
+        @extends : String? = nil,
+        @vars : Hash(String, String)? = nil,
         @match : Array(String)? = nil,
         @exclude : Array(String)? = nil,
         @depends_on : Array(String) = [] of String,
+        @staging : Bool? = nil,
         @max_jobs : Int32? = nil,
         @pre_hooks : Array(String) = [] of String,
         @post_hooks : Array(String) = [] of String,
@@ -69,15 +142,24 @@ module Geode
       )
       end
 
+      def all_tags : Array(String)
+        (@tags + @groups).uniq!
+      end
+
       def clone : PipelineEntry
         copy = PipelineEntry.new(
           name: @name,
           provider: @provider,
           source: @source,
           output: @output,
+          tags: @tags.dup,
+          groups: @groups.dup,
+          extends: @extends,
+          vars: @vars.try(&.dup),
           match: @match.try(&.dup),
           exclude: @exclude.try(&.dup),
           depends_on: @depends_on.dup,
+          staging: @staging,
           max_jobs: @max_jobs,
           pre_hooks: @pre_hooks.dup,
           post_hooks: @post_hooks.dup,
@@ -87,6 +169,11 @@ module Geode
         copy.wildcard_option_keys = @wildcard_option_keys.dup
         copy.wildcard_budget_keys = @wildcard_budget_keys.dup
         copy
+      end
+
+      def staging? : Bool
+        return @staging == true unless @staging.nil?
+        @output.starts_with?("cache://")
       end
 
       def option_string(key : String) : String?
@@ -209,6 +296,39 @@ module Geode
       end
     end
 
+    # Aggregate budget caps scoped to a single pack tag / group.
+    class TagBudget
+      include YAML::Serializable
+
+      property max_total_vram : String | Int64? = nil
+      property max_total_disk : String | Int64? = nil
+      property max_pck_estimate : String | Int64? = nil
+      property max_bundle_bytes : String | Int64? = nil
+      property max_total_audio_ram : String | Int64? = nil
+      property max_total_audio_duration : Float64 | Int64? = nil
+
+      def initialize(
+        @max_total_vram : String | Int64? = nil,
+        @max_total_disk : String | Int64? = nil,
+        @max_pck_estimate : String | Int64? = nil,
+        @max_bundle_bytes : String | Int64? = nil,
+        @max_total_audio_ram : String | Int64? = nil,
+        @max_total_audio_duration : Float64 | Int64? = nil,
+      )
+      end
+
+      def clone : TagBudget
+        TagBudget.new(
+          max_total_vram: @max_total_vram,
+          max_total_disk: @max_total_disk,
+          max_pck_estimate: @max_pck_estimate,
+          max_bundle_bytes: @max_bundle_bytes,
+          max_total_audio_ram: @max_total_audio_ram,
+          max_total_audio_duration: @max_total_audio_duration
+        )
+      end
+    end
+
     # Project-wide budget thresholds and cross-asset hygiene rules.
     class ProjectBudgets
       include YAML::Serializable
@@ -216,31 +336,52 @@ module Geode
       property vram_format : String? = nil
       property max_total_vram : String | Int64? = nil
       property max_total_disk : String | Int64? = nil
+      property max_pck_estimate : String | Int64? = nil
+      property max_bundle_bytes : String | Int64? = nil
       property max_total_audio_ram : String | Int64? = nil
       property max_total_audio_duration : Float64 | Int64? = nil
       property forbid_duplicates : Bool? = nil
+      property duplicate_mode : String? = nil
       property forbid_orphan_imports : Bool? = nil
+      property forbid_unused_assets : Bool? = nil
+      property by_tag : Hash(String, TagBudget)? = nil
 
       def initialize(
         @vram_format : String? = nil,
         @max_total_vram : String | Int64? = nil,
         @max_total_disk : String | Int64? = nil,
+        @max_pck_estimate : String | Int64? = nil,
+        @max_bundle_bytes : String | Int64? = nil,
         @max_total_audio_ram : String | Int64? = nil,
         @max_total_audio_duration : Float64 | Int64? = nil,
         @forbid_duplicates : Bool? = nil,
+        @duplicate_mode : String? = nil,
         @forbid_orphan_imports : Bool? = nil,
+        @forbid_unused_assets : Bool? = nil,
+        @by_tag : Hash(String, TagBudget)? = nil,
       )
       end
 
       def clone : ProjectBudgets
+        cloned_by_tag = @by_tag.try do |map|
+          cloned = {} of String => TagBudget
+          map.each { |k, v| cloned[k] = v.clone }
+          cloned
+        end
+
         ProjectBudgets.new(
           vram_format: @vram_format,
           max_total_vram: @max_total_vram,
           max_total_disk: @max_total_disk,
+          max_pck_estimate: @max_pck_estimate,
+          max_bundle_bytes: @max_bundle_bytes,
           max_total_audio_ram: @max_total_audio_ram,
           max_total_audio_duration: @max_total_audio_duration,
           forbid_duplicates: @forbid_duplicates,
-          forbid_orphan_imports: @forbid_orphan_imports
+          duplicate_mode: @duplicate_mode,
+          forbid_orphan_imports: @forbid_orphan_imports,
+          forbid_unused_assets: @forbid_unused_assets,
+          by_tag: cloned_by_tag
         )
       end
     end
@@ -311,6 +452,45 @@ module Geode
       end
     end
 
+    # Audio `.import` enforcement configuration mapping `Chime::Godot::ImportEnforcer::Options` and loop globs.
+    class GodotAudioImportRulesConfig
+      include YAML::Serializable
+
+      property loop_globs : Array(String)? = nil
+      property non_loop_globs : Array(String)? = nil
+      property large_wav_ram_threshold : String | Int64? = nil
+      property large_wav_compress_mode : Int32? = nil
+      property small_wav_compress_mode : Int32? = nil
+      property enforce_non_loop_off : Bool? = nil
+      property disable_godot_dsp : Bool? = nil
+      property sync_wav_loop_markers : Bool? = nil
+
+      def initialize(
+        @loop_globs : Array(String)? = nil,
+        @non_loop_globs : Array(String)? = nil,
+        @large_wav_ram_threshold : String | Int64? = nil,
+        @large_wav_compress_mode : Int32? = nil,
+        @small_wav_compress_mode : Int32? = nil,
+        @enforce_non_loop_off : Bool? = nil,
+        @disable_godot_dsp : Bool? = nil,
+        @sync_wav_loop_markers : Bool? = nil,
+      )
+      end
+
+      def clone : GodotAudioImportRulesConfig
+        GodotAudioImportRulesConfig.new(
+          loop_globs: @loop_globs.try(&.dup),
+          non_loop_globs: @non_loop_globs.try(&.dup),
+          large_wav_ram_threshold: @large_wav_ram_threshold,
+          large_wav_compress_mode: @large_wav_compress_mode,
+          small_wav_compress_mode: @small_wav_compress_mode,
+          enforce_non_loop_off: @enforce_non_loop_off,
+          disable_godot_dsp: @disable_godot_dsp,
+          sync_wav_loop_markers: @sync_wav_loop_markers
+        )
+      end
+    end
+
     # Godot 4 target policy settings in `geode.yml`.
     class GodotConfig
       include YAML::Serializable
@@ -322,6 +502,7 @@ module Geode
       property sync_glb_textures : Bool? = nil
       property import_config : String? = nil
       property import_rules : GodotImportRulesConfig? = nil
+      property audio_import_rules : GodotAudioImportRulesConfig? = nil
 
       def initialize(
         @enforce_imports_on_build : Bool? = nil,
@@ -331,6 +512,7 @@ module Geode
         @sync_glb_textures : Bool? = nil,
         @import_config : String? = nil,
         @import_rules : GodotImportRulesConfig? = nil,
+        @audio_import_rules : GodotAudioImportRulesConfig? = nil,
       )
       end
 
@@ -342,23 +524,63 @@ module Geode
           fail_unknown_imports: @fail_unknown_imports,
           sync_glb_textures: @sync_glb_textures,
           import_config: @import_config,
-          import_rules: @import_rules.try(&.clone)
+          import_rules: @import_rules.try(&.clone),
+          audio_import_rules: @audio_import_rules.try(&.clone)
         )
       end
     end
 
-    # Named build profile (`dev`, `release`, etc.) overriding pipelines, budgets, and Godot config.
+    # Web target settings in `geode.yml`.
+    class WebConfig
+      include YAML::Serializable
+
+      property emit_manifest : String? = nil
+      property content_hash_filenames : Bool? = nil
+      property warn_ogg_without_fallback : Bool? = nil
+      property max_wav_duration_sec : Float64 | Int64? = nil
+      property max_wav_bytes : String | Int64? = nil
+      property check_stale_files : Bool? = nil
+
+      def initialize(
+        @emit_manifest : String? = nil,
+        @content_hash_filenames : Bool? = nil,
+        @warn_ogg_without_fallback : Bool? = nil,
+        @max_wav_duration_sec : Float64 | Int64? = nil,
+        @max_wav_bytes : String | Int64? = nil,
+        @check_stale_files : Bool? = nil,
+      )
+      end
+
+      def clone : WebConfig
+        WebConfig.new(
+          emit_manifest: @emit_manifest,
+          content_hash_filenames: @content_hash_filenames,
+          warn_ogg_without_fallback: @warn_ogg_without_fallback,
+          max_wav_duration_sec: @max_wav_duration_sec,
+          max_wav_bytes: @max_wav_bytes,
+          check_stale_files: @check_stale_files
+        )
+      end
+    end
+
+    # Named build profile (`dev`, `release`, etc.) overriding pipelines, providers, tags, budgets, and Godot/Web config.
     class ProfileOverride
       include YAML::Serializable
 
       property pipelines : Hash(String, PipelineOverride) = {} of String => PipelineOverride
+      property providers : Hash(String, PipelineOverride) = {} of String => PipelineOverride
+      property tags : Hash(String, PipelineOverride) = {} of String => PipelineOverride
       property budgets : ProjectBudgets? = nil
       property godot : GodotConfig? = nil
+      property web : WebConfig? = nil
 
       def initialize(
         @pipelines : Hash(String, PipelineOverride) = {} of String => PipelineOverride,
+        @providers : Hash(String, PipelineOverride) = {} of String => PipelineOverride,
+        @tags : Hash(String, PipelineOverride) = {} of String => PipelineOverride,
         @budgets : ProjectBudgets? = nil,
         @godot : GodotConfig? = nil,
+        @web : WebConfig? = nil,
       )
       end
     end
@@ -374,10 +596,12 @@ module Geode
       property cache_dir : String = ".geode-cache"
       property snapshot_path : String? = nil
       property imports : LegacyImportsConfig? = nil
+      property templates : Hash(String, PipelineTemplate) = {} of String => PipelineTemplate
       property profiles : Hash(String, ProfileOverride) = {} of String => ProfileOverride
       property pipelines : Array(PipelineEntry) = [] of PipelineEntry
       property budgets : ProjectBudgets? = nil
       property godot : GodotConfig? = nil
+      property web : WebConfig? = nil
 
       @[YAML::Field(ignore: true)]
       property imported_facet_pipelines : Array(Facet::PipelineConfig::PipelineConfigFile) = [] of Facet::PipelineConfig::PipelineConfigFile
@@ -393,14 +617,19 @@ module Geode
         @cache_dir : String = ".geode-cache",
         @snapshot_path : String? = nil,
         @imports : LegacyImportsConfig? = nil,
+        @templates : Hash(String, PipelineTemplate) = {} of String => PipelineTemplate,
         @profiles : Hash(String, ProfileOverride) = {} of String => ProfileOverride,
         @pipelines : Array(PipelineEntry) = [] of PipelineEntry,
         @budgets : ProjectBudgets? = nil,
         @godot : GodotConfig? = nil,
+        @web : WebConfig? = nil,
       )
       end
 
       def clone : Config
+        cloned_templates = {} of String => PipelineTemplate
+        @templates.each { |k, v| cloned_templates[k] = v.clone }
+
         copy = Config.new(
           version: @version,
           target: @target,
@@ -409,10 +638,12 @@ module Geode
           cache_dir: @cache_dir,
           snapshot_path: @snapshot_path,
           imports: @imports.try(&.clone),
+          templates: cloned_templates,
           profiles: @profiles.dup,
           pipelines: @pipelines.map(&.clone),
           budgets: @budgets.try(&.clone),
-          godot: @godot.try(&.clone)
+          godot: @godot.try(&.clone),
+          web: @web.try(&.clone)
         )
         copy.imported_facet_pipelines = @imported_facet_pipelines.dup
         copy.imported_facet_budgets = @imported_facet_budgets.dup

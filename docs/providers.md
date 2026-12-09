@@ -55,13 +55,13 @@ Geode includes ten built-in providers covering 3D/glTF, PBR textures, HDR skybox
 ## 4. `chime.audio` (WAV / AIFF / FLAC / OGG / MP3 Audio DSP)
 
 * **Default `match`:** `["**/*.wav", "**/*.wave", "**/*.ogg", "**/*.oga", "**/*.flac", "**/*.aiff", "**/*.aif", "**/*.aifc", "**/*.mp3"]`
-* **Outputs:** `<stem>.ogg`, `<stem>.wav`, or `<stem>.aiff`
+* **Outputs:** `<stem>.ogg`, `<stem>.wav`, or `<stem>.aiff` (or multiple sibling files per source when `formats: ["ogg", "wav"]` is specified)
 * **Telemetry:** Reports `audio_ram_bytes` (decoded PCM RAM) and `duration_sec` to `geode inspect`, `geode diff`, and project-wide `max_total_audio_ram` / `max_total_audio_duration` budgets.
-* **Duplicate detection:** Acoustic + exact PCM deduplication via `Chime::Deduplicator` when `budgets.forbid_duplicates: true`.
+* **Duplicate detection:** Acoustic + exact PCM deduplication via `Chime::Deduplicator` when `budgets.forbid_duplicates: true`. (For `target: web`, same-stem codec siblings such as `clip.ogg` + `clip.mp3` are not flagged as duplicates.)
 * **Godot 4 `.import` handling:** Enforced by `Chime::Godot::ImportEnforcer` (syncs loop state, `smpl`/`LOOPSTART` offsets, large WAV compression mode, and disables double-processing) and audited by `Chime::Godot::ImportAuditor`.
 
 ### `options`
-* **Encoding & format:** `format`, `quality`, `bit_depth`, `mono`, `channels`, `auto_mono`, `sample_rate`, `dither`, `preserve_loop_markers`, `verify_encoded`
+* **Encoding & format:** `format`, `formats`, `quality`, `bit_depth`, `mono`, `channels`, `auto_mono`, `sample_rate`, `dither`, `preserve_loop_markers`, `verify_encoded`
 * **DSP & normalization:** `highpass_hz`, `remove_dc`, `trim_silence`, `trim_threshold_db`, `trim_pad_ms`, `trim_fade_ms`, `fade_in_ms`, `fade_out_ms`, `loop_crossfade_ms`, `auto_loop_crossfade_ms`, `target_lufs`, `target_peak_db`, `ceiling_db`, `no_limiter`, `true_peak_limit`, `auto_headroom`
 
 ### `budgets`
@@ -171,9 +171,42 @@ pipelines:
 * **Default `match`:** `["**/*"]`
 * **Template variables:** `{input}`, `{input_dir}`, `{stem}`, `{ext}`, `{output}`, `{output_dir}`, `{source_root}`, `{res_root}`, `{profile}` (all expanded with quote-context-aware POSIX shell escaping).
 * **JSON stdout contract:** Optional JSON object with `"outputs": [...]` and `"diagnostics": [{"severity": "warning|error", "path": "...", "rule": "...", "message": "..."}]`. Exit code `2` on `check_cmd` reports check failure.
+* **Auto-inspection & native budgets:** When `category` is `sprite`/`texture`/`atlas` (or output extension is `.png`/`.webp`/`.jpg`/`.tga`), `exec` automatically inspects via `Strata.inspect_file` (`width`, `height`, `vram_bytes`) and enforces `strata.sprite` `budgets:`. When `category` is `audio` (or output extension is `.wav`/`.ogg`/`.flac`/`.aiff`/`.mp3`/`.m4a`), `exec` automatically inspects via `Chime.inspect_file` (`audio_ram_bytes`, `duration_sec`) and enforces `chime.audio` `budgets:`. Both run alongside `options.check_cmd`.
 
 ### `options`
 `output_ext`, `cook_cmd`, `check_cmd`, `category`
 
 ### `budgets`
-None (`exec` pipelines validate via `options.check_cmd`).
+Supports all `strata.sprite` budgets (for sprite/image outputs) and all `chime.audio` budgets (for audio outputs).
+
+---
+
+## 8. Staging Pipelines (`cache://` and `staging: true`)
+
+Any pipeline whose `output` starts with `cache://` or sets `staging: true` on its manifest entry:
+* Still executes in topological wave order and runs its own per-pipeline `check` / `budgets:` rules on staged outputs.
+* Is excluded globally from `geode inspect` totals, `geode diff` snapshots, duplicate-audit texture directories, and project-wide `max_total_disk` / `max_total_vram` / `max_total_audio_ram` / `max_total_audio_duration` budgets so shipped payload metrics remain exact.
+
+---
+
+## 9. `target: web` (Browser / WebGL2 Games)
+
+Set `target: web` in `geode.yml` with an optional `web:` configuration block:
+
+```yaml
+target: web
+web:
+  emit_manifest: "assets_manifest.json"
+  content_hash_filenames: true
+  warn_ogg_without_fallback: true   # default true
+  max_wav_duration_sec: 3.0         # default 3.0
+  max_wav_bytes: "256KB"            # default 256KB
+  check_stale_files: true           # default false
+```
+
+* **Manifest & cache busting:** `emit_manifest` writes a JSON manifest under `res_root` mapping logical paths to cooked paths, `sha256`, `bytes`, `gzip_bytes`, `pipeline`, `provider`, and `kind` (excluding staging pipelines). Setting `content_hash_filenames: true` emits `<stem>.<8hex><ext>` copies and prunes superseded hashed siblings.
+* **Web diagnostics (`geode check`):**
+  * `web.ogg_without_fallback`: Warns on `.ogg`/`.oga` audio without a sibling `.mp3` or `.m4a` Safari/iOS fallback.
+  * `web.large_uncompressed_wav`: Warns on uncompressed `.wav` files exceeding `max_wav_duration_sec` or `max_wav_bytes`.
+  * `web.stale_cooked_file`: When `check_stale_files: true`, warns on unreferenced or stale cooked files in output directories.
+* **Transfer telemetry:** `geode inspect` and `geode diff` report `gzip_bytes` / `total_gzip_bytes` / `gzip_delta` when `target: web` is active.

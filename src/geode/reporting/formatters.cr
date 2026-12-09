@@ -24,6 +24,15 @@ module Geode
         io.puts "Geode inspect (#{snapshot.target}, profile=#{snapshot.profile || "default"})"
         io.puts "  assets:     #{snapshot.total_assets}"
         io.puts "  disk:       #{format_bytes(snapshot.total_disk_bytes)}"
+        if snapshot.extracted_texture_disk_bytes > 0 || snapshot.extracted_texture_vram_bytes > 0
+          io.puts "  extracted:  #{format_bytes(snapshot.extracted_texture_disk_bytes)} disk, #{format_bytes(snapshot.extracted_texture_vram_bytes)} vram (#{snapshot.vram_format})"
+        end
+        if snapshot.estimated_pck_bytes > 0
+          io.puts "  pck est:    #{format_bytes(snapshot.estimated_pck_bytes)}"
+        end
+        if total_gz = snapshot.total_gzip_bytes
+          io.puts "  gzip:       #{format_bytes(total_gz)}"
+        end
         io.puts "  vram (#{snapshot.vram_format}): #{format_bytes(snapshot.total_vram_bytes)}"
         io.puts "  triangles:  #{snapshot.total_triangles}"
         io.puts "  draw calls: #{snapshot.total_draw_calls}"
@@ -34,7 +43,12 @@ module Geode
         unless snapshot.by_pipeline.empty?
           io.puts "  pipelines:"
           snapshot.by_pipeline.each do |summary|
-            io.puts "    - #{summary.pipeline} [#{summary.provider}]: #{summary.asset_count} asset(s), disk #{format_bytes(summary.disk_bytes)}, vram #{format_bytes(summary.vram_bytes)}, tris #{summary.triangles}, dc #{summary.draw_calls}"
+            gz_part = if p_gzip = summary.gzip_bytes
+                        ", gzip #{format_bytes(p_gzip)}"
+                      else
+                        ""
+                      end
+            io.puts "    - #{summary.pipeline} [#{summary.provider}]: #{summary.asset_count} asset(s), disk #{format_bytes(summary.disk_bytes)}#{gz_part}, vram #{format_bytes(summary.vram_bytes)}, tris #{summary.triangles}, dc #{summary.draw_calls}"
           end
         end
       end
@@ -44,7 +58,8 @@ module Geode
         io.puts "Geode check #{status} (#{report.target}, profile=#{report.profile || "default"})"
         io.puts "  units:      #{report.units_checked} | assets: #{report.assets_inspected}"
         audio_part = report.total_audio_ram_bytes > 0 ? " | audio ram: #{format_bytes(report.total_audio_ram_bytes)}" : ""
-        io.puts "  disk:       #{format_bytes(report.total_disk_bytes)} | vram (#{report.vram_format}): #{format_bytes(report.total_vram_bytes)}#{audio_part}"
+        pck_part = report.estimated_pck_bytes > 0 ? " | pck est: #{format_bytes(report.estimated_pck_bytes)}" : ""
+        io.puts "  disk:       #{format_bytes(report.total_disk_bytes)} | vram (#{report.vram_format}): #{format_bytes(report.total_vram_bytes)}#{pck_part}#{audio_part}"
         io.puts "  issues:     #{report.error_count} error(s), #{report.warning_count} warning(s)"
         io.puts "  duration:   #{report.duration_ms.round(1)} ms"
 
@@ -59,6 +74,18 @@ module Geode
         io.puts "Geode diff vs #{report.baseline_label}"
         io.puts "  assets:     #{report.total_assets_before} -> #{report.total_assets_after} (+#{report.added_count} / -#{report.removed_count} / ~#{report.changed_count})"
         io.puts "  disk:       #{format_bytes(report.disk_bytes_before)} -> #{format_bytes(report.disk_bytes_after)} (#{format_signed_bytes(report.disk_delta)})"
+        if report.extracted_texture_disk_before > 0 || report.extracted_texture_disk_after > 0
+          io.puts "  extracted:  #{format_bytes(report.extracted_texture_disk_before)} -> #{format_bytes(report.extracted_texture_disk_after)} (#{format_signed_bytes(report.extracted_texture_disk_delta)})"
+        end
+        if report.estimated_pck_before > 0 || report.estimated_pck_after > 0
+          io.puts "  pck est:    #{format_bytes(report.estimated_pck_before)} -> #{format_bytes(report.estimated_pck_after)} (#{format_signed_bytes(report.estimated_pck_delta)})"
+        end
+        if report.gzip_bytes_before || report.gzip_bytes_after
+          gz_before = report.gzip_bytes_before || 0_i64
+          gz_after = report.gzip_bytes_after || 0_i64
+          gz_delta = report.gzip_delta || (gz_after - gz_before)
+          io.puts "  gzip:       #{format_bytes(gz_before)} -> #{format_bytes(gz_after)} (#{format_signed_bytes(gz_delta)})"
+        end
         io.puts "  vram:       #{format_bytes(report.vram_bytes_before)} -> #{format_bytes(report.vram_bytes_after)} (#{format_signed_bytes(report.vram_delta)})"
         io.puts "  triangles:  #{report.triangles_before} -> #{report.triangles_after} (#{report.triangles_delta >= 0 ? "+" : ""}#{report.triangles_delta})"
         io.puts "  draw calls: #{report.draw_calls_before} -> #{report.draw_calls_after} (#{report.draw_calls_delta >= 0 ? "+" : ""}#{report.draw_calls_delta})"
@@ -96,6 +123,22 @@ module Geode
           outcome.diagnostics.each do |diag|
             io.puts "  [#{diag.severity}] #{diag.rule} (#{diag.path}): #{diag.message}"
           end
+        end
+      end
+
+      def self.unused_audit_text(io : IO, report : UnusedAuditReport, dry_run : Bool) : Nil
+        mode = dry_run ? " (dry-run)" : ""
+        status = report.passed? ? "PASSED" : "FAILED"
+        io.puts "Geode audit-unused #{status}#{mode}"
+        io.puts "  glbs scanned:    #{report.glbs_scanned}"
+        io.puts "  files scanned:   #{report.reference_files_scanned}"
+        io.puts "  unused assets:   #{report.unused_assets.size} (#{format_bytes(report.reclaimable_bytes)} reclaimable)"
+        if report.pruned_files > 0
+          io.puts "  pruned files:    #{report.pruned_files} (#{format_bytes(report.bytes_freed)} freed)"
+        end
+
+        report.unused_assets.each do |item|
+          io.puts "  [unused] #{item.logical_path} (#{format_bytes(item.disk_bytes + item.imported_bytes)}, parent: #{item.parent_glb})"
         end
       end
     end

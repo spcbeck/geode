@@ -9,6 +9,12 @@ module Geode
         "max_height",
         "min_width",
         "min_height",
+        "exact_width",
+        "exact_height",
+        "exact_size",
+        "aspect_ratio",
+        "aspect_ratio_tolerance",
+        "aspect_tol",
         "max_size",
         "max_file_size",
         "max_ram",
@@ -76,12 +82,17 @@ module Geode
         ctx : Core::BuildContext,
       ) : Strata::Checker::Config
         expect_premult = pipeline.option_bool("premultiply_alpha") == true ? true : nil
+        aspect_tol = pipeline.budget_float("aspect_tol") || pipeline.budget_float("aspect_ratio_tolerance") || 0.01
+
         Strata::Checker::Config.new(
           max_width: pipeline.budget_int("max_width"),
           max_height: pipeline.budget_int("max_height"),
           min_width: pipeline.budget_int("min_width"),
           min_height: pipeline.budget_int("min_height"),
           max_size: pipeline.budget_int("max_size"),
+          exact_size: parse_checker_exact_size(pipeline.budgets["exact_size"]?),
+          aspect_ratio: parse_checker_aspect_ratio(pipeline.budgets["aspect_ratio"]?),
+          aspect_tolerance: aspect_tol,
           max_file_size: parse_optional_bytes(pipeline.budgets["max_file_size"]?),
           max_ram_bytes: parse_optional_bytes(pipeline.budgets["max_ram"]?),
           require_pot: pipeline.budget_bool("require_pot") == true,
@@ -92,16 +103,143 @@ module Geode
           forbid_fully_transparent: pipeline.budget_bool("forbid_fully_transparent") == true,
           forbid_semitransparent: pipeline.budget_bool("forbid_semitransparent") == true,
           require_lossless: pipeline.budget_bool("require_lossless") == true,
-          target: ctx.manifest.target,
+          target: ctx.manifest.target == "godot4" ? "godot4" : nil,
           strict: ctx.strict? || (pipeline.budget_bool("strict") == true),
           expect_premultiplied: expect_premult
         )
       end
 
+      def self.check_extra_budgets(
+        paths : Array(String),
+        pipeline : Manifest::PipelineEntry,
+        provider : String,
+        ctx : Core::BuildContext,
+      ) : Array(Core::Diagnostic)
+        diagnostics = [] of Core::Diagnostic
+        exact_w = pipeline.budget_int("exact_width")
+        exact_h = pipeline.budget_int("exact_height")
+        req_lossless = pipeline.budget_bool("require_lossless") == true
+
+        return diagnostics if exact_w.nil? && exact_h.nil? && !req_lossless
+
+        paths.each do |path|
+          next unless File.file?(path)
+          info = Luster.inspect_file(path)
+
+          if ew = exact_w
+            if info.width != ew
+              diagnostics << Core::Diagnostic.new(
+                severity: Core::Severity::Error,
+                provider: provider,
+                pipeline: pipeline.name,
+                path: path,
+                rule: "strata.exact_width",
+                message: "Width #{info.width}px does not match exact_width #{ew}px"
+              )
+            end
+          end
+
+          if eh = exact_h
+            if info.height != eh
+              diagnostics << Core::Diagnostic.new(
+                severity: Core::Severity::Error,
+                provider: provider,
+                pipeline: pipeline.name,
+                path: path,
+                rule: "strata.exact_height",
+                message: "Height #{info.height}px does not match exact_height #{eh}px"
+              )
+            end
+          end
+
+          if req_lossless && !info.lossless?
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: provider,
+              pipeline: pipeline.name,
+              path: path,
+              rule: "strata.require_lossless",
+              message: "Image '#{File.basename(path)}' uses lossy #{info.format.label} encoding while require_lossless is true"
+            )
+          end
+        end
+
+        diagnostics
+      end
+
+      def self.parse_checker_exact_size(val : YAML::Any?) : Strata::Checker::ExactSize?
+        return unless val
+        case raw = val.raw
+        when Int64
+          raise ConfigError.new("exact_size must be positive (got #{raw})") if raw <= 0
+          n = raw.to_i32
+          Strata::Checker::ExactSize.new(n, n)
+        when String
+          str = raw.strip.downcase.tr("×", "x")
+          if str.includes?('x')
+            Strata::Checker::ExactSize.parse(str)
+          elsif n = str.to_i32?
+            raise ConfigError.new("exact_size must be positive (got '#{raw}')") if n <= 0
+            Strata::Checker::ExactSize.new(n, n)
+          else
+            raise ConfigError.new("Invalid exact_size '#{raw}' (expected N or WxH)")
+          end
+        else
+          raise ConfigError.new("Invalid exact_size value (expected integer or WxH string)")
+        end
+      end
+
+      def self.parse_checker_aspect_ratio(val : YAML::Any?) : Strata::Checker::AspectRatio?
+        return unless val
+        case raw = val.raw
+        when Int64
+          raise ConfigError.new("aspect_ratio must be > 0 (got #{raw})") if raw <= 0
+          Strata::Checker::AspectRatio.new(raw.to_f64, 1.0, "#{raw}:1")
+        when Float64
+          raise ConfigError.new("aspect_ratio must be > 0 (got #{raw})") if !raw.finite? || raw <= 0.0
+          Strata::Checker::AspectRatio.new(raw, 1.0, "#{raw}:1")
+        when String
+          str = raw.strip
+          if str.includes?('/') && !str.includes?(':')
+            parts = str.split('/')
+            raise ConfigError.new("Invalid aspect_ratio '#{raw}'") unless parts.size == 2
+            w = parts[0].strip.to_f64? || raise ConfigError.new("Invalid aspect_ratio '#{raw}'")
+            h = parts[1].strip.to_f64? || raise ConfigError.new("Invalid aspect_ratio '#{raw}'")
+            raise ConfigError.new("aspect_ratio must be > 0 (got '#{raw}')") if w <= 0.0 || h <= 0.0
+            Strata::Checker::AspectRatio.new(w, h, "#{parts[0].strip}:#{parts[1].strip}")
+          elsif str.includes?(':')
+            Strata::Checker::AspectRatio.parse(str)
+          elsif f = str.to_f64?
+            raise ConfigError.new("aspect_ratio must be > 0 (got '#{raw}')") if !f.finite? || f <= 0.0
+            Strata::Checker::AspectRatio.new(f, 1.0, "#{str}:1")
+          else
+            raise ConfigError.new("Invalid aspect_ratio '#{raw}' (expected W:H or positive number)")
+          end
+        else
+          raise ConfigError.new("Invalid aspect_ratio value")
+        end
+      end
+
+      def self.sidecar_file_hash(rel_path : String?, ctx : Core::BuildContext) : String
+        return "" if rel_path.nil? || rel_path.empty?
+        abs = rel_path.starts_with?("res://") ? File.expand_path(rel_path.lchop("res://"), ctx.res_root) : File.expand_path(rel_path, ctx.base_dir)
+        File.file?(abs) ? Engine::CacheStore.hash_file(abs) : "missing"
+      end
+
       def self.build_cook_options(
         pipeline : Manifest::PipelineEntry,
+        ctx : Core::BuildContext? = nil,
         include_resize : Bool = true,
       ) : Strata::CookOptions
+        overlay_rel = pipeline.option_string("overlay_path")
+        overlay_abs = if overlay_rel && !overlay_rel.empty?
+                        if ctx
+                          overlay_rel.starts_with?("res://") ? File.expand_path(overlay_rel.lchop("res://"), ctx.res_root) : File.expand_path(overlay_rel, ctx.base_dir)
+                        else
+                          overlay_rel
+                        end
+                      end
+
         Strata::CookOptions.new(
           format: Strata.parse_output_format(pipeline.option_string("format") || "png"),
           quality: pipeline.option_int("quality") || 90,
@@ -134,7 +272,11 @@ module Geode
           shadow_color: pipeline.option_string("shadow_color") || "#00000080",
           shadow_expand: pipeline.option_bool("shadow_expand") != false,
           quantize_colors: pipeline.option_int("quantize_colors"),
-          dither: pipeline.option_bool("dither") != false
+          dither: pipeline.option_bool("dither") != false,
+          lossless: pipeline.option_bool("lossless") == true,
+          overlay_path: overlay_abs,
+          overlay_fit: pipeline.option_string("overlay_fit") || "stretch",
+          strip_opaque_alpha: pipeline.option_bool("strip_opaque_alpha") == true
         )
       end
 
@@ -145,6 +287,7 @@ module Geode
         quality : Int32,
         quantize_colors : Int32? = nil,
         dither : Bool = true,
+        lossless : Bool = false,
       ) : Nil
         Strata::Util.write_image_atomic(
           path,
@@ -152,7 +295,8 @@ module Geode
           format,
           quality,
           quantize_colors: quantize_colors,
-          dither: dither
+          dither: dither,
+          lossless: lossless
         )
       end
     end

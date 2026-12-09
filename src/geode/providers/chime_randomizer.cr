@@ -12,9 +12,17 @@ module Geode
         "random_volume_offset_db",
         "streams_weight",
         "min_group_size",
+        "group_suffix_regex",
+        "weights",
+        "preserve_subdirs",
+        "output_suffix",
       }
 
-      KNOWN_BUDGETS = Set(String).new
+      KNOWN_BUDGETS = Set{
+        "min_streams",
+        "max_streams",
+        "strict",
+      }
 
       def known_option_keys : Set(String)?
         KNOWN_OPTIONS
@@ -37,11 +45,53 @@ module Geode
         return [] of Core::WorkUnit if files.empty?
 
         min_group = pipeline.option_int("min_group_size") || 2
-        groups = Chime::Godot::RandomizerEmitter.detect_groups(files, min_group_size: min_group)
+        group_suffix_regex = pipeline.option_string("group_suffix_regex")
+        preserve_subdirs = pipeline.option_bool("preserve_subdirs") == true
+        out_suffix = pipeline.option_string("output_suffix") || ""
         out_dir = File.expand_path(ctx.resolve_output(pipeline.output))
 
+        if preserve_subdirs
+          source_root = File.expand_path(ctx.resolve_pipeline_source(pipeline))
+          by_subdir = Hash(String, Array(String)).new { |hash, key| hash[key] = [] of String }
+          files.each do |file_path|
+            rel = File.file?(source_root) ? File.basename(file_path) : Helpers.relative_posix(file_path, source_root)
+            rel_dir = (rel.starts_with?("..") || File.dirname(rel) == ".") ? "" : File.dirname(rel)
+            by_subdir[rel_dir] << file_path
+          end
+
+          units = [] of Core::WorkUnit
+          by_subdir.keys.sort!.each do |rel_dir|
+            groups = Chime::Godot::RandomizerEmitter.detect_groups(
+              by_subdir[rel_dir],
+              min_group_size: min_group,
+              group_suffix_regex: group_suffix_regex
+            )
+            unit_out_dir = rel_dir.empty? ? out_dir : File.expand_path(File.join(out_dir, rel_dir))
+            groups.each do |prefix, paths|
+              rel_prefix = rel_dir.empty? ? prefix : "#{rel_dir}/#{prefix}"
+              tres_path = File.expand_path(File.join(unit_out_dir, "#{prefix}#{out_suffix}.tres"))
+              units << Core::WorkUnit.new(
+                id: "#{pipeline.name}:#{rel_prefix}",
+                pipeline: pipeline,
+                provider_name: name,
+                inputs: paths,
+                output_dir: unit_out_dir,
+                expected_outputs: [tres_path],
+                depends_on_pipelines: pipeline.depends_on.dup,
+                meta: {"prefix" => prefix, "output_path" => tres_path}
+              )
+            end
+          end
+          return units
+        end
+
+        groups = Chime::Godot::RandomizerEmitter.detect_groups(
+          files,
+          min_group_size: min_group,
+          group_suffix_regex: group_suffix_regex
+        )
         groups.map do |prefix, paths|
-          tres_path = File.expand_path(File.join(out_dir, "#{prefix}.tres"))
+          tres_path = File.expand_path(File.join(out_dir, "#{prefix}#{out_suffix}.tres"))
           Core::WorkUnit.new(
             id: "#{pipeline.name}:#{prefix}",
             pipeline: pipeline,
@@ -65,8 +115,9 @@ module Geode
         started = Time.instant
         out_path = unit.meta["output_path"]
         opts = build_randomizer_options(unit.pipeline)
+        weights = parse_weights(unit.pipeline)
 
-        Chime::Godot::RandomizerEmitter.write(out_path, unit.inputs, ctx.res_root, opts)
+        Chime::Godot::RandomizerEmitter.write(out_path, unit.inputs, ctx.res_root, opts, weights: weights)
         artifact = Helpers.build_artifact(out_path, name, unit.pipeline.name, ctx, kind: "godot_resource")
 
         elapsed = (Time.instant - started).total_milliseconds
@@ -114,6 +165,32 @@ module Geode
             end
           end
         end
+
+        stream_count = referenced.empty? ? unit.inputs.size : referenced.size
+        if min_s = unit.pipeline.budget_int("min_streams")
+          if stream_count < min_s
+            diags << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: name,
+              pipeline: unit.pipeline.name,
+              path: out_path,
+              rule: "chime.randomizer.min_streams",
+              message: "AudioStreamRandomizer '#{out_path}' has #{stream_count} stream(s), below min_streams #{min_s}"
+            )
+          end
+        end
+        if max_s = unit.pipeline.budget_int("max_streams")
+          if stream_count > max_s
+            diags << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: name,
+              pipeline: unit.pipeline.name,
+              path: out_path,
+              rule: "chime.randomizer.max_streams",
+              message: "AudioStreamRandomizer '#{out_path}' has #{stream_count} stream(s), exceeds max_streams #{max_s}"
+            )
+          end
+        end
         diags
       end
 
@@ -153,7 +230,11 @@ module Geode
             dep_src = ctx.resolve_pipeline_source(dep)
             next unless File.exists?(dep_src)
             dep_out = File.expand_path(ctx.resolve_output(dep.output))
-            dep_fmt = Chime::Format.parse(dep.option_string("format") || "ogg")
+            dep_fmts = if list = dep.option_string_array("formats")
+                         list.empty? ? [Chime::Format.parse(dep.option_string("format") || "ogg")] : list.map { |lbl| Chime::Format.parse(lbl) }
+                       else
+                         [Chime::Format.parse(dep.option_string("format") || "ogg")]
+                       end
             raw_files = Helpers.collect_matching_files(dep_src, ChimeAudio::DEFAULT_GLOBS, dep.match, dep.exclude)
 
             raw_files.each do |raw_path|
@@ -161,9 +242,11 @@ module Geode
               rel_dir = File.dirname(rel_path)
               unit_out_dir = rel_dir == "." ? dep_out : File.join(dep_out, rel_dir)
               stem = File.basename(raw_path, File.extname(raw_path))
-              cooked_path = File.expand_path(File.join(unit_out_dir, "#{stem}#{dep_fmt.extension}"))
-              if cooked_path == target_dir || cooked_path.starts_with?(target_dir + File::SEPARATOR)
-                predicted << cooked_path
+              dep_fmts.each do |dep_fmt|
+                cooked_path = File.expand_path(File.join(unit_out_dir, "#{stem}#{dep_fmt.extension}"))
+                if cooked_path == target_dir || cooked_path.starts_with?(target_dir + File::SEPARATOR)
+                  predicted << cooked_path
+                end
               end
             end
           end
@@ -177,6 +260,20 @@ module Geode
         raise ProviderError.new("Source path does not exist: #{cand}")
       end
 
+      private def parse_weights(pipeline : Manifest::PipelineEntry) : Array(Float64)?
+        val = pipeline.options["weights"]?
+        return unless val
+        raw = val.raw
+        unless raw.is_a?(Array)
+          raise ConfigError.new("Pipeline '#{pipeline.name}' options.weights must be an array of numbers")
+        end
+
+        raw.map do |item|
+          item.as_f? || item.as_i?.try(&.to_f64) ||
+            raise ConfigError.new("Pipeline '#{pipeline.name}' options.weights entries must be numeric")
+        end
+      end
+
       private def build_randomizer_options(pipeline : Manifest::PipelineEntry) : Chime::Godot::RandomizerEmitter::Options
         mode_str = pipeline.option_string("playback_mode")
         mode = mode_str ? Chime::Godot::RandomizerEmitter::PlaybackMode.parse(mode_str) : Chime::Godot::RandomizerEmitter::PlaybackMode::RandomNoRepeats
@@ -184,13 +281,17 @@ module Geode
         vol_db = pipeline.option_float("random_volume_offset_db") || 0.0
         weight = pipeline.option_float("streams_weight") || 1.0
         min_group = pipeline.option_int("min_group_size") || 2
+        group_suffix_regex = pipeline.option_string("group_suffix_regex")
+        output_suffix = pipeline.option_string("output_suffix") || ""
 
         Chime::Godot::RandomizerEmitter::Options.new(
           playback_mode: mode,
           random_pitch: pitch,
           random_volume_offset_db: vol_db,
           streams_weight: weight,
-          min_group_size: min_group
+          min_group_size: min_group,
+          group_suffix_regex: group_suffix_regex,
+          output_suffix: output_suffix
         )
       end
     end

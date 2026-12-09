@@ -4,7 +4,7 @@ require "option_parser"
 module Geode
   # Command-line interface and command router for `geode`.
   module CLI
-    COMMANDS = %w[init build check inspect diff watch imports clean]
+    COMMANDS = %w[init build check inspect diff watch imports audit-unused clean]
 
     def self.run(args : Array(String), stdout : IO = STDOUT, stderr : IO = STDERR) : Int32
       manifest_path = "geode.yml"
@@ -50,14 +50,15 @@ module Geode
       cmd_args = remaining[1..]
 
       case cmd
-      when "init"    then handle_init(cmd_args, manifest_path, stdout, stderr)
-      when "build"   then handle_build(cmd_args, manifest_path, stdout, stderr)
-      when "check"   then handle_check(cmd_args, manifest_path, stdout, stderr)
-      when "inspect" then handle_inspect(cmd_args, manifest_path, stdout, stderr)
-      when "diff"    then handle_diff(cmd_args, manifest_path, stdout, stderr)
-      when "watch"   then handle_watch(cmd_args, manifest_path, stdout, stderr)
-      when "imports" then handle_imports(cmd_args, manifest_path, stdout, stderr)
-      when "clean"   then handle_clean(cmd_args, manifest_path, stdout, stderr)
+      when "init"         then handle_init(cmd_args, manifest_path, stdout, stderr)
+      when "build"        then handle_build(cmd_args, manifest_path, stdout, stderr)
+      when "check"        then handle_check(cmd_args, manifest_path, stdout, stderr)
+      when "inspect"      then handle_inspect(cmd_args, manifest_path, stdout, stderr)
+      when "diff"         then handle_diff(cmd_args, manifest_path, stdout, stderr)
+      when "watch"        then handle_watch(cmd_args, manifest_path, stdout, stderr)
+      when "imports"      then handle_imports(cmd_args, manifest_path, stdout, stderr)
+      when "audit-unused" then handle_audit_unused(cmd_args, manifest_path, stdout, stderr)
+      when "clean"        then handle_clean(cmd_args, manifest_path, stdout, stderr)
       else
         stderr.puts "Unknown command '#{cmd}'. Run 'geode --help' for usage."
         1
@@ -88,9 +89,10 @@ module Geode
           check     Validate per-asset, aggregate VRAM/disk, duplicate, and target budgets
           inspect   Summarize cooked asset metrics across all pipelines
           diff      Compare current cooked state against a saved snapshot or git ref
-          watch     Watch source_root and geode.yml for incremental re-cooking
-          imports   Enforce, check, or prune Godot 4 .import and .godot/imported/ files
-          clean     Clear .geode-cache/ and/or prune stale cooked outputs
+          watch         Watch source_root and geode.yml for incremental re-cooking
+          imports       Enforce, check, or prune Godot 4 .import and .godot/imported/ files
+          audit-unused  Detect or prune unreferenced extracted GLB textures in Godot 4 projects
+          clean         Clear .geode-cache/ and/or prune stale cooked outputs
 
         Run 'geode <command> --help' for command-specific options.
         HELP
@@ -140,7 +142,10 @@ module Geode
     private def self.handle_build(args : Array(String), manifest_path : String, stdout : IO, stderr : IO) : Int32
       profile : String? = nil
       only_raw = [] of String
+      tags_raw = [] of String
       include_deps = false
+      output_root : String? = nil
+      cow = false
       force = false
       dry_run = false
       keep_going = false
@@ -154,7 +159,11 @@ module Geode
         opts.banner = "Usage: geode build [options]"
         opts.on("--profile NAME", "Build profile defined in geode.yml") { |v| profile = v }
         opts.on("--only NAMES", "Comma-separated pipeline names to run") { |v| only_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
-        opts.on("--include-deps", "Also include transitive depends_on pipelines for --only") { include_deps = true }
+        opts.on("--tag NAMES", "Comma-separated pipeline tags to run") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--group NAMES", "Alias for --tag") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--include-deps", "Also include transitive depends_on pipelines for --only/--tag") { include_deps = true }
+        opts.on("--output-root PATH", "Stage cooked outputs into an alternate target root directory") { |v| output_root = v }
+        opts.on("--cow", "CoW-clone res_root into --output-root before cooking (macOS APFS / Linux reflink)") { cow = true }
         opts.on("--force", "Bypass cache and re-cook all matching assets") { force = true }
         opts.on("--dry-run", "Resolve manifest and print DAG plan without executing") { dry_run = true }
         opts.on("--keep-going", "Continue cooking independent units after a failure") { keep_going = true }
@@ -167,6 +176,7 @@ module Geode
       parser.parse(args)
       return 0 if help_requested
       raise ConfigError.new("Cannot specify both --verbose and --quiet") if verbose && quiet
+      raise ConfigError.new("--cow requires --output-root PATH") if cow && output_root.nil?
 
       verbosity = if verbose
                     Core::Verbosity::Verbose
@@ -179,7 +189,16 @@ module Geode
       config = Geode.load_manifest(manifest_path, profile: profile)
       registry = Geode.default_registry
       Manifest::Loader.validate_providers!(config, registry)
-      only_set = resolve_only_set(config, only_raw, include_deps: include_deps)
+      only_set = resolve_pipeline_selection(config, only_raw, tags_raw, include_deps: include_deps)
+
+      if cow && !dry_run
+        if out_root = output_root
+          base_dir = File.dirname(File.expand_path(manifest_path))
+          origin_res = File.expand_path(config.res_root, base_dir)
+          Engine::Stager.stage_cow(origin_res, out_root)
+        end
+      end
+
       ctx = Core::BuildContext.new(
         manifest: config,
         manifest_path: manifest_path,
@@ -189,7 +208,9 @@ module Geode
         force: force,
         dry_run: dry_run,
         keep_going: keep_going,
-        verbosity: verbosity
+        verbosity: verbosity,
+        output_root: output_root,
+        cow_staged: cow
       )
 
       if dry_run
@@ -228,7 +249,9 @@ module Geode
     private def self.handle_check(args : Array(String), manifest_path : String, stdout : IO, stderr : IO) : Int32
       profile : String? = nil
       only_raw = [] of String
+      tags_raw = [] of String
       include_deps = false
+      output_root : String? = nil
       strict = false
       jobs = 4
       json_output = false
@@ -238,7 +261,10 @@ module Geode
         opts.banner = "Usage: geode check [options]"
         opts.on("--profile NAME", "Build profile defined in geode.yml") { |v| profile = v }
         opts.on("--only NAMES", "Comma-separated pipeline names to check") { |v| only_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
-        opts.on("--include-deps", "Also include transitive depends_on pipelines for --only") { include_deps = true }
+        opts.on("--tag NAMES", "Comma-separated pipeline tags to check") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--group NAMES", "Alias for --tag") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--include-deps", "Also include transitive depends_on pipelines for --only/--tag") { include_deps = true }
+        opts.on("--output-root PATH", "Check cooked outputs under an alternate target root directory") { |v| output_root = v }
         opts.on("--strict", "Treat warnings as errors") { strict = true }
         opts.on("-j N", "--jobs N", "Parallel worker count") { |v| jobs = parse_jobs(v) }
         opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
@@ -248,14 +274,15 @@ module Geode
       return 0 if help_requested
 
       config = Geode.load_manifest(manifest_path, profile: profile)
-      only_set = resolve_only_set(config, only_raw, include_deps: include_deps)
+      only_set = resolve_pipeline_selection(config, only_raw, tags_raw, include_deps: include_deps)
       ctx = Core::BuildContext.new(
         manifest: config,
         manifest_path: manifest_path,
         profile: profile,
         only: only_set,
         jobs: jobs,
-        strict: strict
+        strict: strict,
+        output_root: output_root
       )
 
       registry = Geode.default_registry
@@ -275,7 +302,9 @@ module Geode
     private def self.handle_inspect(args : Array(String), manifest_path : String, stdout : IO, stderr : IO) : Int32
       profile : String? = nil
       only_raw = [] of String
+      tags_raw = [] of String
       include_deps = false
+      output_root : String? = nil
       snapshot_out : String? = nil
       jobs = 4
       json_output = false
@@ -285,7 +314,10 @@ module Geode
         opts.banner = "Usage: geode inspect [options]"
         opts.on("--profile NAME", "Build profile defined in geode.yml") { |v| profile = v }
         opts.on("--only NAMES", "Comma-separated pipeline names to inspect") { |v| only_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
-        opts.on("--include-deps", "Also include transitive depends_on pipelines for --only") { include_deps = true }
+        opts.on("--tag NAMES", "Comma-separated pipeline tags to inspect") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--group NAMES", "Alias for --tag") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--include-deps", "Also include transitive depends_on pipelines for --only/--tag") { include_deps = true }
+        opts.on("--output-root PATH", "Inspect cooked outputs under an alternate target root directory") { |v| output_root = v }
         opts.on("--snapshot PATH", "Write JSON snapshot to PATH") { |v| snapshot_out = v }
         opts.on("-j N", "--jobs N", "Parallel worker count") { |v| jobs = parse_jobs(v) }
         opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
@@ -295,13 +327,14 @@ module Geode
       return 0 if help_requested
 
       config = Geode.load_manifest(manifest_path, profile: profile)
-      only_set = resolve_only_set(config, only_raw, include_deps: include_deps)
+      only_set = resolve_pipeline_selection(config, only_raw, tags_raw, include_deps: include_deps)
       ctx = Core::BuildContext.new(
         manifest: config,
         manifest_path: manifest_path,
         profile: profile,
         only: only_set,
-        jobs: jobs
+        jobs: jobs,
+        output_root: output_root
       )
 
       registry = Geode.default_registry
@@ -323,7 +356,9 @@ module Geode
     private def self.handle_diff(args : Array(String), manifest_path : String, stdout : IO, stderr : IO) : Int32
       profile : String? = nil
       only_raw = [] of String
+      tags_raw = [] of String
       include_deps = false
+      output_root : String? = nil
       git_ref : String? = nil
       snapshot_path : String? = nil
       max_vram_delta : Int64? = nil
@@ -340,7 +375,10 @@ module Geode
         opts.banner = "Usage: geode diff [baseline.json] [options]"
         opts.on("--profile NAME", "Build profile defined in geode.yml") { |v| profile = v }
         opts.on("--only NAMES", "Comma-separated pipeline names to inspect") { |v| only_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
-        opts.on("--include-deps", "Also include transitive depends_on pipelines for --only") { include_deps = true }
+        opts.on("--tag NAMES", "Comma-separated pipeline tags to inspect") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--group NAMES", "Alias for --tag") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--include-deps", "Also include transitive depends_on pipelines for --only/--tag") { include_deps = true }
+        opts.on("--output-root PATH", "Inspect cooked outputs under an alternate target root directory") { |v| output_root = v }
         opts.on("--git-ref REF", "Compare against snapshot tracked at git REF") { |v| git_ref = v }
         opts.on("--snapshot-path PATH", "Snapshot path relative to manifest when using --git-ref") { |v| snapshot_path = v }
         opts.on("--max-vram-delta SIZE", "Fail (exit 2) if VRAM growth exceeds SIZE (e.g. 10MB)") { |v| max_vram_delta = Core::Units.parse_bytes(v) }
@@ -361,13 +399,14 @@ module Geode
       end
 
       config = Geode.load_manifest(manifest_path, profile: profile)
-      only_set = resolve_only_set(config, only_raw, include_deps: include_deps)
+      only_set = resolve_pipeline_selection(config, only_raw, tags_raw, include_deps: include_deps)
       ctx = Core::BuildContext.new(
         manifest: config,
         manifest_path: manifest_path,
         profile: profile,
         only: only_set,
-        jobs: jobs
+        jobs: jobs,
+        output_root: output_root
       )
 
       positional = args.first?
@@ -415,6 +454,7 @@ module Geode
     private def self.handle_watch(args : Array(String), manifest_path : String, stdout : IO, stderr : IO) : Int32
       profile : String? = nil
       only_raw = [] of String
+      tags_raw = [] of String
       include_deps = false
       debounce_ms = 250
       settle_ms = 0
@@ -432,7 +472,9 @@ module Geode
         opts.banner = "Usage: geode watch [options]"
         opts.on("--profile NAME", "Build profile defined in geode.yml") { |v| profile = v }
         opts.on("--only NAMES", "Comma-separated pipeline names to watch") { |v| only_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
-        opts.on("--include-deps", "Also include transitive depends_on pipelines for --only") { include_deps = true }
+        opts.on("--tag NAMES", "Comma-separated pipeline tags to watch") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--group NAMES", "Alias for --tag") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--include-deps", "Also include transitive depends_on pipelines for --only/--tag") { include_deps = true }
         opts.on("--debounce-ms MS", "Debounce interval in milliseconds") { |v| debounce_ms = parse_positive_int(v, "--debounce-ms") }
         opts.on("--settle-ms MS", "Additional settle window to coalesce burst saves") { |v| settle_ms = parse_non_negative_int(v, "--settle-ms") }
         opts.on("--max-cycles N", "Stop after N poll cycles") { |v| max_cycles = parse_positive_int(v, "--max-cycles") }
@@ -458,7 +500,7 @@ module Geode
                   end
 
       config = Geode.load_manifest(manifest_path, profile: profile)
-      only_set = resolve_only_set(config, only_raw, include_deps: include_deps)
+      only_set = resolve_pipeline_selection(config, only_raw, tags_raw, include_deps: include_deps)
 
       watch_out = json_output ? IO::Memory.new : stdout
       report = Engine::Watcher.run(
@@ -486,18 +528,28 @@ module Geode
 
     private def self.handle_imports(args : Array(String), manifest_path : String, stdout : IO, stderr : IO) : Int32
       profile : String? = nil
+      only_raw = [] of String
+      tags_raw = [] of String
+      include_deps = false
+      output_root : String? = nil
       check_only = false
       dry_run = false
       prune_orphans : Bool? = nil
       strict : Bool? = nil
       fail_unknown : Bool? = nil
       sync_glb_textures : Bool? = nil
+      jobs = 4
       json_output = false
       help_requested = false
 
       parser = OptionParser.new do |opts|
-        opts.banner = "Usage: geode imports [options]"
+        opts.banner = "Usage: geode imports [paths...] [options]"
         opts.on("--profile NAME", "Build profile defined in geode.yml") { |v| profile = v }
+        opts.on("--only NAMES", "Comma-separated pipeline names to scope imports") { |v| only_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--tag NAMES", "Comma-separated pipeline tags to scope imports") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--group NAMES", "Alias for --tag") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--include-deps", "Also include transitive depends_on pipelines for --only/--tag") { include_deps = true }
+        opts.on("--output-root PATH", "Audit or enforce imports under an alternate target root directory") { |v| output_root = v }
         opts.on("--check", "Audit .import files without modifying them") { check_only = true }
         opts.on("--dry-run", "Show planned .import changes without writing") { dry_run = true }
         opts.on("--prune-orphans", "Remove unreferenced .godot/imported/ files") { prune_orphans = true }
@@ -505,6 +557,7 @@ module Geode
         opts.on("--fail-unknown", "Fail on .import files matching no rule") { fail_unknown = true }
         opts.on("--sync-glb-textures", "Sync stale GLB extracted textures from embedded GLB payloads") { sync_glb_textures = true }
         opts.on("--no-sync-glb-textures", "Skip GLB extracted-texture syncing") { sync_glb_textures = false }
+        opts.on("-j N", "--jobs N", "Parallel worker count") { |v| jobs = parse_jobs(v) }
         opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
         opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
       end
@@ -517,13 +570,19 @@ module Geode
         raise ConfigError.new("geode imports requires target 'godot4' (got '#{config.target}')")
       end
 
+      only_set = resolve_pipeline_selection(config, only_raw, tags_raw, include_deps: include_deps)
       ctx = Core::BuildContext.new(
         manifest: config,
         manifest_path: manifest_path,
         profile: profile,
+        only: only_set,
+        jobs: jobs,
         dry_run: dry_run,
-        strict: strict == true
+        strict: strict == true,
+        output_root: output_root
       )
+
+      scoped_paths = resolve_scoped_cli_paths(args, target.scoped_paths_for_selected_pipelines(ctx), ctx)
 
       outcome = target.enforce_imports(
         ctx,
@@ -532,7 +591,8 @@ module Geode
         prune_orphans: prune_orphans,
         strict: strict,
         fail_unknown: fail_unknown,
-        sync_glb_textures: sync_glb_textures
+        sync_glb_textures: sync_glb_textures,
+        scoped_paths: scoped_paths
       )
 
       if json_output
@@ -542,6 +602,73 @@ module Geode
       end
 
       outcome.passed? ? 0 : 2
+    end
+
+    private def self.handle_audit_unused(args : Array(String), manifest_path : String, stdout : IO, stderr : IO) : Int32
+      profile : String? = nil
+      only_raw = [] of String
+      tags_raw = [] of String
+      include_deps = false
+      output_root : String? = nil
+      prune = false
+      dry_run = false
+      strict = false
+      jobs = 4
+      json_output = false
+      help_requested = false
+
+      parser = OptionParser.new do |opts|
+        opts.banner = "Usage: geode audit-unused [paths...] [options]"
+        opts.on("--profile NAME", "Build profile defined in geode.yml") { |v| profile = v }
+        opts.on("--only NAMES", "Comma-separated pipeline names to scope audit") { |v| only_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--tag NAMES", "Comma-separated pipeline tags to scope audit") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--group NAMES", "Alias for --tag") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--include-deps", "Also include transitive depends_on pipelines for --only/--tag") { include_deps = true }
+        opts.on("--output-root PATH", "Audit unused assets under an alternate target root directory") { |v| output_root = v }
+        opts.on("--prune", "Remove unreferenced extracted textures, their .import files, and orphan .godot/imported/ blobs") { prune = true }
+        opts.on("--dry-run", "Preview files that would be pruned without deleting") { dry_run = true }
+        opts.on("--strict", "Treat all unused findings as errors") { strict = true }
+        opts.on("-j N", "--jobs N", "Parallel worker count") { |v| jobs = parse_jobs(v) }
+        opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
+        opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
+      end
+      parser.parse(args)
+      return 0 if help_requested
+
+      config = Geode.load_manifest(manifest_path, profile: profile)
+      target = Targets.resolve(config.target)
+      unless target.is_a?(Targets::Godot4)
+        raise ConfigError.new("geode audit-unused requires target 'godot4' (got '#{config.target}')")
+      end
+
+      only_set = resolve_pipeline_selection(config, only_raw, tags_raw, include_deps: include_deps)
+      ctx = Core::BuildContext.new(
+        manifest: config,
+        manifest_path: manifest_path,
+        profile: profile,
+        only: only_set,
+        jobs: jobs,
+        dry_run: dry_run,
+        strict: strict,
+        output_root: output_root
+      )
+
+      scoped_paths = resolve_scoped_cli_paths(args, target.scoped_paths_for_selected_pipelines(ctx), ctx)
+      report = Reporting::UnusedAuditor.run(
+        ctx,
+        scoped_paths: scoped_paths,
+        prune: prune,
+        dry_run: dry_run,
+        strict: strict
+      )
+
+      if json_output
+        stdout.puts report.to_pretty_json
+      else
+        Reporting::Formatters.unused_audit_text(stdout, report, dry_run: dry_run)
+      end
+
+      report.passed? ? 0 : 2
     end
 
     private def self.handle_clean(args : Array(String), manifest_path : String, stdout : IO, stderr : IO) : Int32
@@ -635,15 +762,22 @@ module Geode
       val
     end
 
-    private def self.resolve_only_set(
+    private def self.resolve_pipeline_selection(
       config : Manifest::Config,
       names : Array(String),
+      tags : Array(String) = [] of String,
       include_deps : Bool = false,
     ) : Set(String)?
-      return if names.empty?
+      return if names.empty? && tags.empty?
 
       by_name = {} of String => Manifest::PipelineEntry
-      config.pipelines.each { |pipeline| by_name[pipeline.name] = pipeline }
+      by_tag = Hash(String, Array(String)).new { |hash, key| hash[key] = [] of String }
+      config.pipelines.each do |pipeline|
+        by_name[pipeline.name] = pipeline
+        pipeline.all_tags.each do |tag|
+          by_tag[tag] << pipeline.name
+        end
+      end
 
       names.each do |name|
         unless by_name.has_key?(name)
@@ -651,9 +785,21 @@ module Geode
         end
       end
 
+      tags.each do |tag|
+        unless by_tag.has_key?(tag)
+          available = by_tag.keys.sort!
+          hint = available.empty? ? "none defined" : available.join(", ")
+          raise ConfigError.new("Unknown tag '#{tag}' in --tag/--group (defined: #{hint})")
+        end
+      end
+
       selected = Set(String).new(names)
+      tags.each do |tag|
+        by_tag[tag].each { |pipe_name| selected << pipe_name }
+      end
+
       if include_deps
-        queue = names.dup
+        queue = selected.to_a
         until queue.empty?
           cur = queue.shift
           next unless pipeline = by_name[cur]?
@@ -667,6 +813,35 @@ module Geode
       end
 
       selected
+    end
+
+    private def self.resolve_scoped_cli_paths(
+      positional_args : Array(String),
+      pipeline_paths : Array(String)?,
+      ctx : Core::BuildContext,
+    ) : Array(String)?
+      return pipeline_paths if positional_args.empty?
+
+      resolved_args = positional_args.map do |raw|
+        if raw.starts_with?("res://")
+          cand = File.expand_path(raw.lchop("res://"), ctx.res_root)
+          raise ConfigError.new("Scoped path not found: #{raw} (#{cand})") unless File.exists?(cand)
+          cand
+        else
+          cwd_cand = File.expand_path(raw)
+          if File.exists?(cwd_cand)
+            cwd_cand
+          else
+            res_cand = File.expand_path(raw, ctx.res_root)
+            raise ConfigError.new("Scoped path not found: #{raw}") unless File.exists?(res_cand)
+            res_cand
+          end
+        end
+      end
+
+      combined = Set(String).new(resolved_args)
+      pipeline_paths.try(&.each { |path| combined << path })
+      combined.to_a.sort!
     end
 
     private def self.emit_dry_run_text(

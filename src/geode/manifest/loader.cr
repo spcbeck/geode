@@ -5,13 +5,13 @@ module Geode
   module Manifest
     # Loads, composes, validates, and topologically sorts `geode.yml` manifests.
     module Loader
-      SUPPORTED_TARGETS = Set{"godot4", "generic"}
+      SUPPORTED_TARGETS = Set{"godot4", "generic", "web"}
 
       # Loads `geode.yml`, applies legacy imports and optional profile overrides, and validates it.
       def self.load(path : String, profile : String? = nil) : Config
         raise ConfigError.new("Manifest file not found: #{path}") unless File.file?(path)
 
-        raw = Config.from_yaml(File.read(path))
+        raw = TemplateResolver.parse_and_resolve(File.read(path))
         unless raw.version == 1
           raise ConfigError.new("Unsupported geode.yml version #{raw.version} (expected 1)")
         end
@@ -29,7 +29,7 @@ module Geode
       # Validates target, pipeline names, dependency references, cycles, and project budgets.
       def self.validate!(config : Config) : Nil
         unless SUPPORTED_TARGETS.includes?(config.target)
-          raise ConfigError.new("Unsupported target '#{config.target}' (expected godot4 or generic)")
+          raise ConfigError.new("Unsupported target '#{config.target}' (expected godot4, generic, or web)")
         end
 
         seen = Set(String).new
@@ -73,12 +73,64 @@ module Geode
           if disk = budgets.max_total_disk
             Core::Units.parse_bytes(disk)
           end
+          if pck_est = budgets.max_pck_estimate
+            Core::Units.parse_bytes(pck_est)
+          end
+          if bundle_bytes = budgets.max_bundle_bytes
+            Core::Units.parse_bytes(bundle_bytes)
+          end
+          if dup_mode = budgets.duplicate_mode
+            unless dup_mode.strip.downcase.in?("bytes", "pixels")
+              raise ConfigError.new("Unsupported budgets.duplicate_mode '#{dup_mode}' (expected bytes or pixels)")
+            end
+          end
           if audio_ram = budgets.max_total_audio_ram
             Core::Units.parse_bytes(audio_ram)
           end
           if audio_dur = budgets.max_total_audio_duration
             if audio_dur.to_f64 < 0.0
               raise ConfigError.new("Audio duration budget cannot be negative: #{audio_dur}")
+            end
+          end
+          if by_tag = budgets.by_tag
+            by_tag.each do |tag, tag_budget|
+              if tv = tag_budget.max_total_vram
+                Core::Units.parse_bytes(tv)
+              end
+              if td = tag_budget.max_total_disk
+                Core::Units.parse_bytes(td)
+              end
+              if tp = tag_budget.max_pck_estimate
+                Core::Units.parse_bytes(tp)
+              end
+              if tbb = tag_budget.max_bundle_bytes
+                Core::Units.parse_bytes(tbb)
+              end
+              if tar = tag_budget.max_total_audio_ram
+                Core::Units.parse_bytes(tar)
+              end
+              if tad = tag_budget.max_total_audio_duration
+                if tad.to_f64 < 0.0
+                  raise ConfigError.new("Tag '#{tag}' audio duration budget cannot be negative: #{tad}")
+                end
+              end
+            end
+          end
+        end
+
+        if audio_rules = config.godot.try(&.audio_import_rules)
+          if thresh = audio_rules.large_wav_ram_threshold
+            Core::Units.parse_bytes(thresh)
+          end
+        end
+
+        if web = config.web
+          if max_wav_bytes = web.max_wav_bytes
+            Core::Units.parse_bytes(max_wav_bytes)
+          end
+          if max_wav_dur = web.max_wav_duration_sec
+            if max_wav_dur.to_f64 < 0.0
+              raise ConfigError.new("Web max_wav_duration_sec cannot be negative: #{max_wav_dur}")
             end
           end
         end

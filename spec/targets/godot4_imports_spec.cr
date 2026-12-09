@@ -214,6 +214,7 @@ describe "Godot 4 imports enforcement and auditing" do
         compress/normal_map=0
         mipmaps/generate=false
         process/size_limit=0
+        detect_3d/compress_to=0
         IMP
 
       # Dangling .import without backing .png
@@ -473,6 +474,7 @@ describe "Godot 4 imports enforcement and auditing" do
         compress/normal_map=0
         mipmaps/generate=false
         process/size_limit=0
+        detect_3d/compress_to=0
         IMP
 
       lut_png = File.join(raw_lut_dir, "raw_lut.png")

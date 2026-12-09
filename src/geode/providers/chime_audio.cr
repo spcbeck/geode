@@ -12,13 +12,22 @@ module Geode
 
       KNOWN_OPTIONS = Set{
         "format",
+        "formats",
         "quality",
+        "bitrate",
         "bit_depth",
         "mono",
         "channels",
         "auto_mono",
+        "preset",
         "sample_rate",
         "highpass_hz",
+        "lowpass_hz",
+        "eq",
+        "compress",
+        "compress_mode",
+        "loop_preroll_ms",
+        "pitch_semitones",
         "remove_dc",
         "trim_silence",
         "trim_threshold_db",
@@ -61,6 +70,8 @@ module Geode
         "min_stereo_correlation",
         "max_loop_seam_db",
         "max_lra_lu",
+        "loop_globs",
+        "non_loop_globs",
         "strict",
       }
 
@@ -84,17 +95,16 @@ module Geode
         source_path = ctx.resolve_pipeline_source(pipeline)
         files = Helpers.collect_matching_files(source_path, DEFAULT_GLOBS, pipeline.match, pipeline.exclude)
         out_base = ctx.resolve_output(pipeline.output)
-        out_fmt = Chime::Format.parse(pipeline.option_string("format") || "ogg")
-        unless out_fmt.writable?
-          raise ProviderError.new("chime.audio output format '#{out_fmt.label}' for pipeline '#{pipeline.name}' is read-only (expected ogg, wav, or aiff)")
-        end
+        out_formats = resolve_output_formats(pipeline)
 
         files.map do |input_path|
           rel_path = File.file?(source_path) ? File.basename(input_path) : Helpers.relative_posix(input_path, source_path)
           rel_dir = File.dirname(rel_path)
           unit_out_dir = rel_dir == "." ? out_base : File.join(out_base, rel_dir)
           stem = File.basename(input_path, File.extname(input_path))
-          out_path = File.expand_path(File.join(unit_out_dir, "#{stem}#{out_fmt.extension}"))
+          out_paths = out_formats.map do |fmt|
+            File.expand_path(File.join(unit_out_dir, "#{stem}#{fmt.extension}"))
+          end
 
           Core::WorkUnit.new(
             id: "#{pipeline.name}:#{rel_path}",
@@ -102,9 +112,13 @@ module Geode
             provider_name: name,
             inputs: [input_path],
             output_dir: File.expand_path(unit_out_dir),
-            expected_outputs: [out_path],
+            expected_outputs: out_paths,
             depends_on_pipelines: pipeline.depends_on.dup,
-            meta: {"output_path" => out_path, "rel_path" => rel_path}
+            meta: {
+              "output_path"  => out_paths.first,
+              "output_paths" => out_paths.to_json,
+              "rel_path"     => rel_path,
+            }
           )
         end
       rescue ex : Chime::Error
@@ -118,36 +132,43 @@ module Geode
       def cook(unit : Core::WorkUnit, ctx : Core::BuildContext) : Core::CookOutcome
         started = Time.instant
         input_path = unit.inputs.first
-        out_path = unit.meta["output_path"]
-        opts = build_cook_options(unit.pipeline)
+        formats = resolve_output_formats(unit.pipeline)
+        out_paths = unit_output_paths(unit)
 
-        result = Chime::Cooker.cook_file(input_path, out_path, opts)
-        artifact = Helpers.build_artifact(out_path, name, unit.pipeline.name, ctx, kind: "audio")
-        warnings = result.warnings.map do |msg|
-          Core::Diagnostic.new(
-            severity: Core::Severity::Warning,
-            provider: name,
-            pipeline: unit.pipeline.name,
-            path: out_path,
-            rule: "chime.audio.warning",
-            message: msg
-          )
+        artifacts = [] of Core::Artifact
+        warnings = [] of Core::Diagnostic
+
+        formats.each_with_index do |fmt, idx|
+          out_path = out_paths[idx]
+          opts = build_cook_options(unit.pipeline, fmt)
+          result = Chime::Cooker.cook_file(input_path, out_path, opts)
+          artifacts << Helpers.build_artifact(out_path, name, unit.pipeline.name, ctx, kind: "audio")
+          result.warnings.each do |msg|
+            warnings << Core::Diagnostic.new(
+              severity: Core::Severity::Warning,
+              provider: name,
+              pipeline: unit.pipeline.name,
+              path: out_path,
+              rule: "chime.audio.warning",
+              message: msg
+            )
+          end
         end
 
         elapsed = (Time.instant - started).total_milliseconds
-        Core::CookOutcome.new(unit_id: unit.id, artifacts: [artifact], warnings: warnings, duration_ms: elapsed)
+        Core::CookOutcome.new(unit_id: unit.id, artifacts: artifacts, warnings: warnings, duration_ms: elapsed)
       rescue ex : Chime::Error
         raise ProviderError.new("chime.audio cook failed for '#{unit.id}': #{ex.message}")
       end
 
       def check(unit : Core::WorkUnit, ctx : Core::BuildContext) : Array(Core::Diagnostic)
-        out_path = unit.meta["output_path"]
-        return [] of Core::Diagnostic unless File.file?(out_path)
+        existing = unit_output_paths(unit).select { |path| File.file?(path) }
+        return [] of Core::Diagnostic if existing.empty?
 
-        cfg = build_check_config(unit.pipeline, ctx)
-        report = Chime::Checker.run([out_path], cfg)
+        cfg = self.class.build_check_config(unit.pipeline, ctx)
+        report = Chime::Checker.run(existing, cfg)
         eff_strict = ctx.strict? || (unit.pipeline.budget_bool("strict") == true)
-        report.issues.map do |issue|
+        diagnostics = report.issues.map do |issue|
           sev = if eff_strict && issue.severity.warning?
                   Core::Severity::Error
                 else
@@ -162,30 +183,33 @@ module Geode
             message: issue.message
           )
         end
+
+        check_loop_globs(existing, unit.pipeline, ctx, eff_strict, diagnostics)
+        diagnostics
       rescue ex : Chime::Error
         raise ProviderError.new("chime.audio check failed for '#{unit.id}': #{ex.message}")
       end
 
       def inspect(unit : Core::WorkUnit, ctx : Core::BuildContext) : Array(Core::AssetRecord)
-        out_path = unit.meta["output_path"]
-        return [] of Core::AssetRecord unless File.file?(out_path)
+        existing = unit_output_paths(unit).select { |path| File.file?(path) }
+        return [] of Core::AssetRecord if existing.empty?
 
-        info = Chime.inspect_file(out_path)
-        stem = File.basename(out_path, File.extname(out_path)).downcase
-        has_loop = !info.loop_region.nil? || stem.ends_with?("_loop")
-        meta = {
-          "sample_rate"       => info.sample_rate.to_s,
-          "channels"          => info.channels.to_s,
-          "bit_depth"         => info.bit_depth.to_s,
-          "duration_sec"      => info.duration_sec.round(4).to_s,
-          "decoded_ram_bytes" => info.decoded_ram_bytes.to_s,
-          "has_loop"          => has_loop.to_s,
-        }
-        if br = info.bitrate_bps
-          meta["bitrate_bps"] = br.to_s
-        end
+        existing.map do |out_path|
+          info = Chime.inspect_file(out_path)
+          stem = File.basename(out_path, File.extname(out_path)).downcase
+          has_loop = !info.loop_region.nil? || stem.ends_with?("_loop")
+          meta = {
+            "sample_rate"       => info.sample_rate.to_s,
+            "channels"          => info.channels.to_s,
+            "bit_depth"         => info.bit_depth.to_s,
+            "duration_sec"      => info.duration_sec.round(4).to_s,
+            "decoded_ram_bytes" => info.decoded_ram_bytes.to_s,
+            "has_loop"          => has_loop.to_s,
+          }
+          if br = info.bitrate_bps
+            meta["bitrate_bps"] = br.to_s
+          end
 
-        [
           Core::AssetRecord.new(
             path: out_path,
             logical_path: ctx.logical_path(out_path),
@@ -197,14 +221,48 @@ module Geode
             audio_ram_bytes: info.decoded_ram_bytes,
             duration_sec: info.duration_sec.round(4),
             meta: meta
-          ),
-        ]
+          )
+        end
       rescue ex : Chime::Error
         raise ProviderError.new("chime.audio inspect failed for '#{unit.id}': #{ex.message}")
       end
 
-      private def build_cook_options(pipeline : Manifest::PipelineEntry) : Chime::CookOptions
-        fmt = Chime::Format.parse(pipeline.option_string("format") || "ogg")
+      private def resolve_output_formats(pipeline : Manifest::PipelineEntry) : Array(Chime::Format)
+        raw_list = pipeline.option_string_array("formats")
+        labels = if raw_list && !raw_list.empty?
+                   raw_list
+                 else
+                   [pipeline.option_string("format") || "ogg"]
+                 end
+
+        writable_labels = Chime::Format.values.select(&.writable?).map(&.label).join(", ")
+        formats = [] of Chime::Format
+        seen = Set(Chime::Format).new
+        labels.each do |label|
+          fmt = Chime::Format.parse(label)
+          unless fmt.writable?
+            raise ProviderError.new("chime.audio output format '#{fmt.label}' for pipeline '#{pipeline.name}' is read-only (expected #{writable_labels})")
+          end
+          unless seen.includes?(fmt)
+            seen << fmt
+            formats << fmt
+          end
+        end
+        formats
+      end
+
+      private def unit_output_paths(unit : Core::WorkUnit) : Array(String)
+        if raw = unit.meta["output_paths"]?
+          Array(String).from_json(raw)
+        else
+          [unit.meta["output_path"]]
+        end
+      rescue JSON::ParseException
+        [unit.meta["output_path"]]
+      end
+
+      private def build_cook_options(pipeline : Manifest::PipelineEntry, fmt : Chime::Format? = nil) : Chime::CookOptions
+        resolved_fmt = fmt || Chime::Format.parse(pipeline.option_string("format") || "ogg")
         quality = (pipeline.option_float("quality") || 0.6).to_f32
         bit_depth = pipeline.option_int("bit_depth") || 16
         channels = if pipeline.option_bool("mono") == true
@@ -217,13 +275,20 @@ module Geode
         ceiling_db = no_limiter ? nil : (pipeline.option_float("ceiling_db") || -1.0)
 
         Chime::CookOptions.new(
-          format: fmt,
+          format: resolved_fmt,
           quality: quality,
+          bitrate: pipeline.option_int("bitrate"),
           bit_depth: bit_depth,
           sample_rate: pipeline.option_int("sample_rate"),
           channels: channels,
           auto_mono: pipeline.option_bool("auto_mono") == true,
           highpass_hz: pipeline.option_float("highpass_hz"),
+          lowpass_hz: pipeline.option_float("lowpass_hz"),
+          eq_bands: parse_eq_bands(pipeline),
+          compressor: parse_compressor(pipeline),
+          loop_preroll_ms: pipeline.option_float("loop_preroll_ms"),
+          pitch_semitones: pipeline.option_float("pitch_semitones"),
+          preset: pipeline.option_string("preset"),
           remove_dc: pipeline.option_bool("remove_dc").nil? ? true : (pipeline.option_bool("remove_dc") == true),
           trim_silence: pipeline.option_bool("trim_silence") == true,
           trim_threshold_db: pipeline.option_float("trim_threshold_db") || -60.0,
@@ -244,7 +309,66 @@ module Geode
         )
       end
 
-      private def build_check_config(pipeline : Manifest::PipelineEntry, ctx : Core::BuildContext) : Chime::Checker::Config
+      private def parse_eq_bands(pipeline : Manifest::PipelineEntry) : Array(Chime::EQBand)
+        val = pipeline.options["eq"]?
+        return [] of Chime::EQBand unless val
+
+        raw = val.raw
+        unless raw.is_a?(Array)
+          raise ConfigError.new("Pipeline '#{pipeline.name}' options.eq must be a list of EQ bands")
+        end
+
+        raw.map do |item|
+          case iraw = item.raw
+          when String
+            Chime::EQBand.parse(iraw)
+          when Hash
+            freq = iraw["freq_hz"]?.try(&.as_f?) || iraw["freq_hz"]?.try(&.as_i?).try(&.to_f64) ||
+                   raise ConfigError.new("Pipeline '#{pipeline.name}' options.eq entry missing freq_hz")
+            q = iraw["q"]?.try(&.as_f?) || iraw["q"]?.try(&.as_i?).try(&.to_f64) ||
+                raise ConfigError.new("Pipeline '#{pipeline.name}' options.eq entry missing q")
+            gain = iraw["gain_db"]?.try(&.as_f?) || iraw["gain_db"]?.try(&.as_i?).try(&.to_f64) ||
+                   raise ConfigError.new("Pipeline '#{pipeline.name}' options.eq entry missing gain_db")
+            Chime::EQBand.new(freq, q, gain)
+          else
+            raise ConfigError.new("Pipeline '#{pipeline.name}' options.eq entry must be a 'FREQ:Q:GAIN_DB' string or object")
+          end
+        end
+      end
+
+      private def parse_compressor(pipeline : Manifest::PipelineEntry) : Chime::CompressorConfig?
+        val = pipeline.options["compress"]?
+        det_str = pipeline.option_string("compress_mode")
+        det = det_str ? Chime::CompressorDetector.parse(det_str) : nil
+        return unless val
+
+        case raw = val.raw
+        when String
+          Chime::CompressorConfig.parse(raw, detector: det || Chime::CompressorDetector::RMS)
+        when Hash
+          thresh = raw["threshold_db"]?.try(&.as_f?) || raw["threshold_db"]?.try(&.as_i?).try(&.to_f64) || -18.0
+          ratio = raw["ratio"]?.try(&.as_f?) || raw["ratio"]?.try(&.as_i?).try(&.to_f64) || 4.0
+          atk = raw["attack_ms"]?.try(&.as_f?) || raw["attack_ms"]?.try(&.as_i?).try(&.to_f64) || 10.0
+          rel = raw["release_ms"]?.try(&.as_f?) || raw["release_ms"]?.try(&.as_i?).try(&.to_f64) || 80.0
+          makeup = raw["makeup_db"]?.try(&.as_f?) || raw["makeup_db"]?.try(&.as_i?).try(&.to_f64) || 0.0
+          knee = raw["knee_db"]?.try(&.as_f?) || raw["knee_db"]?.try(&.as_i?).try(&.to_f64) || 0.0
+          raw_det = raw["detector"]?.try(&.raw).try(&.to_s).try { |d_str| Chime::CompressorDetector.parse(d_str) }
+          eff_det = det || raw_det || Chime::CompressorDetector::RMS
+          Chime::CompressorConfig.new(
+            threshold_db: thresh,
+            ratio: ratio,
+            attack_ms: atk,
+            release_ms: rel,
+            makeup_db: makeup,
+            knee_db: knee,
+            detector: eff_det
+          )
+        else
+          raise ConfigError.new("Pipeline '#{pipeline.name}' options.compress must be a spec string or object")
+        end
+      end
+
+      def self.build_check_config(pipeline : Manifest::PipelineEntry, ctx : Core::BuildContext) : Chime::Checker::Config
         Chime::Checker::Config.new(
           max_duration_sec: pipeline.budget_float("max_duration"),
           min_duration_sec: pipeline.budget_float("min_duration"),
@@ -268,11 +392,102 @@ module Geode
           max_loop_seam_db: pipeline.budget_float("max_loop_seam_db"),
           max_lra_lu: pipeline.budget_float("max_lra_lu"),
           target: ctx.manifest.target == "godot4" ? Chime::Target::Godot4 : nil,
+          loop_globs: pipeline.budget_string_array("loop_globs"),
           strict: ctx.strict? || (pipeline.budget_bool("strict") == true)
         )
       end
 
-      private def parse_optional_bytes(val : YAML::Any?) : Int64?
+      private def check_loop_globs(
+        paths : Array(String),
+        pipeline : Manifest::PipelineEntry,
+        ctx : Core::BuildContext,
+        eff_strict : Bool,
+        diagnostics : Array(Core::Diagnostic),
+      ) : Nil
+        loop_globs = pipeline.budget_string_array("loop_globs")
+        non_loop_globs = pipeline.budget_string_array("non_loop_globs")
+        return if loop_globs.nil? && non_loop_globs.nil?
+
+        out_base = File.expand_path(ctx.resolve_output(pipeline.output))
+        max_seam = pipeline.budget_float("max_loop_seam_db")
+        is_godot4 = ctx.manifest.target == "godot4"
+        warn_sev = eff_strict ? Core::Severity::Error : Core::Severity::Warning
+
+        paths.each do |path|
+          rel_pipe = Helpers.relative_posix(path, out_base)
+          rel_res = Helpers.relative_posix(path, ctx.res_root)
+
+          forced_loop : Bool? = nil
+          if lgs = loop_globs
+            if lgs.any? { |pat| Core::Units.glob_match?(pat, rel_pipe) || (!rel_res.starts_with?("..") && Core::Units.glob_match?(pat, rel_res)) }
+              forced_loop = true
+            end
+          end
+          if nlgs = non_loop_globs
+            if nlgs.any? { |pat| Core::Units.glob_match?(pat, rel_pipe) || (!rel_res.starts_with?("..") && Core::Units.glob_match?(pat, rel_res)) }
+              forced_loop = false
+            end
+          end
+          next if forced_loop.nil?
+
+          bytes = Chime.read_bytes(path)
+          fmt = Chime::Format.detect(bytes, path)
+          info = Chime::Codec.inspect(bytes, filename: path, format: fmt)
+
+          if forced_loop && !Chime.loop_asset?(path, info)
+            if max_seam && !(info.format.mp3? && !Chime::Codec::MP3.decode_supported?)
+              buf = Chime::Codec.decode(bytes, format: fmt, filename: path)
+              metrics = Chime::Analyzer.analyze(buf, loop_region: info.loop_region, compute_loop_seam: true)
+              if metrics.loop_seam_db > max_seam
+                diagnostics << Core::Diagnostic.new(
+                  severity: Core::Severity::Error,
+                  provider: name,
+                  pipeline: pipeline.name,
+                  path: path,
+                  rule: "chime.loop_seam",
+                  message: "Loop seam discontinuity #{metrics.loop_seam_db.round(2)} dBFS exceeds max #{max_seam} dBFS"
+                )
+              end
+            end
+
+            if is_godot4
+              imp_path = "#{path}.import"
+              if File.file?(imp_path)
+                parsed = Chime::Godot::ImportAuditor.parse(File.read(imp_path))
+                is_wav = File.extname(path).downcase.in?(".wav", ".wave")
+                if (is_wav && parsed.param("edit/loop_mode") == "0") || (!is_wav && parsed.param("loop") == "false")
+                  diagnostics << Core::Diagnostic.new(
+                    severity: warn_sev,
+                    provider: name,
+                    pipeline: pipeline.name,
+                    path: imp_path,
+                    rule: "godot4.loop_disabled",
+                    message: "Looping audio (matched by loop_globs) has loop disabled in .import"
+                  )
+                end
+              end
+            end
+          elsif !forced_loop && Chime.loop_asset?(path, info) && is_godot4
+            imp_path = "#{path}.import"
+            if File.file?(imp_path)
+              parsed = Chime::Godot::ImportAuditor.parse(File.read(imp_path))
+              is_wav = File.extname(path).downcase.in?(".wav", ".wave")
+              if (is_wav && (lm = parsed.param("edit/loop_mode")) && lm.in?("1", "2", "3")) || (!is_wav && parsed.param("loop") == "true")
+                diagnostics << Core::Diagnostic.new(
+                  severity: warn_sev,
+                  provider: name,
+                  pipeline: pipeline.name,
+                  path: imp_path,
+                  rule: "godot4.non_loop_enabled",
+                  message: "Non-looping audio (matched by non_loop_globs) has loop enabled in .import"
+                )
+              end
+            end
+          end
+        end
+      end
+
+      def self.parse_optional_bytes(val : YAML::Any?) : Int64?
         return unless val
         case raw = val.raw
         when Int64  then Core::Units.parse_bytes(raw)

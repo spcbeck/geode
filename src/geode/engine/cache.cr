@@ -293,6 +293,12 @@ module Geode
             end
             FileUtils.rm_rf(blobs_dir) unless dry_run
           end
+
+          glb_sync_cache = File.join(@cache_dir, "glb_sync_cache.json")
+          if File.file?(glb_sync_cache)
+            bytes_freed += File.size(glb_sync_cache).to_i64
+            File.delete(glb_sync_cache) unless dry_run
+          end
         end
 
         if clean_stale

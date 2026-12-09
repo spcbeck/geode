@@ -16,6 +16,11 @@ module Geode
       getter draw_calls : Int32
       getter audio_ram_bytes : Int64 = 0_i64
       getter audio_duration_sec : Float64 = 0.0
+      @[JSON::Field(emit_null: false)]
+      getter gzip_bytes : Int64? = nil
+      getter extracted_texture_disk_bytes : Int64 = 0_i64
+      getter extracted_texture_vram_bytes : Int64 = 0_i64
+      getter estimated_pck_bytes : Int64 = 0_i64
 
       def initialize(
         @pipeline : String,
@@ -27,6 +32,10 @@ module Geode
         @draw_calls : Int32,
         @audio_ram_bytes : Int64 = 0_i64,
         @audio_duration_sec : Float64 = 0.0,
+        @gzip_bytes : Int64? = nil,
+        @extracted_texture_disk_bytes : Int64 = 0_i64,
+        @extracted_texture_vram_bytes : Int64 = 0_i64,
+        @estimated_pck_bytes : Int64 = 0_i64,
       )
       end
     end
@@ -47,6 +56,11 @@ module Geode
       getter total_draw_calls : Int32
       getter total_audio_ram_bytes : Int64 = 0_i64
       getter total_audio_duration_sec : Float64 = 0.0
+      @[JSON::Field(emit_null: false)]
+      getter total_gzip_bytes : Int64? = nil
+      getter extracted_texture_disk_bytes : Int64 = 0_i64
+      getter extracted_texture_vram_bytes : Int64 = 0_i64
+      getter estimated_pck_bytes : Int64 = 0_i64
       getter by_pipeline : Array(PipelineSummary)
       getter assets : Array(Core::AssetRecord)
 
@@ -65,6 +79,10 @@ module Geode
         @version : Int32 = 1,
         @total_audio_ram_bytes : Int64 = 0_i64,
         @total_audio_duration_sec : Float64 = 0.0,
+        @total_gzip_bytes : Int64? = nil,
+        @extracted_texture_disk_bytes : Int64 = 0_i64,
+        @extracted_texture_vram_bytes : Int64 = 0_i64,
+        @estimated_pck_bytes : Int64 = 0_i64,
       )
       end
     end

@@ -1,14 +1,18 @@
+require "chime"
 require "file_utils"
 require "json"
+require "strata"
 
 module Geode
   module Providers
     # Generic external CLI/JSON provider allowing 2D, audio, or custom tools to plug into `geode`.
     class ExecCLI < Provider
       DEFAULT_GLOBS = ["**/*"]
+      IMAGE_EXTS    = Set{".png", ".webp", ".jpg", ".jpeg", ".tga"}
+      AUDIO_EXTS    = Set{".wav", ".wave", ".ogg", ".oga", ".flac", ".aiff", ".aif", ".aifc", ".mp3", ".m4a"}
 
       KNOWN_OPTIONS = Set{"output_ext", "cook_cmd", "check_cmd", "category"}
-      KNOWN_BUDGETS = Set(String).new
+      KNOWN_BUDGETS = StrataHelpers::SPRITE_BUDGETS | ChimeAudio::KNOWN_BUDGETS
 
       def known_option_keys : Set(String)?
         KNOWN_OPTIONS
@@ -121,49 +125,140 @@ module Geode
       end
 
       def check(unit : Core::WorkUnit, ctx : Core::BuildContext) : Array(Core::Diagnostic)
-        check_cmd = unit.pipeline.option_string("check_cmd")
-        return [] of Core::Diagnostic unless check_cmd
-
-        vars = Helpers.hook_vars(unit, ctx)
-        cmd = Helpers.expand_shell_template(check_cmd, vars)
-        stdout_io = IO::Memory.new
-        stderr_io = IO::Memory.new
-        status = Process.run("sh", ["-c", cmd], output: stdout_io, error: stderr_io)
-
         out_path = unit.meta["output_path"]
-        raw_stdout = stdout_io.to_s.strip
-        diagnostics = parse_diagnostics_from_json(raw_stdout, unit, out_path)
+        diagnostics = [] of Core::Diagnostic
 
-        case status.exit_code
-        when 0
-          diagnostics
-        when 2
-          if diagnostics.empty?
-            err = stderr_io.to_s.strip
-            msg = err.empty? ? "External check failed with exit code 2" : err
-            [
-              Core::Diagnostic.new(
+        if check_cmd = unit.pipeline.option_string("check_cmd")
+          vars = Helpers.hook_vars(unit, ctx)
+          cmd = Helpers.expand_shell_template(check_cmd, vars)
+          stdout_io = IO::Memory.new
+          stderr_io = IO::Memory.new
+          status = Process.run("sh", ["-c", cmd], output: stdout_io, error: stderr_io)
+
+          raw_stdout = stdout_io.to_s.strip
+          cmd_diags = parse_diagnostics_from_json(raw_stdout, unit, out_path)
+
+          case status.exit_code
+          when 0
+            diagnostics.concat(cmd_diags)
+          when 2
+            if cmd_diags.empty?
+              err = stderr_io.to_s.strip
+              msg = err.empty? ? "External check failed with exit code 2" : err
+              diagnostics << Core::Diagnostic.new(
                 severity: Core::Severity::Error,
                 provider: name,
                 pipeline: unit.pipeline.name,
                 path: out_path,
                 rule: "exec.check_failed",
                 message: msg
-              ),
-            ]
+              )
+            else
+              diagnostics.concat(cmd_diags)
+            end
           else
-            diagnostics
+            err = stderr_io.to_s.strip
+            detail = err.empty? ? "exit code #{status.exit_code}" : err
+            raise ProviderError.new("exec check_cmd error for '#{unit.id}' (#{cmd}): #{detail}")
           end
-        else
-          err = stderr_io.to_s.strip
-          detail = err.empty? ? "exit code #{status.exit_code}" : err
-          raise ProviderError.new("exec check_cmd error for '#{unit.id}' (#{cmd}): #{detail}")
         end
+
+        if !unit.pipeline.budgets.empty? && File.file?(out_path)
+          case effective_domain(unit.pipeline, out_path)
+          when :sprite
+            cfg = StrataHelpers.build_sprite_check_config(unit.pipeline, ctx)
+            report = Strata::Checker.run([out_path], cfg)
+            diagnostics.concat(StrataHelpers.map_checker_issues(report.issues, name, unit.pipeline.name))
+          when :audio
+            cfg = ChimeAudio.build_check_config(unit.pipeline, ctx)
+            report = Chime::Checker.run([out_path], cfg)
+            eff_strict = ctx.strict? || (unit.pipeline.budget_bool("strict") == true)
+            report.issues.each do |issue|
+              sev = if eff_strict && issue.severity.warning?
+                      Core::Severity::Error
+                    else
+                      Core::Severity.parse(issue.severity.label)
+                    end
+              diagnostics << Core::Diagnostic.new(
+                severity: sev,
+                provider: name,
+                pipeline: unit.pipeline.name,
+                path: issue.path,
+                rule: issue.rule,
+                message: issue.message
+              )
+            end
+          end
+        end
+
+        diagnostics
+      rescue ex : Strata::Error | Luster::Error | Chime::Error
+        raise ProviderError.new("exec check failed for '#{unit.id}': #{ex.message}")
       end
 
       def inspect(unit : Core::WorkUnit, ctx : Core::BuildContext) : Array(Core::AssetRecord)
         out_path = unit.meta["output_path"]
         return [] of Core::AssetRecord unless File.file?(out_path)
+
+        domain = effective_domain(unit.pipeline, out_path)
+        case domain
+        when :sprite
+          begin
+            info = Strata.inspect_file(out_path)
+            ram_bytes = StrataHelpers.estimate_2d_vram_bytes(out_path, info, ctx)
+            return [
+              Core::AssetRecord.new(
+                path: out_path,
+                logical_path: ctx.logical_path(out_path),
+                provider: name,
+                pipeline: unit.pipeline.name,
+                category: unit.pipeline.option_string("category") || "sprite",
+                disk_bytes: info.file_size,
+                vram_bytes: ram_bytes,
+                width: info.width,
+                height: info.height,
+                mip_levels: info.mip_levels,
+                format: info.format.label,
+                meta: {"has_alpha" => info.has_alpha?.to_s}
+              ),
+            ]
+          rescue Strata::Error | Luster::Error
+            # Fall back to generic file record when output cannot be parsed as a raster image.
+          end
+        when :audio
+          begin
+            info = Chime.inspect_file(out_path)
+            stem = File.basename(out_path, File.extname(out_path)).downcase
+            has_loop = !info.loop_region.nil? || stem.ends_with?("_loop")
+            meta = {
+              "sample_rate"       => info.sample_rate.to_s,
+              "channels"          => info.channels.to_s,
+              "bit_depth"         => info.bit_depth.to_s,
+              "duration_sec"      => info.duration_sec.round(4).to_s,
+              "decoded_ram_bytes" => info.decoded_ram_bytes.to_s,
+              "has_loop"          => has_loop.to_s,
+            }
+            if br = info.bitrate_bps
+              meta["bitrate_bps"] = br.to_s
+            end
+            return [
+              Core::AssetRecord.new(
+                path: out_path,
+                logical_path: ctx.logical_path(out_path),
+                provider: name,
+                pipeline: unit.pipeline.name,
+                category: unit.pipeline.option_string("category") || "audio",
+                disk_bytes: info.file_size,
+                format: info.format.label,
+                audio_ram_bytes: info.decoded_ram_bytes,
+                duration_sec: info.duration_sec.round(4),
+                meta: meta
+              ),
+            ]
+          rescue Chime::Error
+            # Fall back to generic file record when output (e.g. .m4a or stub file) cannot be parsed by Chime.
+          end
+        end
 
         [
           Core::AssetRecord.new(
@@ -176,6 +271,18 @@ module Geode
             format: File.extname(out_path).lstrip('.').downcase
           ),
         ]
+      end
+
+      private def effective_domain(pipeline : Manifest::PipelineEntry, out_path : String) : Symbol?
+        case pipeline.option_string("category").try(&.strip).try(&.downcase)
+        when "sprite", "texture", "atlas" then return :sprite
+        when "audio"                      then return :audio
+        end
+
+        ext = File.extname(out_path).downcase
+        return :sprite if IMAGE_EXTS.includes?(ext)
+        return :audio if AUDIO_EXTS.includes?(ext)
+        nil
       end
 
       private def parse_diagnostics_from_json(

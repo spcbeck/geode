@@ -1,5 +1,5 @@
 name: geode
-version: 0.6.2
+version: 0.7.0
 authors:
   - Sean Beck <spbeck@gmail.com>
 
@@ -17,13 +17,13 @@ license: MIT
 dependencies:
   facet:
     github: spcbeck/facet
-    version: ~> 0.4.0
+    version: ~> 0.5.0
   luster:
     github: spcbeck/luster
-    version: ~> 0.6.0
+    version: ~> 0.7.0
   chime:
     github: spcbeck/chime
-    version: ~> 0.4.0
+    version: ~> 0.5.0
   strata:
     github: spcbeck/strata
-    version: ~> 0.5.1
+    version: ~> 0.6.0

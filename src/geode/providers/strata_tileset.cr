@@ -38,6 +38,7 @@ module Geode
         "include_hidden",
         "quantize_colors",
         "dither",
+        "lossless",
       }
 
       KNOWN_BUDGETS = Set{
@@ -45,12 +46,19 @@ module Geode
         "max_height",
         "min_width",
         "min_height",
+        "exact_width",
+        "exact_height",
+        "exact_size",
+        "aspect_ratio",
+        "aspect_ratio_tolerance",
+        "aspect_tol",
         "max_size",
         "max_file_size",
         "max_ram",
         "require_pot",
         "require_even_dimensions",
         "require_lossless",
+        "forbid_unused_alpha",
         "forbid_fully_transparent",
         "strict",
       }
@@ -254,7 +262,9 @@ module Geode
 
         cfg = build_check_config(unit.pipeline, ctx)
         report = Strata::Checker.run([image_path], cfg)
-        StrataHelpers.map_checker_issues(report.issues, name, unit.pipeline.name)
+        diagnostics = StrataHelpers.map_checker_issues(report.issues, name, unit.pipeline.name)
+        diagnostics.concat(StrataHelpers.check_extra_budgets([image_path], unit.pipeline, name, ctx))
+        diagnostics
       rescue ex : Strata::Error | Luster::Error
         raise ProviderError.new("strata.tileset check failed for '#{unit.id}': #{ex.message}")
       end
@@ -330,24 +340,31 @@ module Geode
           res_root: ctx.manifest.target == "godot4" ? ctx.res_root : nil,
           jobs: ctx.jobs,
           quantize_colors: p.option_int("quantize_colors"),
-          dither: p.option_bool("dither") != false
+          dither: p.option_bool("dither") != false,
+          lossless: p.option_bool("lossless") == true
         )
       end
 
       private def build_check_config(pipeline : Manifest::PipelineEntry, ctx : Core::BuildContext) : Strata::Checker::Config
+        aspect_tol = pipeline.budget_float("aspect_tol") || pipeline.budget_float("aspect_ratio_tolerance") || 0.01
+
         Strata::Checker::Config.new(
           max_width: pipeline.budget_int("max_width"),
           max_height: pipeline.budget_int("max_height"),
           min_width: pipeline.budget_int("min_width"),
           min_height: pipeline.budget_int("min_height"),
           max_size: pipeline.budget_int("max_size"),
+          exact_size: StrataHelpers.parse_checker_exact_size(pipeline.budgets["exact_size"]?),
+          aspect_ratio: StrataHelpers.parse_checker_aspect_ratio(pipeline.budgets["aspect_ratio"]?),
+          aspect_tolerance: aspect_tol,
           max_file_size: StrataHelpers.parse_optional_bytes(pipeline.budgets["max_file_size"]?),
           max_ram_bytes: StrataHelpers.parse_optional_bytes(pipeline.budgets["max_ram"]?),
           require_pot: pipeline.budget_bool("require_pot") == true,
           require_even_dimensions: pipeline.budget_bool("require_even_dimensions") == true,
           require_lossless: pipeline.budget_bool("require_lossless") == true,
+          forbid_unused_alpha: pipeline.budget_bool("forbid_unused_alpha") == true,
           forbid_fully_transparent: pipeline.budget_bool("forbid_fully_transparent") == true,
-          target: ctx.manifest.target,
+          target: ctx.manifest.target == "godot4" ? "godot4" : nil,
           strict: ctx.strict? || (pipeline.budget_bool("strict") == true),
           is_atlas: true
         )

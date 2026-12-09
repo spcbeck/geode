@@ -41,6 +41,10 @@ module Geode
         "shadow_expand",
         "quantize_colors",
         "dither",
+        "lossless",
+        "overlay_path",
+        "overlay_fit",
+        "strip_opaque_alpha",
       }
 
       KNOWN_BUDGETS = StrataHelpers::SPRITE_BUDGETS
@@ -92,7 +96,8 @@ module Geode
       def fingerprint(unit : Core::WorkUnit, ctx : Core::BuildContext) : String
         requested = unit.pipeline.option_string("backend") || "auto"
         backend_name = detect_backend_name(requested)
-        "strata.svg|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|backend=#{backend_name}"
+        overlay_hash = StrataHelpers.sidecar_file_hash(unit.pipeline.option_string("overlay_path"), ctx)
+        "strata.svg|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|backend=#{backend_name}|overlay=#{overlay_hash}"
       end
 
       def cook(unit : Core::WorkUnit, ctx : Core::BuildContext) : Core::CookOutcome
@@ -127,7 +132,7 @@ module Geode
             raise ProviderError.new("strata.svg (#{backend_name}) failed for '#{unit.id}': #{detail}")
           end
 
-          cook_opts = StrataHelpers.build_cook_options(p, include_resize: false)
+          cook_opts = StrataHelpers.build_cook_options(p, ctx: ctx, include_resize: false)
           if needs_post_process?(cook_opts)
             img = Luster.read(tmp_png, color_space: Luster::ColorSpace::SRGB)
             processed = Strata::Cooker.cook_image(img, cook_opts)
@@ -137,7 +142,8 @@ module Geode
               cook_opts.format,
               cook_opts.quality,
               quantize_colors: cook_opts.quantize_colors,
-              dither: cook_opts.dither?
+              dither: cook_opts.dither?,
+              lossless: cook_opts.lossless?
             )
           else
             File.rename(tmp_png, out_path)
@@ -159,14 +165,16 @@ module Geode
 
         cfg = StrataHelpers.build_sprite_check_config(unit.pipeline, ctx)
         report = Strata::Checker.run([out_path], cfg)
-        StrataHelpers.map_checker_issues(report.issues, name, unit.pipeline.name)
+        diagnostics = StrataHelpers.map_checker_issues(report.issues, name, unit.pipeline.name)
+        diagnostics.concat(StrataHelpers.check_extra_budgets([out_path], unit.pipeline, name, ctx))
+        diagnostics
       rescue ex : Strata::Error | Luster::Error
         raise ProviderError.new("strata.svg check failed for '#{unit.id}': #{ex.message}")
       end
 
       def inspect(unit : Core::WorkUnit, ctx : Core::BuildContext) : Array(Core::AssetRecord)
-        # Skip intermediate cache:// artifacts so atlas-packed HUD assets are not double-counted.
-        return [] of Core::AssetRecord if unit.pipeline.output.starts_with?("cache://")
+        # Skip intermediate cache:// or staging: true artifacts so packed/final assets are not double-counted.
+        return [] of Core::AssetRecord if unit.pipeline.staging?
 
         out_path = unit.meta["output_path"]
         return [] of Core::AssetRecord unless File.file?(out_path)
@@ -315,7 +323,10 @@ module Geode
           opts.outline_width > 0 ||
           opts.shadow_blur > 0.0 ||
           opts.shadow_offset_x != 0 ||
-          opts.shadow_offset_y != 0
+          opts.shadow_offset_y != 0 ||
+          opts.lossless? ||
+          !opts.overlay_path.nil? ||
+          opts.strip_opaque_alpha?
       end
     end
   end

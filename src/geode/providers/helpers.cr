@@ -1,3 +1,4 @@
+require "compress/gzip"
 require "file_utils"
 require "json"
 require "path"
@@ -86,6 +87,28 @@ module Geode
           byte_size: File.size(expanded).to_i64,
           kind: kind
         )
+      end
+
+      private class CountingIO < IO
+        getter bytes_written : Int64 = 0_i64
+
+        def read(slice : Bytes) : Int32
+          0
+        end
+
+        def write(slice : Bytes) : Nil
+          @bytes_written += slice.size.to_i64
+        end
+      end
+
+      def self.gzip_file_size(path : String) : Int64
+        counter = CountingIO.new
+        File.open(path, "rb") do |file|
+          Compress::Gzip::Writer.open(counter) do |gzip_io|
+            IO.copy(file, gzip_io)
+          end
+        end
+        counter.bytes_written
       end
 
       def self.canonical_yaml_signature(hash : Hash(String, YAML::Any)) : String

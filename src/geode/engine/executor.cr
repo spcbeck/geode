@@ -37,6 +37,9 @@ module Geode
       getter warnings : Array(Core::Diagnostic)
       getter target_report : Targets::TargetBuildReport
       getter duration_ms : Float64
+      @[JSON::Field(emit_null: false)]
+      getter output_root : String? = nil
+      getter? cow_staged : Bool = false
 
       def initialize(
         @profile : String?,
@@ -50,6 +53,8 @@ module Geode
         @duration_ms : Float64,
         @failed_units : Int32 = 0,
         @failures : Array(UnitFailure) = [] of UnitFailure,
+        @output_root : String? = nil,
+        @cow_staged : Bool = false,
       )
       end
     end
@@ -181,7 +186,9 @@ module Geode
           end
         end
 
-        cache.record_outputs(unit_outputs, pipeline_hashes)
+        unless ctx.staged_output?
+          cache.record_outputs(unit_outputs, pipeline_hashes)
+        end
         target_report = target.post_build(ctx, all_artifacts)
         warnings.concat(target_report.diagnostics)
 
@@ -197,7 +204,9 @@ module Geode
           artifacts: all_artifacts,
           warnings: warnings,
           target_report: target_report,
-          duration_ms: elapsed
+          duration_ms: elapsed,
+          output_root: ctx.staged_output? ? ctx.res_root : nil,
+          cow_staged: ctx.cow_staged?
         )
       end
 

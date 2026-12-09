@@ -21,15 +21,10 @@ module Geode
         "height",
         "color_space",
         "bit_depth",
+        "lossless",
       }
 
-      KNOWN_BUDGETS = Set{
-        "vram_format",
-        "max_vram",
-        "max_size",
-        "require_pot",
-        "strict",
-      }
+      KNOWN_BUDGETS = LusterHelpers::LUSTER_BUDGETS
 
       def known_option_keys : Set(String)?
         KNOWN_OPTIONS
@@ -95,6 +90,7 @@ module Geode
         fmt = Luster::Format.parse(p.option_string("format") || "ktx2")
         quality = p.option_int("quality") || 90
         bit_depth = p.option_int("bit_depth") || 8
+        lossless = p.option_bool("lossless")
         pixel_fmt = p.option_string("pixel_format").try { |str| Luster::GPUPixelFormat.parse(str) }
         supercomp = Luster::Codec::KTX2::Supercompression.parse(p.option_string("supercompression") || "none")
         requested_cs = p.option_string("color_space").try { |cs_str| Luster::ColorSpace.parse(cs_str) }
@@ -169,7 +165,7 @@ module Geode
             levels = mips ? Luster::Transforms::Mips.generate(cross_img).map { |lvl| [lvl] } : [[cross_img]]
             Luster.write_gpu_container(out_path, levels, format: fmt, pixel_format: pixel_fmt, supercompression: supercomp)
           else
-            Luster.write(out_path, cross_img, format: fmt, quality: quality, bit_depth: bit_depth)
+            Luster.write(out_path, cross_img, format: fmt, quality: quality, bit_depth: bit_depth, lossless: lossless)
           end
         when "equirect"
           eq_img = if c = cube_in
@@ -187,7 +183,7 @@ module Geode
             levels = mips ? Luster::Transforms::Mips.generate(eq_img).map { |lvl| [lvl] } : [[eq_img]]
             Luster.write_gpu_container(out_path, levels, format: fmt, pixel_format: pixel_fmt, supercompression: supercomp)
           else
-            Luster.write(out_path, eq_img, format: fmt, quality: quality, bit_depth: bit_depth)
+            Luster.write(out_path, eq_img, format: fmt, quality: quality, bit_depth: bit_depth, lossless: lossless)
           end
         else
           raise ProviderError.new("Unsupported luster.sky target layout '#{to_mode}' (expected cubemap, cross, vcross, strip, or equirect)")
@@ -204,26 +200,9 @@ module Geode
         out_path = unit.meta["output_path"]
         return [] of Core::Diagnostic unless File.file?(out_path)
 
-        vram_fmt_str = unit.pipeline.budget_string("vram_format") || ctx.manifest.budgets.try(&.vram_format) || "bc7"
-        vram_fmt = Luster::VramFormat.parse(vram_fmt_str)
-        max_vram = if val = unit.pipeline.budgets["max_vram"]?
-                     case raw = val.raw
-                     when Int64  then Core::Units.parse_bytes(raw)
-                     when String then Core::Units.parse_bytes(raw)
-                     end
-                   end
-
-        cfg = Luster::Checker::Config.new(
-          max_size: unit.pipeline.budget_int("max_size"),
-          require_pot: unit.pipeline.budget_bool("require_pot") == true,
-          max_vram_bytes: max_vram,
-          vram_format: vram_fmt,
-          target: ctx.manifest.target == "godot4" ? Luster::Target::Godot4 : nil,
-          strict: ctx.strict? || (unit.pipeline.budget_bool("strict") == true)
-        )
-
+        cfg = LusterHelpers.build_checker_config(unit.pipeline, ctx)
         report = Luster::Checker.run([out_path], cfg)
-        report.issues.map do |issue|
+        diagnostics = report.issues.map do |issue|
           Core::Diagnostic.new(
             severity: Core::Severity.parse(issue.severity.label),
             provider: name,
@@ -233,6 +212,8 @@ module Geode
             message: issue.message
           )
         end
+        diagnostics.concat(LusterHelpers.check_extra_budgets([out_path], unit.pipeline, name, ctx))
+        diagnostics
       rescue ex : Luster::Error
         raise ProviderError.new("luster.sky check failed for '#{unit.id}': #{ex.message}")
       end

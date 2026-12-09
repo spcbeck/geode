@@ -52,6 +52,11 @@ module Geode
 
           opts = {} of String => YAML::Any
           set_opt_int(opts, "max_size", entry.max_size || defs.try(&.max_size))
+          set_opt_int(opts, "color_max_size", entry.color_max_size || defs.try(&.color_max_size))
+          set_opt_int(opts, "normal_max_size", entry.normal_max_size || defs.try(&.normal_max_size))
+          set_opt_int(opts, "orm_max_size", entry.orm_max_size || defs.try(&.orm_max_size))
+          set_opt_int(opts, "emissive_max_size", entry.emissive_max_size || defs.try(&.emissive_max_size))
+          set_opt_int(opts, "data_max_size", entry.data_max_size || defs.try(&.data_max_size))
           set_opt_str(opts, "format", entry.format || defs.try(&.format))
           set_opt_int(opts, "quality", entry.quality || defs.try(&.quality))
           set_opt_str(opts, "filter", entry.filter || defs.try(&.filter))
@@ -63,14 +68,38 @@ module Geode
           set_opt_bool(opts, "mips", pick_bool(entry.mips?, defs.try(&.mips?)))
           set_opt_str(opts, "pixel_format", entry.pixel_format || defs.try(&.pixel_format))
           set_opt_str(opts, "supercompression", entry.supercompression || defs.try(&.supercompression))
+          set_opt_str(opts, "ktx2_mode", entry.ktx2_mode || defs.try(&.ktx2_mode))
           set_opt_int(opts, "bit_depth", entry.bit_depth || defs.try(&.bit_depth))
+          set_opt_bool(opts, "lossless", pick_bool(entry.lossless?, defs.try(&.lossless?)))
+          inc_unmatched = pick_bool(entry.include_unmatched?, pick_bool(defs.try(&.include_unmatched?), luster_manifest.include_unmatched?))
+          set_opt_bool(opts, "include_unmatched", inc_unmatched)
+
+          budgets = {} of String => YAML::Any
+          if chk = luster_manifest.check
+            set_opt_int(budgets, "max_size", chk.max_size)
+            set_opt_int(budgets, "color_max_size", chk.color_max_size)
+            set_opt_int(budgets, "normal_max_size", chk.normal_max_size)
+            set_opt_int(budgets, "orm_max_size", chk.orm_max_size)
+            set_opt_int(budgets, "emissive_max_size", chk.emissive_max_size)
+            set_opt_int(budgets, "data_max_size", chk.data_max_size)
+            set_opt_bool(budgets, "require_pot", chk.pot?)
+            set_opt_str(budgets, "max_vram", chk.max_vram)
+            set_opt_str(budgets, "vram_format", chk.vram_format)
+            set_opt_bool(budgets, "strict", chk.strict?)
+            set_opt_bool(budgets, "check_normal_maps", chk.check_normal_maps?)
+            set_opt_bool(budgets, "check_pbr_channels", chk.check_pbr_channels?)
+            set_opt_float(budgets, "min_channel_std", chk.min_channel_std)
+            set_opt_bool(budgets, "forbid_unused_alpha", chk.forbid_unused_alpha?)
+            set_opt_bool(budgets, "include_unmatched", chk.include_unmatched?)
+          end
 
           pipeline = PipelineEntry.new(
             name: entry.name,
             provider: "luster.pbr",
             source: File.expand_path(entry.source, luster_dir),
             output: File.expand_path(entry.output, luster_dir),
-            options: opts
+            options: opts,
+            budgets: budgets
           )
           config.pipelines << pipeline
           existing_names << entry.name
@@ -96,12 +125,29 @@ module Geode
           opts = {} of String => YAML::Any
           set_opt_str(opts, "format", entry.format || defs.try(&.format))
           set_opt_float(opts, "quality", entry.quality || defs.try(&.quality))
+          set_opt_int(opts, "bitrate", entry.bitrate || defs.try(&.bitrate))
           set_opt_int(opts, "bit_depth", entry.bit_depth || defs.try(&.bit_depth))
           set_opt_int(opts, "sample_rate", entry.sample_rate || defs.try(&.sample_rate))
           set_opt_int(opts, "channels", entry.channels || defs.try(&.channels))
           set_opt_bool(opts, "mono", pick_bool(entry.mono?, defs.try(&.mono?)))
           set_opt_bool(opts, "auto_mono", pick_bool(entry.auto_mono?, defs.try(&.auto_mono?)))
+          set_opt_str(opts, "preset", entry.preset || defs.try(&.preset))
           set_opt_float(opts, "highpass_hz", entry.highpass_hz || defs.try(&.highpass_hz))
+          set_opt_float(opts, "lowpass_hz", entry.lowpass_hz || defs.try(&.lowpass_hz))
+          eq_bands = entry.resolved_eq_bands
+          eq_bands = defs.resolved_eq_bands if eq_bands.empty? && defs
+          unless eq_bands.empty?
+            eq_specs = eq_bands.map { |band| YAML::Any.new("#{band.freq_hz}:#{band.q}:#{band.gain_db}") }
+            opts["eq"] = YAML::Any.new(eq_specs)
+          end
+          comp_cfg = entry.resolved_compressor || defs.try(&.resolved_compressor)
+          if comp = comp_cfg
+            set_opt_str(opts, "compress", "#{comp.threshold_db}:#{comp.ratio}:#{comp.attack_ms}:#{comp.release_ms}:#{comp.makeup_db}")
+          end
+          comp_mode = entry.compress_mode || defs.try(&.compress_mode) || comp_cfg.try(&.detector.label)
+          set_opt_str(opts, "compress_mode", comp_mode)
+          set_opt_float(opts, "loop_preroll_ms", entry.loop_preroll_ms || defs.try(&.loop_preroll_ms))
+          set_opt_float(opts, "pitch_semitones", entry.pitch_semitones || defs.try(&.pitch_semitones))
           set_opt_bool(opts, "remove_dc", pick_bool(entry.remove_dc?, defs.try(&.remove_dc?)))
           set_opt_bool(opts, "trim_silence", pick_bool(entry.trim_silence?, defs.try(&.trim_silence?)))
           set_opt_float(opts, "trim_threshold_db", entry.trim_threshold_db || defs.try(&.trim_threshold_db))
@@ -145,6 +191,9 @@ module Geode
           set_opt_float(budgets, "min_stereo_correlation", sb.try(&.min_stereo_correlation) || db.try(&.min_stereo_correlation))
           set_opt_float(budgets, "max_loop_seam_db", sb.try(&.max_loop_seam_db) || db.try(&.max_loop_seam_db))
           set_opt_float(budgets, "max_lra_lu", sb.try(&.max_lra_lu) || db.try(&.max_lra_lu))
+          if lgs = sb.try(&.loop_globs) || db.try(&.loop_globs) || chime_manifest.loop_globs
+            budgets["loop_globs"] = YAML::Any.new(lgs.map { |pat| YAML::Any.new(pat) })
+          end
           set_opt_bool(budgets, "strict", pick_bool(sb.try(&.strict?), db.try(&.strict?)))
 
           src_abs = File.expand_path(entry.source, chime_dir)
@@ -176,6 +225,8 @@ module Geode
             set_opt_str(rand_opts, "playback_mode", entry.randomizer_mode || defs.try(&.randomizer_mode))
             set_opt_float(rand_opts, "random_pitch", entry.random_pitch || defs.try(&.random_pitch))
             set_opt_float(rand_opts, "random_volume_offset_db", entry.random_volume_offset_db || defs.try(&.random_volume_offset_db))
+            set_opt_str(rand_opts, "group_suffix_regex", entry.group_suffix_regex || defs.try(&.group_suffix_regex))
+            set_opt_str(rand_opts, "output_suffix", entry.output_suffix || defs.try(&.output_suffix))
 
             config.pipelines << PipelineEntry.new(
               name: rand_name,

@@ -101,4 +101,128 @@ describe Geode::Providers::ExecCLI do
       Geode::CLI.run(["check", "-m", manifest_path], stdout_io, stderr_io).should eq(0)
     end
   end
+
+  it "auto-inspects sprite/audio exec outputs and enforces native sprite and audio budgets alongside check_cmd" do
+    with_temp_dir do |dir|
+      img_dir = File.join(dir, "raw", "sprites")
+      sfx_dir = File.join(dir, "raw", "audio")
+      FileUtils.mkdir_p(img_dir)
+      FileUtils.mkdir_p(sfx_dir)
+
+      # Non-POT 100x50 sprite and 1.0s stereo 44.1kHz WAV
+      write_solid_png(File.join(img_dir, "ship.png"), 100, 50, 0.2_f32, 0.7_f32, 0.9_f32)
+      tone = Chime::AudioBuffer.sine(frames: 44100, sample_rate: 44100, channels: 2, frequency: 440.0, amplitude: 0.25_f32)
+      Chime.write(File.join(sfx_dir, "laser.wav"), tone, format: Chime::Format::WAV, bit_depth: 16)
+
+      manifest_ok = File.join(dir, "geode_ok.yml")
+      File.write(manifest_ok, <<-YAML)
+        version: 1
+        target: generic
+        source_root: ./raw
+        res_root: ./dist
+        pipelines:
+          - name: sprites_cat
+            provider: exec
+            source: sprites
+            output: assets/sprites_cat
+            match: ["**/*.png"]
+            options:
+              category: sprite
+              output_ext: ".png"
+              cook_cmd: "cp {input} {output}"
+            budgets:
+              max_width: 128
+          - name: sprites_inferred
+            provider: exec
+            source: sprites
+            output: assets/sprites_inferred
+            match: ["**/*.png"]
+            options:
+              output_ext: ".png"
+              cook_cmd: "cp {input} {output}"
+          - name: sfx_inferred
+            provider: exec
+            source: audio
+            output: assets/audio
+            match: ["**/*.wav"]
+            options:
+              output_ext: ".wav"
+              cook_cmd: "cp {input} {output}"
+            budgets:
+              max_duration: 2.0
+        YAML
+
+      stdout_io = IO::Memory.new
+      stderr_io = IO::Memory.new
+      Geode::CLI.run(["build", "-m", manifest_ok], stdout_io, stderr_io).should eq(0)
+
+      stdout_io.clear
+      Geode::CLI.run(["inspect", "-m", manifest_ok, "--json"], stdout_io, stderr_io).should eq(0)
+      insp = JSON.parse(stdout_io.to_s)
+      assets = insp["assets"].as_a
+
+      cat_rec = assets.find! { |item| item["pipeline"].as_s == "sprites_cat" }
+      cat_rec["category"].as_s.should eq("sprite")
+      cat_rec["width"].as_i.should eq(100)
+      cat_rec["height"].as_i.should eq(50)
+      cat_rec["vram_bytes"].as_i64.should eq(20_000_i64)
+
+      inf_sprite = assets.find! { |item| item["pipeline"].as_s == "sprites_inferred" }
+      inf_sprite["category"].as_s.should eq("sprite")
+      inf_sprite["width"].as_i.should eq(100)
+      inf_sprite["vram_bytes"].as_i64.should eq(20_000_i64)
+
+      inf_audio = assets.find! { |item| item["pipeline"].as_s == "sfx_inferred" }
+      inf_audio["category"].as_s.should eq("audio")
+      inf_audio["audio_ram_bytes"].as_i64.should eq(176_400_i64)
+      inf_audio["duration_sec"].as_f.should be_close(1.0, 0.02)
+
+      stdout_io.clear
+      Geode::CLI.run(["check", "-m", manifest_ok, "--json"], stdout_io, stderr_io).should eq(0)
+
+      # Failing budgets alongside check_cmd
+      manifest_fail = File.join(dir, "geode_fail.yml")
+      File.write(manifest_fail, <<-YAML)
+        version: 1
+        target: generic
+        source_root: ./raw
+        res_root: ./dist
+        pipelines:
+          - name: sprites_cat
+            provider: exec
+            source: sprites
+            output: assets/sprites_cat
+            match: ["**/*.png"]
+            options:
+              category: sprite
+              output_ext: ".png"
+              cook_cmd: "cp {input} {output}"
+              check_cmd: "printf '{\\"diagnostics\\":[{\\"severity\\":\\"warning\\",\\"rule\\":\\"custom.note\\",\\"message\\":\\"from check_cmd\\"}]}'"
+            budgets:
+              max_width: 64
+              require_pot: true
+          - name: sfx_inferred
+            provider: exec
+            source: audio
+            output: assets/audio
+            match: ["**/*.wav"]
+            options:
+              output_ext: ".wav"
+              cook_cmd: "cp {input} {output}"
+            budgets:
+              max_duration: 0.5
+              require_mono: true
+        YAML
+
+      stdout_io.clear
+      Geode::CLI.run(["check", "-m", manifest_fail, "--json"], stdout_io, stderr_io).should eq(2)
+      chk = JSON.parse(stdout_io.to_s)
+      rules = chk["diagnostics"].as_a.map(&.["rule"].as_s)
+      rules.should contain("custom.note")
+      rules.should contain("strata.max_width")
+      rules.should contain("strata.require_pot")
+      rules.should contain("chime.max_duration")
+      rules.should contain("chime.require_mono")
+    end
+  end
 end

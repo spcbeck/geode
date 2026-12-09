@@ -21,6 +21,8 @@ module Geode
       getter glb_textures_stale : Int32
       getter glb_textures_synced : Int32
       getter glb_texture_leftovers : Int32
+      getter glb_cache_hits : Int32 = 0
+      getter glb_cache_misses : Int32 = 0
       getter diagnostics : Array(Core::Diagnostic)
       getter? passed : Bool
 
@@ -38,6 +40,8 @@ module Geode
         @glb_texture_leftovers : Int32 = 0,
         @diagnostics : Array(Core::Diagnostic) = [] of Core::Diagnostic,
         @passed : Bool = true,
+        @glb_cache_hits : Int32 = 0,
+        @glb_cache_misses : Int32 = 0,
       )
       end
     end
@@ -45,6 +49,23 @@ module Geode
     # Godot 4 target coordinating `.import` enforcement, orphan pruning, and semantic auditing.
     class Godot4 < Target
       SKIP_DIRS = Set{".git", ".godot", ".geode-cache", ".cache", "builds", "node_modules", ".shards"}
+
+      private struct ScopedTargets
+        getter glb_sync_paths : Array(String)
+        getter facet_import_targets : Array(String)
+        getter audio_import_paths : Array(String)
+        getter images : Array(String)
+        getter audio_files : Array(String)
+
+        def initialize(
+          @glb_sync_paths : Array(String),
+          @facet_import_targets : Array(String),
+          @audio_import_paths : Array(String),
+          @images : Array(String),
+          @audio_files : Array(String),
+        )
+        end
+      end
 
       def name : String
         "godot4"
@@ -73,13 +94,15 @@ module Geode
         do_imports = godot_cfg.try(&.enforce_imports_on_build) == true
         explicit_sync = godot_cfg.try(&.sync_glb_textures)
         do_sync = explicit_sync.nil? ? do_imports : (explicit_sync == true)
+        scoped = scoped_paths_for_selected_pipelines(ctx)
 
         if do_imports
           outcome = enforce_imports(
             ctx,
             check_only: false,
             dry_run: ctx.dry_run?,
-            sync_glb_textures: do_sync
+            sync_glb_textures: do_sync,
+            scoped_paths: scoped
           )
           TargetBuildReport.new(
             imports_modified: outcome.modified_files,
@@ -90,6 +113,9 @@ module Geode
           )
         elsif do_sync
           return TargetBuildReport.new unless Dir.exists?(ctx.res_root)
+          if scoped && scoped.empty?
+            return TargetBuildReport.new
+          end
           diagnostics = [] of Core::Diagnostic
           strict = ctx.strict? || godot_cfg.try(&.strict_imports) == true
           sync_report = run_glb_texture_sync(
@@ -97,7 +123,10 @@ module Geode
             check_only: false,
             dry_run: ctx.dry_run?,
             strict: strict,
-            diagnostics: diagnostics
+            diagnostics: diagnostics,
+            paths: scoped,
+            jobs: ctx.jobs,
+            cache_dir: ctx.cache_dir
           )
           TargetBuildReport.new(
             glb_textures_synced: sync_report.synced,
@@ -110,12 +139,30 @@ module Geode
 
       def audit(ctx : Core::BuildContext, strict : Bool) : Array(Core::Diagnostic)
         diags = validate_project(ctx)
-        outcome = enforce_imports(ctx, check_only: true, dry_run: true, strict: strict)
+        scoped = scoped_paths_for_selected_pipelines(ctx)
+        outcome = enforce_imports(ctx, check_only: true, dry_run: true, strict: strict, scoped_paths: scoped)
         diags.concat(outcome.diagnostics)
         diags
       end
 
-      # Enforces or audits Godot 4 `.import` files and `.godot/imported/` orphans under `ctx.res_root`.
+      # Returns output directory paths for pipelines selected by `ctx.only` (or `nil` when unscoped).
+      def scoped_paths_for_selected_pipelines(ctx : Core::BuildContext) : Array(String)?
+        only = ctx.only
+        return unless only
+
+        raw_dirs = [] of String
+        ctx.manifest.pipelines.each do |pipeline|
+          next unless only.includes?(pipeline.name)
+          next if pipeline.staging?
+          out_abs = File.expand_path(ctx.resolve_output(pipeline.output))
+          raw_dirs << out_abs if File.exists?(out_abs)
+        end
+
+        prune_nested_paths(raw_dirs)
+      end
+
+      # Enforces or audits Godot 4 `.import` files and `.godot/imported/` orphans under `ctx.res_root`
+      # or restricted to `scoped_paths` when provided.
       def enforce_imports(
         ctx : Core::BuildContext,
         check_only : Bool = false,
@@ -124,14 +171,16 @@ module Geode
         strict : Bool? = nil,
         fail_unknown : Bool? = nil,
         sync_glb_textures : Bool? = nil,
+        scoped_paths : Array(String)? = nil,
       ) : GodotImportsOutcome
         godot_cfg = ctx.manifest.godot
         effective_strict = strict.nil? ? (ctx.strict? || godot_cfg.try(&.strict_imports) == true) : strict
         effective_fail_unknown = fail_unknown.nil? ? (godot_cfg.try(&.fail_unknown_imports) == true) : fail_unknown
         effective_sync = sync_glb_textures.nil? ? (godot_cfg.try(&.sync_glb_textures) != false) : sync_glb_textures
         forbid_orphans = ctx.manifest.budgets.try(&.forbid_orphan_imports) == true
+        is_scoped = !scoped_paths.nil?
         effective_prune = if prune_orphans.nil?
-                            (godot_cfg.try(&.prune_orphans) == true) || (check_only && forbid_orphans)
+                            is_scoped ? false : ((godot_cfg.try(&.prune_orphans) == true) || (check_only && forbid_orphans))
                           else
                             prune_orphans
                           end
@@ -151,33 +200,53 @@ module Geode
           return GodotImportsOutcome.new(diagnostics: diagnostics, passed: passed)
         end
 
+        if scoped_paths && scoped_paths.empty?
+          return GodotImportsOutcome.new(passed: true)
+        end
+
+        cfg_path, in_memory_cfg = resolve_import_config(ctx)
+        effective_cfg = in_memory_cfg || cfg_path.try { |path| Facet::GodotImports.load_config(path) }
+
+        scoped_targets = scoped_paths.try { |paths| expand_scoped_targets(paths, ctx, effective_cfg) }
+
         sync_report = if effective_sync
-                        run_glb_texture_sync(
-                          ctx.res_root,
-                          check_only: check_only,
-                          dry_run: dry_run,
-                          strict: effective_strict,
-                          diagnostics: diagnostics,
-                          prune_leftovers: effective_prune
-                        )
+                        glb_paths = scoped_targets.try(&.glb_sync_paths)
+                        if glb_paths && glb_paths.empty?
+                          GlbTextureSyncReport.new
+                        else
+                          run_glb_texture_sync(
+                            ctx.res_root,
+                            check_only: check_only,
+                            dry_run: dry_run,
+                            strict: effective_strict,
+                            diagnostics: diagnostics,
+                            prune_leftovers: effective_prune,
+                            paths: glb_paths,
+                            jobs: ctx.jobs,
+                            cache_dir: ctx.cache_dir
+                          )
+                        end
                       else
                         GlbTextureSyncReport.new
                       end
 
-        cfg_path, in_memory_cfg = resolve_import_config(ctx)
-        effective_cfg = in_memory_cfg || cfg_path.try { |path| Facet::GodotImports.load_config(path) }
-        opts = Facet::GodotImports::GodotImportOptions.new(
-          config_path: cfg_path,
-          dry_run: dry_run,
-          check: check_only,
-          fail_unknown: effective_fail_unknown,
-          prune_orphans: effective_prune,
-          project_root: ctx.res_root,
-          jobs: ctx.jobs,
-          config: in_memory_cfg
-        )
-
-        report = Facet.godot_imports([ctx.res_root], opts)
+        facet_targets = scoped_targets ? scoped_targets.facet_import_targets : [ctx.res_root]
+        report = if facet_targets.empty? && !effective_prune
+                   empty_facet_report
+                 else
+                   run_targets = facet_targets.empty? ? [ctx.res_root] : facet_targets
+                   opts = Facet::GodotImports::GodotImportOptions.new(
+                     config_path: cfg_path,
+                     dry_run: dry_run,
+                     check: check_only,
+                     fail_unknown: effective_fail_unknown,
+                     prune_orphans: effective_prune,
+                     project_root: ctx.res_root,
+                     jobs: ctx.jobs,
+                     config: in_memory_cfg
+                   )
+                   Facet.godot_imports(run_targets, opts)
+                 end
 
         if check_only && report.modified_files > 0
           if report.modified_paths.empty?
@@ -241,7 +310,12 @@ module Geode
           )
         end
 
-        audio_import_paths = collect_audio_import_files(ctx.res_root, ctx, effective_cfg)
+        audio_import_paths = if scoped_targets
+                               scoped_targets.audio_import_paths
+                             else
+                               collect_audio_import_files(ctx.res_root, ctx, effective_cfg)
+                             end
+        audio_opts = build_audio_enforcer_options(ctx, dry_run: dry_run, check_only: check_only)
         audio_report = if audio_import_paths.empty?
                          Chime::Godot::ImportEnforcer::Report.new(
                            total_files: 0,
@@ -254,18 +328,20 @@ module Geode
                            passed: true
                          )
                        else
-                         Chime::Godot::ImportEnforcer.run(
-                           audio_import_paths,
-                           Chime::Godot::ImportEnforcer::Options.new(
-                             dry_run: dry_run,
-                             check: check_only,
-                             jobs: ctx.jobs
-                           )
-                         )
+                         Chime::Godot::ImportEnforcer.run(audio_import_paths, audio_opts)
                        end
 
-        if check_only && audio_report.modified_files > 0
-          audio_report.modified_paths.each do |imp_path|
+        audio_modified_set = audio_report.modified_paths.map { |path| File.expand_path(path) }.to_set
+        loop_glob_modified, loop_glob_compliant_delta = enforce_audio_loop_globs(
+          audio_import_paths,
+          ctx,
+          check_only: check_only,
+          dry_run: dry_run,
+          already_modified: audio_modified_set
+        )
+
+        if check_only && !audio_modified_set.empty?
+          audio_modified_set.to_a.sort!.each do |imp_path|
             rel_path = Providers::Helpers.relative_posix(imp_path, ctx.res_root)
             diagnostics << Core::Diagnostic.new(
               severity: Core::Severity::Error,
@@ -293,13 +369,22 @@ module Geode
           end
         end
 
-        run_semantic_import_audit(ctx, effective_strict, diagnostics, effective_cfg)
+        run_semantic_import_audit(
+          ctx,
+          effective_strict,
+          diagnostics,
+          effective_cfg,
+          scoped_targets: scoped_targets
+        )
 
         passed = diagnostics.none?(&.error?) && (!effective_strict || diagnostics.none?(&.warning?))
+        total_audio_mod = audio_report.modified_files + loop_glob_modified
+        total_audio_comp = Math.max(0, audio_report.compliant_files - loop_glob_compliant_delta)
+
         GodotImportsOutcome.new(
           total_files: report.total_files + audio_report.total_files,
-          modified_files: report.modified_files + audio_report.modified_files,
-          compliant_files: report.compliant_files + audio_report.compliant_files,
+          modified_files: report.modified_files + total_audio_mod,
+          compliant_files: report.compliant_files + total_audio_comp,
           unknown_files: report.unknown_files,
           unknown_paths: report.unknown_paths,
           orphans_found: report.orphans_found,
@@ -308,11 +393,30 @@ module Geode
           glb_textures_stale: sync_report.stale,
           glb_textures_synced: sync_report.synced,
           glb_texture_leftovers: sync_report.cross_ext_leftovers.size,
+          glb_cache_hits: sync_report.cache_hits,
+          glb_cache_misses: sync_report.cache_misses,
           diagnostics: diagnostics,
           passed: passed
         )
       rescue ex : Facet::Error | Luster::Error | Chime::Error | Strata::Error
         raise ConfigError.new("Godot 4 import processing failed: #{ex.message}")
+      end
+
+      private def empty_facet_report : Facet::GodotImports::GodotImportsReport
+        Facet::GodotImports::GodotImportsReport.new(
+          total_files: 0,
+          modified_files: 0,
+          compliant_files: 0,
+          unknown_files: 0,
+          unknown_paths: [] of String,
+          by_kind: {} of String => Int32,
+          size_limits: {} of String => Int32,
+          changed_caps: {} of String => Int32,
+          orphans_found: 0,
+          orphans_removed: 0,
+          orphan_bytes_freed: 0_i64,
+          duration_ms: 0.0
+        )
       end
 
       private def run_glb_texture_sync(
@@ -322,12 +426,18 @@ module Geode
         strict : Bool,
         diagnostics : Array(Core::Diagnostic),
         prune_leftovers : Bool = false,
+        paths : Array(String)? = nil,
+        jobs : Int32 = 4,
+        cache_dir : String? = nil,
       ) : GlbTextureSyncReport
         sync_report = Godot4GlbSync.sync(
           res_root,
           fix: !check_only,
           dry_run: dry_run,
-          prune_leftovers: prune_leftovers
+          prune_leftovers: prune_leftovers,
+          paths: paths,
+          jobs: jobs,
+          cache_dir: cache_dir
         )
 
         if check_only || dry_run
@@ -356,6 +466,266 @@ module Geode
         end
 
         sync_report
+      end
+
+      private def expand_scoped_targets(
+        scoped_paths : Array(String),
+        ctx : Core::BuildContext,
+        import_cfg : Facet::GodotImports::GodotImportConfigFile?,
+      ) : ScopedTargets
+        glb_sync_paths = Set(String).new
+        facet_import_targets = Set(String).new
+        audio_imports = Set(String).new
+        images = Set(String).new
+        audio_files = Set(String).new
+
+        scoped_paths.each do |raw_path|
+          expanded = File.expand_path(raw_path)
+          raise ConfigError.new("Scoped imports path not found: #{expanded}") unless File.exists?(expanded)
+
+          if File.directory?(expanded)
+            glb_sync_paths << expanded
+            facet_import_targets << expanded
+            walk_audio_imports(expanded, audio_imports)
+            walk_res_media(expanded, images, audio_files)
+          elsif File.file?(expanded)
+            lower = expanded.downcase
+            if lower.ends_with?(".glb")
+              glb_sync_paths << expanded
+              Godot4GlbSync.discover_extracted_siblings(expanded, ctx.res_root).each do |sib|
+                images << sib
+                imp = "#{sib}.import"
+                facet_import_targets << imp if File.file?(imp)
+              end
+            elsif lower.ends_with?(".import")
+              asset_path = expanded.rchop(".import")
+              if Chime::Godot::ImportEnforcer::IMPORT_SUFFIXES.any? { |sfx| lower.ends_with?(sfx) }
+                audio_imports << expanded
+                audio_files << asset_path if File.file?(asset_path)
+              else
+                facet_import_targets << expanded
+                images << asset_path if File.file?(asset_path) && Luster::Format.from_extension?(asset_path)
+              end
+            elsif Luster::Format.from_extension?(expanded)
+              images << expanded
+              imp = "#{expanded}.import"
+              facet_import_targets << imp if File.file?(imp)
+            elsif Chime::Format.from_extension?(expanded)
+              audio_files << expanded
+              imp = "#{expanded}.import"
+              audio_imports << imp if File.file?(imp)
+            end
+          end
+        end
+
+        filtered_audio_imports = audio_imports.reject do |imp_path|
+          asset_path = imp_path.rchop(".import")
+          resolve_image_rule_kind(asset_path, ctx, import_cfg).in?("excluded", "ignore")
+        end
+
+        ScopedTargets.new(
+          glb_sync_paths: glb_sync_paths.to_a.sort!,
+          facet_import_targets: facet_import_targets.to_a.sort!,
+          audio_import_paths: filtered_audio_imports.sort!,
+          images: images.to_a.sort!,
+          audio_files: audio_files.to_a.sort!
+        )
+      end
+
+      private def prune_nested_paths(paths : Array(String)) : Array(String)
+        unique = paths.uniq.sort_by!(&.size)
+        kept = [] of String
+        unique.each do |cand|
+          if File.directory?(cand)
+            next if kept.any? { |parent| cand == parent || (File.directory?(parent) && cand.starts_with?(parent + File::SEPARATOR)) }
+          end
+          kept << cand
+        end
+        kept.sort!
+      end
+
+      private def build_audio_enforcer_options(
+        ctx : Core::BuildContext,
+        dry_run : Bool,
+        check_only : Bool,
+      ) : Chime::Godot::ImportEnforcer::Options
+        rules = ctx.manifest.godot.try(&.audio_import_rules)
+        thresh = if raw_thresh = rules.try(&.large_wav_ram_threshold)
+                   Core::Units.parse_bytes(raw_thresh)
+                 else
+                   Chime::Godot::ImportAuditor::LARGE_WAV_RAM_THRESHOLD
+                 end
+
+        Chime::Godot::ImportEnforcer::Options.new(
+          dry_run: dry_run,
+          check: check_only,
+          large_wav_ram_threshold: thresh,
+          large_wav_compress_mode: rules.try(&.large_wav_compress_mode) || 2,
+          small_wav_compress_mode: rules.try(&.small_wav_compress_mode) || 0,
+          enforce_non_loop_off: rules.try(&.enforce_non_loop_off) != false,
+          disable_godot_dsp: rules.try(&.disable_godot_dsp) != false,
+          sync_wav_loop_markers: rules.try(&.sync_wav_loop_markers) != false,
+          loop_globs: rules.try(&.loop_globs),
+          jobs: ctx.jobs
+        )
+      end
+
+      private def resolve_audio_loop_override(audio_path : String, ctx : Core::BuildContext) : Bool?
+        rel_res = Providers::Helpers.relative_posix(audio_path, ctx.res_root)
+        global_rules = ctx.manifest.godot.try(&.audio_import_rules)
+
+        forced_loop : Bool? = nil
+        if gr = global_rules
+          if !rel_res.starts_with?("..")
+            if (lgs = gr.loop_globs) && lgs.any? { |pat| Core::Units.glob_match?(pat, rel_res) }
+              forced_loop = true
+            end
+            if (nlgs = gr.non_loop_globs) && nlgs.any? { |pat| Core::Units.glob_match?(pat, rel_res) }
+              forced_loop = false
+            end
+          end
+        end
+
+        expanded = File.expand_path(audio_path)
+        ctx.manifest.pipelines.each do |pipeline|
+          next unless pipeline.provider == "chime.audio"
+          out_dir = File.expand_path(ctx.resolve_output(pipeline.output))
+          next unless expanded == out_dir || expanded.starts_with?(out_dir + File::SEPARATOR)
+
+          rel_pipe = Providers::Helpers.relative_posix(expanded, out_dir)
+          if lgs = pipeline.budget_string_array("loop_globs")
+            if lgs.any? { |pat| Core::Units.glob_match?(pat, rel_pipe) || (!rel_res.starts_with?("..") && Core::Units.glob_match?(pat, rel_res)) }
+              forced_loop = true
+            end
+          end
+          if nlgs = pipeline.budget_string_array("non_loop_globs")
+            if nlgs.any? { |pat| Core::Units.glob_match?(pat, rel_pipe) || (!rel_res.starts_with?("..") && Core::Units.glob_match?(pat, rel_res)) }
+              forced_loop = false
+            end
+          end
+        end
+
+        forced_loop
+      end
+
+      private def enforce_audio_loop_globs(
+        audio_import_paths : Array(String),
+        ctx : Core::BuildContext,
+        check_only : Bool,
+        dry_run : Bool,
+        already_modified : Set(String),
+      ) : {Int32, Int32}
+        return {0, 0} if audio_import_paths.empty?
+        has_any_globs = !(ctx.manifest.godot.try(&.audio_import_rules).try { |rule| rule.loop_globs || rule.non_loop_globs }.nil?) ||
+                        ctx.manifest.pipelines.any? { |pipeline| pipeline.provider == "chime.audio" && (pipeline.budgets.has_key?("loop_globs") || pipeline.budgets.has_key?("non_loop_globs")) }
+        return {0, 0} unless has_any_globs
+
+        extra_modified = 0
+        compliant_delta = 0
+
+        audio_import_paths.each do |imp_path|
+          asset_path = imp_path.rchop(".import")
+          next unless File.file?(asset_path)
+          forced = resolve_audio_loop_override(asset_path, ctx)
+          next if forced.nil?
+
+          ext = File.extname(asset_path).downcase
+          targets = case ext
+                    when ".ogg", ".oga", ".mp3"
+                      {"loop" => (forced ? "true" : "false")}
+                    when ".wav", ".wave"
+                      {"edit/loop_mode" => (forced ? "1" : "0")}
+                    else
+                      next
+                    end
+
+          orig = File.read(imp_path)
+          updated, changed = update_ini_params_section(orig, targets)
+          next unless changed
+
+          if !check_only && !dry_run
+            Chime.write_atomic_text(imp_path, updated)
+          end
+
+          expanded_imp = File.expand_path(imp_path)
+          unless already_modified.includes?(expanded_imp)
+            already_modified << expanded_imp
+            extra_modified += 1
+            compliant_delta += 1
+          end
+        end
+
+        {extra_modified, compliant_delta}
+      end
+
+      private def update_ini_params_section(content : String, targets : Hash(String, String)) : {String, Bool}
+        lines = content.split('\n', remove_empty: false)
+        has_trailing_nl = content.ends_with?('\n')
+        lines.pop if has_trailing_nl && !lines.empty? && lines.last.empty?
+
+        out_lines = [] of String
+        in_params = false
+        found_params = false
+        seen = Set(String).new
+        changed = false
+
+        lines.each do |raw_line|
+          stripped = raw_line.strip
+          if stripped.starts_with?('[') && stripped.ends_with?(']')
+            if in_params
+              targets.keys.reject { |k| seen.includes?(k) }.sort!.each do |k|
+                out_lines << "#{k}=#{targets[k]}"
+                changed = true
+              end
+            end
+            in_params = (stripped[1...-1].strip == "params")
+            found_params = true if in_params
+            out_lines << raw_line
+            next
+          end
+
+          if in_params && !stripped.empty? && !stripped.starts_with?('#') && !stripped.starts_with?(';')
+            if eq_idx = raw_line.index('=')
+              key = raw_line[0...eq_idx].strip
+              if desired = targets[key]?
+                seen << key
+                new_line = "#{key}=#{desired}"
+                if raw_line.strip != new_line
+                  changed = true
+                  out_lines << new_line
+                else
+                  out_lines << raw_line
+                end
+                next
+              end
+            end
+          end
+
+          out_lines << raw_line
+        end
+
+        if in_params
+          targets.keys.reject { |k| seen.includes?(k) }.sort!.each do |k|
+            out_lines << "#{k}=#{targets[k]}"
+            changed = true
+          end
+        elsif !found_params
+          out_lines << "" unless out_lines.empty? || out_lines.last.empty?
+          out_lines << "[params]"
+          targets.keys.sort!.each do |k|
+            out_lines << "#{k}=#{targets[k]}"
+            changed = true
+          end
+        end
+
+        rendered = String.build do |io|
+          out_lines.each_with_index do |line, idx|
+            io << line
+            io << '\n' if idx + 1 < out_lines.size || has_trailing_nl || changed
+          end
+        end
+
+        {rendered, changed || rendered != content}
       end
 
       private def resolve_import_config(ctx : Core::BuildContext) : {String?, Facet::GodotImports::GodotImportConfigFile?}
@@ -400,7 +770,7 @@ module Geode
 
         ctx.manifest.pipelines.each do |pipeline|
           next unless pipeline.provider.in?("strata.sprite", "strata.atlas", "strata.tileset", "strata.svg")
-          next if pipeline.output.starts_with?("cache://")
+          next if pipeline.staging?
           out_abs = File.expand_path(ctx.resolve_output(pipeline.output))
           rel = Providers::Helpers.relative_posix(out_abs, ctx.res_root)
           next if rel.starts_with?("..")
@@ -516,10 +886,11 @@ module Geode
         strict : Bool,
         diagnostics : Array(Core::Diagnostic),
         import_cfg : Facet::GodotImports::GodotImportConfigFile? = nil,
+        scoped_targets : ScopedTargets? = nil,
       ) : Nil
         strata_outputs = ctx.manifest.pipelines.compact_map do |pipeline|
           next unless pipeline.provider.in?("strata.sprite", "strata.atlas", "strata.tileset", "strata.svg")
-          next if pipeline.output.starts_with?("cache://")
+          next if pipeline.staging?
           {
             File.expand_path(ctx.resolve_output(pipeline.output)),
             pipeline.budget_bool("require_lossless") == true,
@@ -528,68 +899,120 @@ module Geode
           }
         end
 
-        images, audio_files = collect_res_media(ctx.res_root)
+        images, audio_files = if st = scoped_targets
+                                {st.images, st.audio_files}
+                              else
+                                collect_res_media(ctx.res_root)
+                              end
 
-        images.each do |img_path|
-          import_path = "#{img_path}.import"
-          next unless File.file?(import_path)
+        per_image_diags = Engine::Parallel.map(images, ctx.jobs) do |img_path|
+          audit_single_image(img_path, ctx, strict, import_cfg, strata_outputs)
+        end
+        per_image_diags.each { |list| diagnostics.concat(list) }
 
-          matched_strata = strata_outputs.select do |(out_dir, _, _, _)|
-            img_path == out_dir || img_path.starts_with?(out_dir + File::SEPARATOR)
-          end
-          rule_kind = resolve_image_rule_kind(img_path, ctx, import_cfg)
-          next if rule_kind.in?("excluded", "ignore")
+        per_audio_diags = Engine::Parallel.map(audio_files, ctx.jobs) do |audio_path|
+          audit_single_audio(audio_path, ctx, strict, import_cfg)
+        end
+        per_audio_diags.each { |list| diagnostics.concat(list) }
+      end
 
-          info = Luster.inspect_file(img_path)
+      private def audit_single_image(
+        img_path : String,
+        ctx : Core::BuildContext,
+        strict : Bool,
+        import_cfg : Facet::GodotImports::GodotImportConfigFile?,
+        strata_outputs : Array({String, Bool, Bool, Bool}),
+      ) : Array(Core::Diagnostic)
+        out_diags = [] of Core::Diagnostic
+        import_path = "#{img_path}.import"
+        return out_diags unless File.file?(import_path)
 
-          if !matched_strata.empty? || rule_kind == "2d_ui"
-            req_lossless = matched_strata.any?(&.[1])
-            is_atlas = matched_strata.any?(&.[2])
-            expect_premult = matched_strata.any?(&.[3]) ? true : nil
-            uses_transparency = if info.format.jpeg? || !info.has_alpha?
-                                  false
+        rule_kind = resolve_image_rule_kind(img_path, ctx, import_cfg)
+        return out_diags if rule_kind.in?("excluded", "ignore")
+
+        matched_strata = strata_outputs.select do |(out_dir, _, _, _)|
+          img_path == out_dir || img_path.starts_with?(out_dir + File::SEPARATOR)
+        end
+
+        info = Luster.inspect_file(img_path)
+
+        if !matched_strata.empty? || rule_kind == "2d_ui"
+          req_lossless = matched_strata.any?(&.[1])
+          is_atlas = matched_strata.any?(&.[2])
+          expect_premult = matched_strata.any?(&.[3]) ? true : nil
+          uses_transparency = if info.format.jpeg? || !info.has_alpha?
+                                false
+                              else
+                                parsed_imp = Strata::Godot::ImportAuditor.parse(File.read(import_path))
+                                if parsed_imp.param("process/fix_alpha_border") == "false"
+                                  img = Luster.read(img_path, color_space: Luster::ColorSpace::SRGB)
+                                  Strata::Transforms::Trim.analyze(
+                                    img,
+                                    file_size: info.file_size,
+                                    has_alpha_channel: info.has_alpha?
+                                  ).uses_transparency?
                                 else
-                                  parsed_imp = Strata::Godot::ImportAuditor.parse(File.read(import_path))
-                                  if parsed_imp.param("process/fix_alpha_border") == "false"
-                                    img = Luster.read(img_path, color_space: Luster::ColorSpace::SRGB)
-                                    Strata::Transforms::Trim.analyze(
-                                      img,
-                                      file_size: info.file_size,
-                                      has_alpha_channel: info.has_alpha?
-                                    ).uses_transparency?
-                                  else
-                                    info.has_alpha?
-                                  end
+                                  info.has_alpha?
                                 end
+                              end
 
-            Strata::Godot::ImportAuditor.audit(
-              img_path,
-              uses_transparency,
-              require_lossless: req_lossless,
-              width: info.width,
-              height: info.height,
-              is_atlas: is_atlas,
-              expect_premultiplied: expect_premult
-            ).each do |issue|
-              append_audit_issue(diagnostics, issue.path, issue.rule, issue.severity.label, issue.message, strict)
+          Strata::Godot::ImportAuditor.audit(
+            img_path,
+            uses_transparency,
+            require_lossless: req_lossless,
+            width: info.width,
+            height: info.height,
+            is_atlas: is_atlas,
+            expect_premultiplied: expect_premult
+          ).each do |issue|
+            append_audit_issue(out_diags, issue.path, issue.rule, issue.severity.label, issue.message, strict)
+          end
+        else
+          Luster::Godot::ImportAuditor.audit(img_path, info).each do |issue|
+            append_audit_issue(out_diags, issue.path, issue.rule, issue.severity.label, issue.message, strict)
+          end
+        end
+
+        out_diags
+      end
+
+      private def audit_single_audio(
+        audio_path : String,
+        ctx : Core::BuildContext,
+        strict : Bool,
+        import_cfg : Facet::GodotImports::GodotImportConfigFile?,
+      ) : Array(Core::Diagnostic)
+        out_diags = [] of Core::Diagnostic
+        import_path = "#{audio_path}.import"
+        return out_diags unless File.file?(import_path)
+        return out_diags if resolve_image_rule_kind(audio_path, ctx, import_cfg).in?("excluded", "ignore")
+
+        info = Chime.inspect_file(audio_path)
+        Chime::Godot::ImportAuditor.audit(audio_path, info).each do |issue|
+          append_audit_issue(out_diags, issue.path, issue.rule, issue.severity.label, issue.message, strict)
+        end
+
+        forced_loop = resolve_audio_loop_override(audio_path, ctx)
+        unless forced_loop.nil?
+          parsed = Chime::Godot::ImportAuditor.parse(File.read(import_path))
+          ext = File.extname(audio_path).downcase
+          is_wav = ext.in?(".wav", ".wave")
+          if forced_loop && !Chime.loop_asset?(audio_path, info)
+            if is_wav && parsed.param("edit/loop_mode") == "0"
+              append_audit_issue(out_diags, import_path, "godot4.loop_disabled", "warning", "Looping WAV (matched by loop_globs) has edit/loop_mode=0 in .import", strict)
+            elsif !is_wav && parsed.param("loop") == "false"
+              append_audit_issue(out_diags, import_path, "godot4.loop_disabled", "warning", "Looping audio (matched by loop_globs) has loop=false in .import", strict)
             end
-          else
-            Luster::Godot::ImportAuditor.audit(img_path, info).each do |issue|
-              append_audit_issue(diagnostics, issue.path, issue.rule, issue.severity.label, issue.message, strict)
+          elsif !forced_loop && Chime.loop_asset?(audio_path, info)
+            if is_wav && (lm = parsed.param("edit/loop_mode")) && lm.in?("1", "2", "3")
+              append_audit_issue(out_diags, import_path, "godot4.non_loop_enabled", "warning", "Non-looping WAV (matched by non_loop_globs) has edit/loop_mode=#{lm} in .import", strict)
+            elsif !is_wav && parsed.param("loop") == "true"
+              append_audit_issue(out_diags, import_path, "godot4.non_loop_enabled", "warning", "Non-looping audio (matched by non_loop_globs) has loop=true in .import", strict)
             end
           end
         end
 
-        audio_files.each do |audio_path|
-          import_path = "#{audio_path}.import"
-          next unless File.file?(import_path)
-          next if resolve_image_rule_kind(audio_path, ctx, import_cfg).in?("excluded", "ignore")
-
-          info = Chime.inspect_file(audio_path)
-          Chime::Godot::ImportAuditor.audit(audio_path, info).each do |issue|
-            append_audit_issue(diagnostics, issue.path, issue.rule, issue.severity.label, issue.message, strict)
-          end
-        end
+        out_diags
       end
 
       private def collect_audio_import_files(
@@ -597,16 +1020,16 @@ module Geode
         ctx : Core::BuildContext,
         import_cfg : Facet::GodotImports::GodotImportConfigFile?,
       ) : Array(String)
-        collected = [] of String
+        collected = Set(String).new
         walk_audio_imports(root, collected)
         collected.reject! do |imp_path|
           asset_path = imp_path.rchop(".import")
           resolve_image_rule_kind(asset_path, ctx, import_cfg).in?("excluded", "ignore")
         end
-        collected.sort!
+        collected.to_a.sort!
       end
 
-      private def walk_audio_imports(dir : String, out_imports : Array(String)) : Nil
+      private def walk_audio_imports(dir : String, out_imports : Set(String)) : Nil
         Dir.children(dir).sort!.each do |entry|
           next if entry.starts_with?('.') || SKIP_DIRS.includes?(entry)
           full = File.join(dir, entry)
@@ -677,15 +1100,13 @@ module Geode
       end
 
       private def collect_res_media(root : String) : {Array(String), Array(String)}
-        images = [] of String
-        audio_files = [] of String
+        images = Set(String).new
+        audio_files = Set(String).new
         walk_res_media(root, images, audio_files)
-        images.sort!
-        audio_files.sort!
-        {images, audio_files}
+        {images.to_a.sort!, audio_files.to_a.sort!}
       end
 
-      private def walk_res_media(dir : String, out_images : Array(String), out_audio : Array(String)) : Nil
+      private def walk_res_media(dir : String, out_images : Set(String), out_audio : Set(String)) : Nil
         Dir.children(dir).sort!.each do |entry|
           next if entry.starts_with?('.') || SKIP_DIRS.includes?(entry)
           full = File.join(dir, entry)

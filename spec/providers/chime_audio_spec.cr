@@ -186,4 +186,49 @@ describe Geode::Providers::ChimeAudio do
       end
     {% end %}
   end
+
+  it "emits multiple formats via options.formats and skips same-stem sibling duplicate warnings on target web" do
+    with_temp_dir do |dir|
+      raw_sfx = File.join(dir, "raw", "sfx")
+      FileUtils.mkdir_p(raw_sfx)
+
+      tone = Chime::AudioBuffer.sine(frames: 22050, sample_rate: 44100, channels: 1, frequency: 440.0, amplitude: 0.25_f32)
+      Chime.write(File.join(raw_sfx, "laser.wav"), tone, format: Chime::Format::WAV, bit_depth: 16)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: web
+        source_root: ./raw
+        res_root: ./dist
+        pipelines:
+          - name: sfx
+            provider: chime.audio
+            source: sfx
+            output: audio
+            options:
+              formats: ["ogg", "wav"]
+        budgets:
+          forbid_duplicates: true
+        YAML
+
+      stdout_io = IO::Memory.new
+      stderr_io = IO::Memory.new
+      Geode::CLI.run(["build", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(0)
+
+      File.file?(File.join(dir, "dist", "audio", "laser.ogg")).should be_true
+      File.file?(File.join(dir, "dist", "audio", "laser.wav")).should be_true
+
+      stdout_io.clear
+      Geode::CLI.run(["inspect", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(0)
+      insp = JSON.parse(stdout_io.to_s)
+      insp["total_assets"].as_i.should eq(2)
+      insp["assets"].as_a.map(&.["logical_path"].as_s).should eq(["audio/laser.ogg", "audio/laser.wav"])
+
+      stdout_io.clear
+      Geode::CLI.run(["check", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(0)
+      chk = JSON.parse(stdout_io.to_s)
+      chk["duplicate_audio_groups"].as_i.should eq(0)
+    end
+  end
 end

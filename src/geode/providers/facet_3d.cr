@@ -59,6 +59,13 @@ module Geode
         "lod_preserve_markers",
         "lod_preserve_materials",
         "lod_merge_identical_anims",
+        "emit_lods",
+        "simplify_skip_materials",
+        "simplify_protect_prefixes",
+        "lod_skip_materials",
+        "lod_protect_prefixes",
+        "lod_output_dir",
+        "externalize_images",
         "replace_images",
         "collider",
       }
@@ -80,6 +87,7 @@ module Geode
         "length_axis",
         "length_tol",
         "no_anim_overlaps",
+        "check_animation_overlaps",
         "forbid_node_prefixes",
         "require_node_prefixes",
         "check_uv_bounds",
@@ -92,6 +100,7 @@ module Geode
         "min_texel_density",
         "max_texel_density",
         "check_non_manifold",
+        "include_metrics",
       }
 
       def known_option_keys : Set(String)?
@@ -175,6 +184,7 @@ module Geode
 
         opt_opts = build_optimize_options(unit.pipeline, input_path, ctx)
         lod_opts = build_lod_options(unit.pipeline, unit.output_dir, input_path, opt_opts, ctx)
+        ext_opts = build_externalize_images_options(unit.pipeline, ctx)
         replacements = resolve_replace_images(unit.pipeline, ctx)
         collider_mode = unit.pipeline.option_string("collider").try(&.strip).try(&.downcase)
         collider_mode = nil if collider_mode.try(&.empty?)
@@ -195,9 +205,18 @@ module Geode
           lod0_doc = base_doc.deep_clone
           finalize_opts = build_finalize_optimize_options(opt_opts)
           Facet::Transforms::Optimize.apply(lod0_doc, finalize_opts)
-          Facet::Packer.save_document(lod0_doc, out_path)
+          if ext = ext_opts
+            ext_report = Facet::Transforms::ExternalizeImages.apply(lod0_doc, out_path, ext, input_label: input_path)
+            Facet::Packer.save_document(lod0_doc, out_path, keep_external_images: true)
+            append_externalized_artifacts(artifacts, ext_report, unit.pipeline.name, ctx)
+          else
+            Facet::Packer.save_document(lod0_doc, out_path)
+          end
           append_output_artifacts(artifacts, out_path, unit.pipeline.name, ctx, kind: "mesh")
 
+          if l_out = lod_opts.output_dir
+            Helpers.ensure_dir(l_out)
+          end
           effective_lod_opts = adjust_lod_options_after_prep(lod_opts, prep_opts)
           lod_report = Facet::Transforms::Lod.generate(
             base_doc,
@@ -220,11 +239,17 @@ module Geode
               )
             end
           end
-        elsif !replacements.empty? || collider_mode
+        elsif !replacements.empty? || collider_mode || !ext_opts.nil?
           doc = Facet.load(input_path, strict: true)
           apply_pre_optimize_transforms!(doc, replacements, collider_mode)
           Facet::Transforms::Optimize.apply(doc, opt_opts)
-          Facet::Packer.save_document(doc, out_path)
+          if ext = ext_opts
+            ext_report = Facet::Transforms::ExternalizeImages.apply(doc, out_path, ext, input_label: input_path)
+            Facet::Packer.save_document(doc, out_path, keep_external_images: true)
+            append_externalized_artifacts(artifacts, ext_report, unit.pipeline.name, ctx)
+          else
+            Facet::Packer.save_document(doc, out_path)
+          end
           append_output_artifacts(artifacts, out_path, unit.pipeline.name, ctx, kind: "mesh")
         else
           Facet.optimize(input_path, out_path, opt_opts, cache_dir: nil)
@@ -238,7 +263,7 @@ module Geode
       end
 
       def check(unit : Core::WorkUnit, ctx : Core::BuildContext) : Array(Core::Diagnostic)
-        paths = existing_outputs(unit)
+        paths = existing_outputs(unit, ctx)
         return [] of Core::Diagnostic if paths.empty?
 
         diagnostics = [] of Core::Diagnostic
@@ -271,13 +296,19 @@ module Geode
 
       def inspect(unit : Core::WorkUnit, ctx : Core::BuildContext) : Array(Core::AssetRecord)
         vram_fmt = project_vram_format(ctx)
-        paths = existing_outputs(unit)
-        paths.map do |path|
+        paths = existing_outputs(unit, ctx)
+        is_godot4 = ctx.manifest.target == "godot4"
+        records = [] of Core::AssetRecord
+
+        paths.each do |path|
           report = Facet.inspect(path)
           vram_bytes = estimate_report_vram(report, vram_fmt)
-          Core::AssetRecord.new(
+          emb_image_bytes = report.image_summaries.sum(&.byte_size)
+          glb_logical = ctx.logical_path(path)
+
+          records << Core::AssetRecord.new(
             path: path,
-            logical_path: ctx.logical_path(path),
+            logical_path: glb_logical,
             provider: name,
             pipeline: unit.pipeline.name,
             category: "3d",
@@ -287,25 +318,68 @@ module Geode
             draw_calls: report.draw_calls,
             format: report.format,
             meta: {
-              "meshes"    => report.meshes.to_s,
-              "materials" => report.materials.to_s,
-              "images"    => report.images.to_s,
+              "meshes"               => report.meshes.to_s,
+              "materials"            => report.materials.to_s,
+              "images"               => report.images.to_s,
+              "embedded_image_bytes" => emb_image_bytes.to_s,
             }
           )
+
+          if is_godot4 && File.extname(path).downcase == ".glb"
+            Targets::Godot4GlbSync.discover_extracted_siblings(path, ctx.res_root).each do |sib_path|
+              next unless File.file?(sib_path)
+              info = Luster.inspect_file(sib_path)
+              sib_vram = Luster::VramEstimate.from_dimensions(
+                info.width,
+                info.height,
+                info.has_alpha?,
+                info.face_count
+              ).bytes_for(vram_fmt)
+
+              records << Core::AssetRecord.new(
+                path: sib_path,
+                logical_path: ctx.logical_path(sib_path),
+                provider: name,
+                pipeline: unit.pipeline.name,
+                category: "glb_extracted_texture",
+                disk_bytes: info.file_size,
+                vram_bytes: 0_i64,
+                width: info.width,
+                height: info.height,
+                mip_levels: info.mip_levels,
+                format: info.format.label,
+                meta: {
+                  "parent_glb"           => glb_logical,
+                  "extracted_vram_bytes" => sib_vram.to_s,
+                }
+              )
+            end
+          end
         end
+
+        records
       rescue ex : Facet::Error | Luster::Error
         raise ProviderError.new("facet.3d inspect failed for '#{unit.id}': #{ex.message}")
       end
 
-      private def existing_outputs(unit : Core::WorkUnit) : Array(String)
+      private def existing_outputs(unit : Core::WorkUnit, ctx : Core::BuildContext) : Array(String)
         out_path = unit.meta["output_path"]
         paths = [] of String
         paths << out_path if File.file?(out_path)
 
         stem = unit.meta["stem"]? || File.basename(out_path, File.extname(out_path))
         ext = File.extname(out_path)
-        Dir.glob(File.join(unit.output_dir, "#{stem}_lod*#{ext}")).sort!.each do |lod_path|
-          paths << lod_path if File.file?(lod_path) && lod_path != out_path
+        search_dirs = [unit.output_dir]
+        if lod_rel = unit.pipeline.option_string("lod_output_dir")
+          lod_abs = File.expand_path(lod_rel, ctx.base_dir)
+          search_dirs << lod_abs unless search_dirs.includes?(lod_abs)
+        end
+        search_dirs.each do |dir|
+          Dir.glob(File.join(dir, "#{stem}_lod*#{ext}")).sort!.each do |lod_path|
+            if File.file?(lod_path) && lod_path != out_path && !paths.includes?(lod_path)
+              paths << lod_path
+            end
+          end
         end
         paths
       end
@@ -350,6 +424,8 @@ module Geode
           simplify_ratio: pipeline.option_float("simplify_ratio"),
           simplify_error: pipeline.option_float("simplify_error") || 0.01,
           simplify_lock_border: pick_bool(pipeline.option_bool("simplify_lock_border"), false),
+          simplify_skip_materials: pipeline.option_string_array("simplify_skip_materials") || [] of String,
+          simplify_protect_prefixes: pipeline.option_string_array("simplify_protect_prefixes") || [] of String,
           tangents: pick_bool(pipeline.option_bool("tangents"), false),
           reorder: pick_bool(pipeline.option_bool("reorder"), true),
           anim_resample: pick_bool(pipeline.option_bool("anim_resample"), false),
@@ -406,6 +482,8 @@ module Geode
           simplify_ratio: opt.simplify_ratio,
           simplify_error: opt.simplify_error,
           simplify_lock_border: opt.simplify_lock_border?,
+          simplify_skip_materials: opt.simplify_skip_materials,
+          simplify_protect_prefixes: opt.simplify_protect_prefixes,
           tangents: opt.tangents?,
           reorder: opt.reorder?,
           anim_resample: opt.anim_resample?,
@@ -488,6 +566,8 @@ module Geode
           tangents: prep_opts.tangents? ? false : lod_opts.tangents?,
           quantize: lod_opts.quantize?,
           compress: lod_opts.compress?,
+          skip_materials: lod_opts.skip_materials,
+          protect_prefixes: lod_opts.protect_prefixes,
           output_dir: lod_opts.output_dir,
           jobs: 1
         )
@@ -500,16 +580,31 @@ module Geode
         opt_opts : Facet::Transforms::OptimizeOptions,
         ctx : Core::BuildContext,
       ) : Facet::Transforms::LodOptions?
+        emit_lods_opt = pipeline.option_bool("emit_lods")
+        return if emit_lods_opt == false
+
         has_lod_key = pipeline.options.has_key?("lod_tiers")
         lod_spec = pipeline.option_string("lod_tiers")
-        if has_lod_key && (lod_spec.nil? || lod_spec.strip.empty?)
+        if has_lod_key && (lod_spec.nil? || lod_spec.strip.empty?) && emit_lods_opt != true
           return
         end
 
-        tiers = Facet::Transforms::Lod.parse_tiers(lod_spec) if lod_spec && !lod_spec.strip.empty?
+        tiers = if lod_spec && !lod_spec.strip.empty?
+                  Facet::Transforms::Lod.parse_tiers(lod_spec)
+                elsif emit_lods_opt == true
+                  [Facet::Transforms::LodTierSpec.new(0.5), Facet::Transforms::LodTierSpec.new(0.25)]
+                end
 
         imported = ctx.manifest.imported_facet_pipelines
         return if tiers.nil? && imported.empty?
+
+        resolved_lod_out = if lod_out_rel = pipeline.option_string("lod_output_dir")
+                             File.expand_path(lod_out_rel, ctx.base_dir)
+                           else
+                             output_dir
+                           end
+        skip_mats = pipeline.option_string_array("lod_skip_materials") || opt_opts.simplify_skip_materials
+        protect_prefs = pipeline.option_string_array("lod_protect_prefixes") || opt_opts.simplify_protect_prefixes
 
         explicit_opts = Facet::Transforms::LodOptions.new(
           tiers: tiers || [Facet::Transforms::LodTierSpec.new(0.5)],
@@ -539,7 +634,9 @@ module Geode
           tangents: opt_opts.tangents?,
           quantize: opt_opts.quantize?,
           compress: opt_opts.compress?,
-          output_dir: output_dir,
+          skip_materials: skip_mats,
+          protect_prefixes: protect_prefs,
+          output_dir: resolved_lod_out,
           jobs: 1
         )
 
@@ -569,6 +666,11 @@ module Geode
           when "lod_preserve_markers"      then set << "preserve_markers"
           when "lod_preserve_materials"    then set << "preserve_materials"
           when "lod_merge_identical_anims" then set << "merge_identical_anims"
+          when "lod_skip_materials"        then set << "skip_materials"
+          when "lod_protect_prefixes"      then set << "protect_prefixes"
+          when "simplify_skip_materials"   then set << "skip_materials"
+          when "simplify_protect_prefixes" then set << "protect_prefixes"
+          when "lod_output_dir"            then set << "lod_output_dir"
           when "preserve_prefixes", "preserve_globs", "preserve_markers", "preserve_materials", "merge_identical_anims"
             set << k
           else
@@ -588,6 +690,9 @@ module Geode
         max_file = parse_optional_bytes(pipeline.budgets["max_file_size"]?)
         axis = parse_length_axis(pipeline.budgets["length_axis"]?)
 
+        anim_overlaps = (pipeline.budget_bool("no_anim_overlaps") == true) ||
+                        (pipeline.budget_bool("check_animation_overlaps") == true)
+
         explicit = Facet::Checker::CheckConfig.new(
           max_triangles: max_tris,
           min_triangles: min_tris,
@@ -604,9 +709,9 @@ module Geode
           target_length: pipeline.budget_float("target_length"),
           length_axis: axis,
           length_tol: pipeline.budget_float("length_tol") || 0.25,
-          check_animation_overlaps: pipeline.budget_bool("no_anim_overlaps") == true,
+          check_animation_overlaps: anim_overlaps,
           forbid_node_prefixes: pipeline.budget_string_array("forbid_node_prefixes") || [] of String,
-          require_node_prefixes: pipeline.budget_int_hash("require_node_prefixes") || Hash(String, Int32).new,
+          require_node_prefixes: parse_require_node_prefixes(pipeline.budgets["require_node_prefixes"]?),
           check_uv_bounds: pipeline.budget_bool("check_uv_bounds") == true,
           min_uv_utilization: pipeline.budget_float("min_uv_utilization"),
           check_degenerate_tris: pipeline.budget_bool("check_degenerate_tris") == true,
@@ -616,7 +721,8 @@ module Geode
           max_uv_overlap: pipeline.budget_float("max_uv_overlap"),
           min_texel_density: pipeline.budget_float("min_texel_density"),
           max_texel_density: pipeline.budget_float("max_texel_density"),
-          check_non_manifold: pipeline.budget_bool("check_non_manifold") == true
+          check_non_manifold: pipeline.budget_bool("check_non_manifold") == true,
+          include_metrics: pipeline.budget_bool("include_metrics") == true
         )
 
         imported = ctx.manifest.imported_facet_budgets
@@ -675,6 +781,7 @@ module Geode
         dst.length_axis = src.length_axis unless src.length_axis.nil?
         dst.length_tol = src.length_tol unless src.length_tol.nil?
         dst.no_anim_overlaps = src.no_anim_overlaps unless src.no_anim_overlaps.nil?
+        dst.check_animation_overlaps = src.check_animation_overlaps unless src.check_animation_overlaps.nil?
         dst.forbid_node_prefixes = src.forbid_node_prefixes unless src.forbid_node_prefixes.nil?
         dst.require_node_prefixes = src.require_node_prefixes unless src.require_node_prefixes.nil?
         dst.check_uv_bounds = src.check_uv_bounds unless src.check_uv_bounds.nil?
@@ -687,6 +794,101 @@ module Geode
         dst.min_texel_density = src.min_texel_density unless src.min_texel_density.nil?
         dst.max_texel_density = src.max_texel_density unless src.max_texel_density.nil?
         dst.check_non_manifold = src.check_non_manifold unless src.check_non_manifold.nil?
+        dst.include_metrics = src.include_metrics unless src.include_metrics.nil?
+      end
+
+      private def build_externalize_images_options(
+        pipeline : Manifest::PipelineEntry,
+        ctx : Core::BuildContext,
+      ) : Facet::Transforms::ExternalizeImagesOptions?
+        val = pipeline.options["externalize_images"]?
+        return unless val
+
+        case raw = val.raw
+        when Bool
+          raw ? Facet::Transforms::ExternalizeImagesOptions.new : nil
+        when Hash
+          ext_dir = raw["external_dir"]?.try(&.raw).try do |dir_raw|
+            dir_str = dir_raw.to_s
+            dir_str.empty? ? nil : File.expand_path(dir_str, ctx.base_dir)
+          end
+          pixel_hash = raw["pixel_hash"]?.try(&.as_bool?) == true
+          link_only = raw["link_only"]?.try(&.as_bool?) == true
+          format = raw["format"]?.try(&.raw).try(&.to_s) || "keep"
+          quality = raw["quality"]?.try(&.as_i?) || 90
+          lossless = raw["lossless"]?.try(&.as_bool?) == true
+          materials = parse_yaml_string_array(raw["materials"]?)
+          slots = parse_yaml_string_array(raw["slots"]?)
+          Facet::Transforms::ExternalizeImagesOptions.new(
+            external_dir: ext_dir,
+            pixel_hash: pixel_hash,
+            link_only: link_only,
+            format: format,
+            quality: quality,
+            lossless: lossless,
+            materials: materials,
+            slots: slots
+          )
+        else
+          raise ConfigError.new("Pipeline '#{pipeline.name}' options.externalize_images must be a boolean or object")
+        end
+      end
+
+      private def parse_yaml_string_array(val : YAML::Any?) : Array(String)
+        return [] of String unless val
+        case raw = val.raw
+        when Array
+          raw.compact_map { |item| item.raw.try(&.to_s) }
+        when String
+          [raw]
+        else
+          [] of String
+        end
+      end
+
+      private def append_externalized_artifacts(
+        artifacts : Array(Core::Artifact),
+        report : Facet::Transforms::ExternalizeImagesReport,
+        pipeline_name : String,
+        ctx : Core::BuildContext,
+      ) : Nil
+        report.images.each do |img|
+          next unless img.action == "extracted"
+          if tp = img.target_path
+            next unless File.file?(tp)
+            artifacts << Helpers.build_artifact(tp, name, pipeline_name, ctx, kind: "texture")
+          end
+        end
+      end
+
+      private def parse_require_node_prefixes(val : YAML::Any?) : Hash(String, Int32)
+        result = Hash(String, Int32).new
+        return result unless val
+        case raw = val.raw
+        when Hash
+          raw.each do |k_any, v_any|
+            key = k_any.raw.try(&.to_s)
+            count = v_any.as_i?
+            result[key] = count if key && !key.empty? && count
+          end
+        when Array
+          raw.each do |entry_any|
+            entry = entry_any.raw.try(&.to_s) || next
+            next if entry.empty?
+            if eq_idx = entry.rindex('=') || entry.rindex(':')
+              pref = entry[0...eq_idx]
+              min_val = entry[(eq_idx + 1)..].to_i32?
+              if !pref.empty? && min_val && min_val >= 0
+                result[pref] = min_val
+              else
+                raise ConfigError.new("Invalid require_node_prefixes entry '#{entry}' (expected PREFIX=MIN)")
+              end
+            else
+              result[entry] = 1
+            end
+          end
+        end
+        result
       end
 
       private def resolve_replace_images(

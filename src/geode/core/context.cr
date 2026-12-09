@@ -15,6 +15,7 @@ module Geode
       getter manifest_path : String
       getter base_dir : String
       getter source_root : String
+      getter origin_res_root : String
       getter res_root : String
       getter cache_dir : String
       getter profile : String?
@@ -24,6 +25,7 @@ module Geode
       getter? dry_run : Bool
       getter? strict : Bool
       getter? keep_going : Bool
+      getter? cow_staged : Bool
       getter verbosity : Verbosity
 
       def initialize(
@@ -37,18 +39,25 @@ module Geode
         @strict : Bool = false,
         @keep_going : Bool = false,
         @verbosity : Verbosity = Verbosity::Normal,
+        output_root : String? = nil,
+        @cow_staged : Bool = false,
       )
         expanded_manifest = File.expand_path(@manifest_path)
         @manifest_path = expanded_manifest
         @base_dir = File.dirname(expanded_manifest)
         @source_root = File.expand_path(@manifest.source_root, @base_dir)
-        @res_root = File.expand_path(@manifest.res_root, @base_dir)
+        @origin_res_root = File.expand_path(@manifest.res_root, @base_dir)
+        @res_root = output_root ? File.expand_path(output_root) : @origin_res_root
         @cache_dir = File.expand_path(@manifest.cache_dir, @base_dir)
       end
 
-      # Resolves a pipeline `source` path relative to `source_root` (`res_root` for `res://`, `cache_dir` for `cache://`).
+      def staged_output? : Bool
+        @res_root != @origin_res_root
+      end
+
+      # Resolves a pipeline `source` path relative to `source_root` (`origin_res_root` for `res://`, `cache_dir` for `cache://`).
       def resolve_source(path : String) : String
-        return File.expand_path(path.lchop("res://"), @res_root) if path.starts_with?("res://")
+        return File.expand_path(path.lchop("res://"), @origin_res_root) if path.starts_with?("res://")
         return File.expand_path(path.lchop("cache://"), @cache_dir) if path.starts_with?("cache://")
         File.expand_path(path, @source_root)
       end
@@ -56,7 +65,14 @@ module Geode
       # Resolves a pipeline `source` path, falling back to `res_root` when the pipeline
       # depends on upstream waves and consumes cooked artifacts generated under `res_root`.
       def resolve_pipeline_source(pipeline : Manifest::PipelineEntry) : String
-        if pipeline.source.starts_with?("res://") || pipeline.source.starts_with?("cache://")
+        if pipeline.source.starts_with?("res://")
+          if !pipeline.depends_on.empty? && staged_output?
+            staged_cand = File.expand_path(pipeline.source.lchop("res://"), @res_root)
+            return staged_cand if File.exists?(staged_cand)
+          end
+          return resolve_source(pipeline.source)
+        end
+        if pipeline.source.starts_with?("cache://")
           return resolve_source(pipeline.source)
         end
 

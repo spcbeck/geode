@@ -39,6 +39,10 @@ module Geode
         "shadow_expand",
         "quantize_colors",
         "dither",
+        "lossless",
+        "overlay_path",
+        "overlay_fit",
+        "strip_opaque_alpha",
         "frame",
         "layers",
         "exclude_layers",
@@ -92,7 +96,8 @@ module Geode
       end
 
       def fingerprint(unit : Core::WorkUnit, ctx : Core::BuildContext) : String
-        "strata.sprite|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}"
+        overlay_hash = StrataHelpers.sidecar_file_hash(unit.pipeline.option_string("overlay_path"), ctx)
+        "strata.sprite|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|overlay=#{overlay_hash}"
       end
 
       def cook(unit : Core::WorkUnit, ctx : Core::BuildContext) : Core::CookOutcome
@@ -100,7 +105,7 @@ module Geode
         input_path = unit.inputs.first
         out_path = unit.meta["output_path"]
         p = unit.pipeline
-        opts = StrataHelpers.build_cook_options(p, include_resize: true)
+        opts = StrataHelpers.build_cook_options(p, ctx: ctx, include_resize: true)
 
         result = Strata::Cooker.cook_file(
           input_path,
@@ -135,7 +140,9 @@ module Geode
 
         cfg = StrataHelpers.build_sprite_check_config(unit.pipeline, ctx)
         report = Strata::Checker.run([out_path], cfg)
-        StrataHelpers.map_checker_issues(report.issues, name, unit.pipeline.name)
+        diagnostics = StrataHelpers.map_checker_issues(report.issues, name, unit.pipeline.name)
+        diagnostics.concat(StrataHelpers.check_extra_budgets([out_path], unit.pipeline, name, ctx))
+        diagnostics
       rescue ex : Strata::Error | Luster::Error
         raise ProviderError.new("strata.sprite check failed for '#{unit.id}': #{ex.message}")
       end

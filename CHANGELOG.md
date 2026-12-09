@@ -4,6 +4,25 @@ All notable changes to `geode` are documented in this file.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-09
+
+### Added
+* **Parallel, Cached & Scoped Godot `.import` Operations (`geode imports` / `geode check`):**
+  * Added `--jobs N`, `--only NAMES`, `--group/--tag NAMES`, and optional positional `[paths...]` scoping to `geode imports`, plus parallel `.import` scanning and cached GLB sync (`glb_sync_cache.json`).
+  * Scoped `geode check --only` / `--tag` / `--group` Godot `.import` auditing strictly to the selected pipelines.
+* **First-Class `tags:` / `groups:`, Reusable `templates:`, Profiles & Staged CoW Builds:**
+  * Added `tags:`/`groups:` on pipelines, `--tag`/`--group` scoping across `build`, `check`, `inspect`, `diff`, and `imports`, plus `templates:` / `extends:` / `vars:` substitution in `geode.yml` (`Manifest::TemplateResolver`).
+  * Added `profiles.*.providers` and `profiles.*.tags` overrides and `geode build --output-root PATH` with optional `--cow` APFS/reflink clone staging (`Engine::Stager`).
+* **PCK/Bundle Accounting, Tag Budgets & Unused Asset Auditing:**
+  * Added Godot-extracted sibling GLB texture accounting in `inspect` and `diff` without double-counting embedded VRAM, `max_pck_estimate` / `max_bundle_bytes`, and `budgets.by_tag`.
+  * Added `geode audit-unused` (`Reporting::UnusedAuditor`, `forbid_unused_assets`, `--fix` / `--clean`) to detect stale extracted GLB textures across `.glb.import`, `.tscn`, `.tres`, `.gd`, and `.json`.
+* **Cross-Format Pixel-Hash Deduplication & Full Sub-Shard Integrations (`facet ~> 0.5.0`, `luster ~> 0.7.0`, `chime ~> 0.5.0`, `strata ~> 0.6.0`):**
+  * Added `budgets.duplicate_mode: bytes | pixels` delegating to `Facet.audit_dups(..., pixel_hash: true)`.
+  * Wired `facet.3d` simplify/LOD protection, `emit_lods`, `lod_output_dir`, `externalize_images`, `check_animation_overlaps`, array `require_node_prefixes`, and `include_metrics`.
+  * Wired `luster.pbr` `*_basecolor`/`normal.png`/`include_unmatched` discovery, per-slot max size caps, `ktx2_mode`, native `Luster::Checker` semantic linting (`check_normal_maps`, `check_pbr_channels`, `forbid_unused_alpha`), and `luster.sky` `lossless`.
+  * Wired `chime.audio` `bitrate`, `preset`, `lowpass_hz`, `eq`, `compress`, `compress_mode`, `loop_preroll_ms`, `pitch_semitones`, and `loop_globs`, plus `chime.randomizer` `group_suffix_regex` and `weights`.
+  * Wired `strata.sprite`/`strata.svg` `lossless`, `overlay_path`/`overlay_fit`, `strip_opaque_alpha`; `strata.atlas` `lossless`, `emit_anchor_metrics`, `emit_caster_mask`, `pivots`, `user_data`; `strata.tileset` `lossless`; native `Strata::Checker` `exact_size` & `aspect_ratio`/`aspect_tol`; plus `LegacyImports` and `schemas/geode.schema.json` updates.
+
 ## [0.6.2] - 2026-12-09
 
 ### Fixed

@@ -5,8 +5,9 @@ module Geode
       case name.strip.downcase
       when "godot4"  then Godot4.new
       when "generic" then Generic.new
+      when "web"     then Web.new
       else
-        raise ConfigError.new("Unsupported target '#{name}' (expected godot4 or generic)")
+        raise ConfigError.new("Unsupported target '#{name}' (expected godot4, generic, or web)")
       end
     end
   end

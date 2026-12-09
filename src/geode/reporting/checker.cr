@@ -16,6 +16,7 @@ module Geode
       getter assets_inspected : Int32
       getter total_disk_bytes : Int64
       getter total_vram_bytes : Int64
+      getter estimated_pck_bytes : Int64 = 0_i64
       getter total_audio_ram_bytes : Int64 = 0_i64
       getter total_audio_duration_sec : Float64 = 0.0
       getter duplicate_image_groups : Int32
@@ -44,11 +45,12 @@ module Geode
         @duplicate_audio_groups : Int32 = 0,
         @total_audio_ram_bytes : Int64 = 0_i64,
         @total_audio_duration_sec : Float64 = 0.0,
+        @estimated_pck_bytes : Int64 = 0_i64,
       )
       end
     end
 
-    # Runs per-unit provider checks, aggregate VRAM/disk budgets, duplicate detection, and target audits.
+    # Runs per-unit provider checks, aggregate VRAM/disk/PCK budgets, duplicate detection, and target audits.
     module Checker
       def self.run(
         plan : Engine::BuildPlan,
@@ -101,6 +103,34 @@ module Geode
             end
           end
 
+          if max_pck_spec = budgets.max_pck_estimate
+            limit = Core::Units.parse_bytes(max_pck_spec)
+            if snapshot.estimated_pck_bytes > limit
+              diagnostics << Core::Diagnostic.new(
+                severity: Core::Severity::Error,
+                provider: "geode.budget",
+                pipeline: "*",
+                path: ctx.res_root,
+                rule: "budget.max_pck_estimate",
+                message: "Estimated .pck payload (#{Formatters.format_bytes(snapshot.estimated_pck_bytes)}) exceeds budget #{Formatters.format_bytes(limit)}"
+              )
+            end
+          end
+
+          if max_bundle_spec = budgets.max_bundle_bytes
+            limit = Core::Units.parse_bytes(max_bundle_spec)
+            if snapshot.estimated_pck_bytes > limit
+              diagnostics << Core::Diagnostic.new(
+                severity: Core::Severity::Error,
+                provider: "geode.budget",
+                pipeline: "*",
+                path: ctx.res_root,
+                rule: "budget.max_bundle_bytes",
+                message: "Estimated bundle/.pck payload (#{Formatters.format_bytes(snapshot.estimated_pck_bytes)}) exceeds budget #{Formatters.format_bytes(limit)}"
+              )
+            end
+          end
+
           if max_audio_ram_spec = budgets.max_total_audio_ram
             limit = Core::Units.parse_bytes(max_audio_ram_spec)
             if snapshot.total_audio_ram_bytes > limit
@@ -129,8 +159,18 @@ module Geode
             end
           end
 
+          if by_tag = budgets.by_tag
+            check_tag_budgets(by_tag, plan, snapshot, ctx, diagnostics)
+          end
+
           if budgets.forbid_duplicates == true
             dup_img_groups, dup_mesh_groups, dup_audio_groups = check_duplicates(plan, snapshot, ctx, min_dup_bytes, diagnostics)
+          end
+
+          if budgets.forbid_unused_assets == true && target.is_a?(Targets::Godot4)
+            scoped = target.scoped_paths_for_selected_pipelines(ctx)
+            unused_report = UnusedAuditor.run(ctx, scoped_paths: scoped, prune: false, dry_run: true, strict: true)
+            diagnostics.concat(unused_report.diagnostics)
           end
         end
 
@@ -151,6 +191,7 @@ module Geode
           assets_inspected: snapshot.total_assets,
           total_disk_bytes: snapshot.total_disk_bytes,
           total_vram_bytes: snapshot.total_vram_bytes,
+          estimated_pck_bytes: snapshot.estimated_pck_bytes,
           total_audio_ram_bytes: snapshot.total_audio_ram_bytes,
           total_audio_duration_sec: snapshot.total_audio_duration_sec,
           duplicate_image_groups: dup_img_groups,
@@ -161,6 +202,121 @@ module Geode
           diagnostics: diagnostics,
           duration_ms: elapsed
         )
+      end
+
+      private def self.check_tag_budgets(
+        by_tag : Hash(String, Manifest::TagBudget),
+        plan : Engine::BuildPlan,
+        snapshot : InventorySnapshot,
+        ctx : Core::BuildContext,
+        diagnostics : Array(Core::Diagnostic),
+      ) : Nil
+        pipelines_by_tag = Hash(String, Set(String)).new { |hash, key| hash[key] = Set(String).new }
+        plan.waves.each do |wave|
+          wave.pipelines.each do |pipeline|
+            next if pipeline.staging?
+            pipeline.all_tags.each do |tag|
+              pipelines_by_tag[tag] << pipeline.name
+            end
+          end
+        end
+
+        by_tag.keys.sort!.each do |tag|
+          pipe_set = pipelines_by_tag[tag]?
+          next if pipe_set.nil? || pipe_set.empty?
+
+          tb = by_tag[tag]
+          tag_records = snapshot.assets.select { |rec| pipe_set.includes?(rec.pipeline) }
+          tag_vram = tag_records.sum(&.vram_bytes)
+          tag_disk = tag_records.sum(&.disk_bytes)
+          tag_pck = tag_records.sum { |rec| rec.pck_estimate_bytes || rec.disk_bytes }
+          tag_audio_ram = tag_records.sum { |rec| rec.audio_ram_bytes || 0_i64 }
+          tag_audio_dur = tag_records.sum { |rec| rec.duration_sec || 0.0 }
+
+          if spec = tb.max_total_vram
+            limit = Core::Units.parse_bytes(spec)
+            if tag_vram > limit
+              diagnostics << Core::Diagnostic.new(
+                severity: Core::Severity::Error,
+                provider: "geode.budget",
+                pipeline: "tag:#{tag}",
+                path: ctx.res_root,
+                rule: "budget.tag.max_total_vram",
+                message: "Tag '#{tag}' #{snapshot.vram_format.upcase} VRAM (#{Formatters.format_bytes(tag_vram)}) exceeds budget #{Formatters.format_bytes(limit)}"
+              )
+            end
+          end
+
+          if spec = tb.max_total_disk
+            limit = Core::Units.parse_bytes(spec)
+            if tag_disk > limit
+              diagnostics << Core::Diagnostic.new(
+                severity: Core::Severity::Error,
+                provider: "geode.budget",
+                pipeline: "tag:#{tag}",
+                path: ctx.res_root,
+                rule: "budget.tag.max_total_disk",
+                message: "Tag '#{tag}' disk size (#{Formatters.format_bytes(tag_disk)}) exceeds budget #{Formatters.format_bytes(limit)}"
+              )
+            end
+          end
+
+          if spec = tb.max_pck_estimate
+            limit = Core::Units.parse_bytes(spec)
+            if tag_pck > limit
+              diagnostics << Core::Diagnostic.new(
+                severity: Core::Severity::Error,
+                provider: "geode.budget",
+                pipeline: "tag:#{tag}",
+                path: ctx.res_root,
+                rule: "budget.tag.max_pck_estimate",
+                message: "Tag '#{tag}' estimated .pck payload (#{Formatters.format_bytes(tag_pck)}) exceeds budget #{Formatters.format_bytes(limit)}"
+              )
+            end
+          end
+
+          if spec = tb.max_bundle_bytes
+            limit = Core::Units.parse_bytes(spec)
+            if tag_pck > limit
+              diagnostics << Core::Diagnostic.new(
+                severity: Core::Severity::Error,
+                provider: "geode.budget",
+                pipeline: "tag:#{tag}",
+                path: ctx.res_root,
+                rule: "budget.tag.max_bundle_bytes",
+                message: "Tag '#{tag}' estimated bundle/.pck payload (#{Formatters.format_bytes(tag_pck)}) exceeds budget #{Formatters.format_bytes(limit)}"
+              )
+            end
+          end
+
+          if spec = tb.max_total_audio_ram
+            limit = Core::Units.parse_bytes(spec)
+            if tag_audio_ram > limit
+              diagnostics << Core::Diagnostic.new(
+                severity: Core::Severity::Error,
+                provider: "geode.budget",
+                pipeline: "tag:#{tag}",
+                path: ctx.res_root,
+                rule: "budget.tag.max_total_audio_ram",
+                message: "Tag '#{tag}' audio PCM RAM (#{Formatters.format_bytes(tag_audio_ram)}) exceeds budget #{Formatters.format_bytes(limit)}"
+              )
+            end
+          end
+
+          if spec = tb.max_total_audio_duration
+            limit = spec.to_f64
+            if tag_audio_dur > limit
+              diagnostics << Core::Diagnostic.new(
+                severity: Core::Severity::Error,
+                provider: "geode.budget",
+                pipeline: "tag:#{tag}",
+                path: ctx.res_root,
+                rule: "budget.tag.max_total_audio_duration",
+                message: "Tag '#{tag}' audio duration (#{tag_audio_dur.round(2)}s) exceeds budget #{limit.round(2)}s"
+              )
+            end
+          end
+        end
       end
 
       private def self.deduplicate_diagnostics(diagnostics : Array(Core::Diagnostic)) : Array(Core::Diagnostic)
@@ -204,13 +360,19 @@ module Geode
 
         tex_dirs = plan.all_units
           .select do |unit|
-            (unit.provider_name.in?("luster.pbr", "luster.sky", "strata.sprite", "strata.atlas") ||
-              (unit.provider_name == "exec" && unit.pipeline.option_string("category").in?("texture", "sprite"))) &&
+            next false if unit.pipeline.staging?
+            is_exec_image = unit.provider_name == "exec" && (
+              unit.pipeline.option_string("category").in?("texture", "sprite", "atlas") ||
+              unit.pipeline.option_string("output_ext").try { |ext| Providers::ExecCLI::IMAGE_EXTS.includes?(ext.downcase.starts_with?('.') ? ext.downcase : ".#{ext.downcase}") } == true
+            )
+            (unit.provider_name.in?("luster.pbr", "luster.sky", "strata.sprite", "strata.atlas", "strata.tileset", "strata.svg") || is_exec_image) &&
               Dir.exists?(unit.output_dir)
           end
           .map(&.output_dir)
           .uniq!
 
+        dup_mode = (ctx.manifest.budgets.try(&.duplicate_mode) || "bytes").strip.downcase
+        use_pixel_hash = dup_mode == "pixels"
         dup_img_groups = 0
         dup_mesh_groups = 0
 
@@ -219,42 +381,54 @@ module Geode
             paths: glb_paths,
             min_bytes: min_dup_bytes,
             external_dirs: tex_dirs,
-            jobs: ctx.jobs
+            jobs: ctx.jobs,
+            pixel_hash: use_pixel_hash
           )
 
           report.image_groups.each do |grp|
             next if lod_sibling_only_group?(grp.occurrences.map(&.file))
             dup_img_groups += 1
             locs = grp.occurrences.map { |occ| ctx.logical_path(occ.file) }.uniq!.join(", ")
+            kind_label = use_pixel_hash ? "Duplicate image pixels" : "Duplicate image (#{Formatters.format_bytes(grp.byte_size)})"
             diagnostics << Core::Diagnostic.new(
               severity: Core::Severity::Error,
               provider: "geode.budget",
               pipeline: "*",
               path: grp.occurrences.first.file,
               rule: "budget.duplicate_image",
-              message: "Duplicate image (#{Formatters.format_bytes(grp.byte_size)}, #{grp.occurrences.size} copies, #{Formatters.format_bytes(grp.wasted_bytes)} wasted) across: #{locs}"
+              message: "#{kind_label} (#{grp.occurrences.size} copies, #{Formatters.format_bytes(grp.wasted_bytes)} wasted) across: #{locs}"
             )
           end
 
-          report.mesh_groups.each do |grp|
-            next if lod_sibling_only_group?(grp.occurrences.map(&.file))
-            dup_mesh_groups += 1
-            locs = grp.occurrences.map { |occ| ctx.logical_path(occ.file) }.uniq!.join(", ")
-            diagnostics << Core::Diagnostic.new(
-              severity: Core::Severity::Error,
-              provider: "geode.budget",
-              pipeline: "*",
-              path: grp.occurrences.first.file,
-              rule: "budget.duplicate_mesh",
-              message: "Duplicate mesh primitive (#{Formatters.format_bytes(grp.byte_size)}, #{grp.occurrences.size} copies, #{Formatters.format_bytes(grp.wasted_bytes)} wasted) across: #{locs}"
-            )
-          end
+          dup_mesh_groups = append_mesh_dup_diagnostics(report.mesh_groups, ctx, diagnostics)
         end
 
         dup_audio_groups = check_duplicate_audio(snapshot, ctx, min_dup_bytes, diagnostics)
         {dup_img_groups, dup_mesh_groups, dup_audio_groups}
       rescue ex : Facet::Error
         raise ProviderError.new("Duplicate audit failed: #{ex.message}")
+      end
+
+      private def self.append_mesh_dup_diagnostics(
+        mesh_groups : Array(Facet::AuditDups::MeshDupGroup),
+        ctx : Core::BuildContext,
+        diagnostics : Array(Core::Diagnostic),
+      ) : Int32
+        count = 0
+        mesh_groups.each do |grp|
+          next if lod_sibling_only_group?(grp.occurrences.map(&.file))
+          count += 1
+          locs = grp.occurrences.map { |occ| ctx.logical_path(occ.file) }.uniq!.join(", ")
+          diagnostics << Core::Diagnostic.new(
+            severity: Core::Severity::Error,
+            provider: "geode.budget",
+            pipeline: "*",
+            path: grp.occurrences.first.file,
+            rule: "budget.duplicate_mesh",
+            message: "Duplicate mesh primitive (#{Formatters.format_bytes(grp.byte_size)}, #{grp.occurrences.size} copies, #{Formatters.format_bytes(grp.wasted_bytes)} wasted) across: #{locs}"
+          )
+        end
+        count
       end
 
       private def self.lod_sibling_only_group?(files : Array(String)) : Bool
@@ -295,7 +469,12 @@ module Geode
           jobs: ctx.jobs
         )
 
+        reported_groups = 0
         dup_report.groups.each do |grp|
+          if ctx.manifest.target == "web" && same_stem_sibling_audio_group?(grp.occurrences.map(&.path))
+            next
+          end
+          reported_groups += 1
           locs = grp.occurrences.map { |occ| ctx.logical_path(occ.path) }.sort!.join(", ")
           diagnostics << Core::Diagnostic.new(
             severity: Core::Severity::Error,
@@ -307,9 +486,17 @@ module Geode
           )
         end
 
-        dup_report.duplicate_groups
+        reported_groups
       rescue ex : Chime::Error
         raise ProviderError.new("Duplicate audio audit failed: #{ex.message}")
+      end
+
+      private def self.same_stem_sibling_audio_group?(paths : Array(String)) : Bool
+        keys = paths.map do |path|
+          expanded = File.expand_path(path)
+          {File.dirname(expanded), File.basename(expanded, File.extname(expanded))}
+        end.uniq!
+        keys.size <= 1
       end
     end
   end

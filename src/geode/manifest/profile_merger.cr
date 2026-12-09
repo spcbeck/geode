@@ -13,10 +13,9 @@ module Geode
 
         merged = config.clone
 
-        unless profile.pipelines.empty?
+        unless profile.pipelines.empty? && profile.providers.empty? && profile.tags.empty?
           merged.pipelines.each do |pipeline|
-            matching_overrides(profile.pipelines, pipeline.name).each do |(pattern, override)|
-              is_wildcard = pattern.includes?('*') || pattern.includes?('?')
+            matching_overrides(profile, pipeline).each do |(override, is_wildcard)|
               pipeline.max_jobs = override.max_jobs if override.max_jobs
               deep_merge_yaml_hash!(pipeline.options, override.options, pipeline.wildcard_option_keys, is_wildcard)
               deep_merge_yaml_hash!(pipeline.budgets, override.budgets, pipeline.wildcard_budget_keys, is_wildcard)
@@ -42,29 +41,62 @@ module Geode
           merged.godot = target_godot
         end
 
+        if ov_web = profile.web
+          target_web = merged.web || WebConfig.new
+          merge_web_config!(target_web, ov_web)
+          merged.web = target_web
+        end
+
         merged
       end
 
       private def self.matching_overrides(
-        overrides : Hash(String, PipelineOverride),
-        pipeline_name : String,
-      ) : Array({String, PipelineOverride})
-        glob_matches = [] of {String, PipelineOverride}
-        exact : {String, PipelineOverride}? = nil
+        profile : ProfileOverride,
+        pipeline : PipelineEntry,
+      ) : Array({PipelineOverride, Bool})
+        result = [] of {PipelineOverride, Bool}
+        overrides = profile.pipelines
 
-        overrides.each do |pattern, override|
-          if pattern == pipeline_name
-            exact = {pattern, override}
-          elsif Core::Units.glob_match?(pattern, pipeline_name)
-            glob_matches << {pattern, override}
+        # 1. Global wildcard "*" first
+        if global_ov = overrides["*"]?
+          result << {global_ov, true}
+        end
+
+        # 2. Provider-level overrides (profile.providers[provider] or profile.pipelines["provider:<name>"])
+        if prov_ov = profile.providers[pipeline.provider]?
+          result << {prov_ov, false}
+        end
+        if prov_pipe_ov = overrides["provider:#{pipeline.provider}"]?
+          result << {prov_pipe_ov, false}
+        end
+
+        # 3. Tag-level overrides (profile.tags[tag] or profile.pipelines["tag:<name>"])
+        pipeline.all_tags.each do |tag|
+          if tag_ov = profile.tags[tag]?
+            result << {tag_ov, true}
+          end
+          if tag_pipe_ov = overrides["tag:#{tag}"]?
+            result << {tag_pipe_ov, true}
           end
         end
 
-        # Apply broader globs first (more wildcards / shorter pattern), exact pipeline name last.
+        # 4. More specific name globs (excluding "*", "provider:*", "tag:*")
+        glob_matches = [] of {String, PipelineOverride}
+        overrides.each do |pattern, override|
+          next if pattern == "*" || pattern.starts_with?("provider:") || pattern.starts_with?("tag:")
+          next if pattern == pipeline.name
+          if (pattern.includes?('*') || pattern.includes?('?')) && Core::Units.glob_match?(pattern, pipeline.name)
+            glob_matches << {pattern, override}
+          end
+        end
         glob_matches.sort_by! { |(pat, _)| {-wildcard_count(pat), pat.size, pat} }
+        glob_matches.each { |(_, override)| result << {override, true} }
 
-        result = glob_matches
-        result << exact if exact
+        # 5. Exact pipeline name last
+        if exact = overrides[pipeline.name]?
+          result << {exact, false}
+        end
+
         result
       end
 
@@ -123,10 +155,29 @@ module Geode
         target.vram_format = ov.vram_format unless ov.vram_format.nil?
         target.max_total_vram = ov.max_total_vram unless ov.max_total_vram.nil?
         target.max_total_disk = ov.max_total_disk unless ov.max_total_disk.nil?
+        target.max_pck_estimate = ov.max_pck_estimate unless ov.max_pck_estimate.nil?
+        target.max_bundle_bytes = ov.max_bundle_bytes unless ov.max_bundle_bytes.nil?
         target.max_total_audio_ram = ov.max_total_audio_ram unless ov.max_total_audio_ram.nil?
         target.max_total_audio_duration = ov.max_total_audio_duration unless ov.max_total_audio_duration.nil?
         target.forbid_duplicates = ov.forbid_duplicates unless ov.forbid_duplicates.nil?
+        target.duplicate_mode = ov.duplicate_mode unless ov.duplicate_mode.nil?
         target.forbid_orphan_imports = ov.forbid_orphan_imports unless ov.forbid_orphan_imports.nil?
+        target.forbid_unused_assets = ov.forbid_unused_assets unless ov.forbid_unused_assets.nil?
+        if ov_tags = ov.by_tag
+          dst_tags = target.by_tag ||= {} of String => TagBudget
+          ov_tags.each do |tag, ov_tb|
+            if dst_tb = dst_tags[tag]?
+              dst_tb.max_total_vram = ov_tb.max_total_vram unless ov_tb.max_total_vram.nil?
+              dst_tb.max_total_disk = ov_tb.max_total_disk unless ov_tb.max_total_disk.nil?
+              dst_tb.max_pck_estimate = ov_tb.max_pck_estimate unless ov_tb.max_pck_estimate.nil?
+              dst_tb.max_bundle_bytes = ov_tb.max_bundle_bytes unless ov_tb.max_bundle_bytes.nil?
+              dst_tb.max_total_audio_ram = ov_tb.max_total_audio_ram unless ov_tb.max_total_audio_ram.nil?
+              dst_tb.max_total_audio_duration = ov_tb.max_total_audio_duration unless ov_tb.max_total_audio_duration.nil?
+            else
+              dst_tags[tag] = ov_tb.clone
+            end
+          end
+        end
       end
 
       private def self.merge_godot_config!(target : GodotConfig, ov : GodotConfig) : Nil
@@ -136,7 +187,70 @@ module Geode
         target.fail_unknown_imports = ov.fail_unknown_imports unless ov.fail_unknown_imports.nil?
         target.sync_glb_textures = ov.sync_glb_textures unless ov.sync_glb_textures.nil?
         target.import_config = ov.import_config unless ov.import_config.nil?
-        target.import_rules = ov.import_rules.try(&.clone) unless ov.import_rules.nil?
+        if ov_rules = ov.import_rules
+          if cur_rules = target.import_rules
+            merge_godot_import_rules!(cur_rules, ov_rules)
+          else
+            target.import_rules = ov_rules.clone
+          end
+        end
+        if ov_audio = ov.audio_import_rules
+          if cur_audio = target.audio_import_rules
+            merge_godot_audio_rules!(cur_audio, ov_audio)
+          else
+            target.audio_import_rules = ov_audio.clone
+          end
+        end
+      end
+
+      private def self.merge_godot_import_rules!(target : GodotImportRulesConfig, ov : GodotImportRulesConfig) : Nil
+        if ov_def = ov.defaults
+          if cur_def = target.defaults
+            cur_def.match = ov_def.match unless ov_def.match.nil?
+            cur_def.kind = ov_def.kind unless ov_def.kind.nil?
+            cur_def.compress_mode = ov_def.compress_mode unless ov_def.compress_mode.nil?
+            cur_def.mipmaps = ov_def.mipmaps unless ov_def.mipmaps.nil?
+            cur_def.normal_map = ov_def.normal_map unless ov_def.normal_map.nil?
+            cur_def.max_size = ov_def.max_size unless ov_def.max_size.nil?
+            cur_def.orm_max_size = ov_def.orm_max_size unless ov_def.orm_max_size.nil?
+            if ov_extra = ov_def.extra_params
+              dst_extra = cur_def.extra_params ||= {} of String => String
+              ov_extra.each { |k, v| dst_extra[k] = v }
+            end
+          else
+            target.defaults = ov_def.clone
+          end
+        end
+        if ov_list = ov.rules
+          cur_list = target.rules ||= [] of GodotImportRuleEntry
+          ov_list.each { |rule| cur_list << rule.clone }
+        end
+        if ov_ex = ov.exclude
+          target.exclude = ov_ex.dup
+        end
+        if ov_ext = ov.extensions
+          target.extensions = ov_ext.dup
+        end
+      end
+
+      private def self.merge_godot_audio_rules!(target : GodotAudioImportRulesConfig, ov : GodotAudioImportRulesConfig) : Nil
+        target.loop_globs = ov.loop_globs.try(&.dup) unless ov.loop_globs.nil?
+        target.non_loop_globs = ov.non_loop_globs.try(&.dup) unless ov.non_loop_globs.nil?
+        target.large_wav_ram_threshold = ov.large_wav_ram_threshold unless ov.large_wav_ram_threshold.nil?
+        target.large_wav_compress_mode = ov.large_wav_compress_mode unless ov.large_wav_compress_mode.nil?
+        target.small_wav_compress_mode = ov.small_wav_compress_mode unless ov.small_wav_compress_mode.nil?
+        target.enforce_non_loop_off = ov.enforce_non_loop_off unless ov.enforce_non_loop_off.nil?
+        target.disable_godot_dsp = ov.disable_godot_dsp unless ov.disable_godot_dsp.nil?
+        target.sync_wav_loop_markers = ov.sync_wav_loop_markers unless ov.sync_wav_loop_markers.nil?
+      end
+
+      private def self.merge_web_config!(target : WebConfig, ov : WebConfig) : Nil
+        target.emit_manifest = ov.emit_manifest unless ov.emit_manifest.nil?
+        target.content_hash_filenames = ov.content_hash_filenames unless ov.content_hash_filenames.nil?
+        target.warn_ogg_without_fallback = ov.warn_ogg_without_fallback unless ov.warn_ogg_without_fallback.nil?
+        target.max_wav_duration_sec = ov.max_wav_duration_sec unless ov.max_wav_duration_sec.nil?
+        target.max_wav_bytes = ov.max_wav_bytes unless ov.max_wav_bytes.nil?
+        target.check_stale_files = ov.check_stale_files unless ov.check_stale_files.nil?
       end
     end
   end
