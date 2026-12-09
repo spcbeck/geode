@@ -1,4 +1,3 @@
-require "random/secure"
 require "strata"
 
 module Geode
@@ -99,22 +98,62 @@ module Geode
         )
       end
 
+      def self.build_cook_options(
+        pipeline : Manifest::PipelineEntry,
+        include_resize : Bool = true,
+      ) : Strata::CookOptions
+        Strata::CookOptions.new(
+          format: Strata.parse_output_format(pipeline.option_string("format") || "png"),
+          quality: pipeline.option_int("quality") || 90,
+          max_size: include_resize ? pipeline.option_int("max_size") : nil,
+          width: include_resize ? pipeline.option_int("width") : nil,
+          height: include_resize ? pipeline.option_int("height") : nil,
+          scale: include_resize ? pipeline.option_float("scale") : nil,
+          filter: include_resize ? (pipeline.option_string("filter") || "lanczos") : "lanczos",
+          fit_mode: include_resize ? (pipeline.option_string("fit_mode") || "stretch") : "stretch",
+          trim: pipeline.option_bool("trim") == true,
+          alpha_threshold: (pipeline.option_float("alpha_threshold") || 0.0).to_f32,
+          bleed: pipeline.option_bool("bleed") == true,
+          bleed_radius: pipeline.option_int("bleed_radius") || 4,
+          pot: pipeline.option_bool("pot") == true,
+          pot_mode: pipeline.option_string("pot_mode") || "stretch",
+          margin: pipeline.option_int("margin") || 0,
+          premultiply_alpha: pipeline.option_bool("premultiply_alpha") == true,
+          sharpen_amount: pipeline.option_float("sharpen_amount"),
+          sharpen_radius: pipeline.option_float("sharpen_radius") || 1.0,
+          sharpen_threshold: pipeline.option_float("sharpen_threshold") || 0.0,
+          vignette: pipeline.option_float("vignette"),
+          vignette_softness: pipeline.option_float("vignette_softness") || 0.5,
+          corner_radius: pipeline.option_float("corner_radius"),
+          outline_width: pipeline.option_int("outline_width") || 0,
+          outline_color: pipeline.option_string("outline_color") || "#000000ff",
+          outline_expand: pipeline.option_bool("outline_expand") != false,
+          shadow_offset_x: pipeline.option_int("shadow_offset_x") || 0,
+          shadow_offset_y: pipeline.option_int("shadow_offset_y") || 0,
+          shadow_blur: pipeline.option_float("shadow_blur") || 0.0,
+          shadow_color: pipeline.option_string("shadow_color") || "#00000080",
+          shadow_expand: pipeline.option_bool("shadow_expand") != false,
+          quantize_colors: pipeline.option_int("quantize_colors"),
+          dither: pipeline.option_bool("dither") != false
+        )
+      end
+
       def self.write_image_atomic(
         path : String,
         image : Luster::Image,
         format : Luster::Format,
         quality : Int32,
+        quantize_colors : Int32? = nil,
+        dither : Bool = true,
       ) : Nil
-        dir = File.dirname(path)
-        Helpers.ensure_dir(dir)
-        tmp = File.join(dir, ".#{File.basename(path)}.#{Random::Secure.hex(6)}.tmp")
-        begin
-          Luster.write(tmp, image, format: format, quality: quality)
-          File.rename(tmp, path)
-        rescue ex
-          File.delete(tmp) if File.file?(tmp)
-          raise ex
-        end
+        Strata::Util.write_image_atomic(
+          path,
+          image,
+          format,
+          quality,
+          quantize_colors: quantize_colors,
+          dither: dither
+        )
       end
     end
   end

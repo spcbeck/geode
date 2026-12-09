@@ -25,6 +25,22 @@ module Geode
         "pot_mode",
         "margin",
         "premultiply_alpha",
+        "sharpen_amount",
+        "sharpen_radius",
+        "sharpen_threshold",
+        "vignette",
+        "vignette_softness",
+        "corner_radius",
+        "outline_width",
+        "outline_color",
+        "outline_expand",
+        "shadow_offset_x",
+        "shadow_offset_y",
+        "shadow_blur",
+        "shadow_color",
+        "shadow_expand",
+        "quantize_colors",
+        "dither",
       }
 
       KNOWN_BUDGETS = StrataHelpers::SPRITE_BUDGETS
@@ -111,11 +127,18 @@ module Geode
             raise ProviderError.new("strata.svg (#{backend_name}) failed for '#{unit.id}': #{detail}")
           end
 
-          cook_opts = build_post_process_options(p)
+          cook_opts = StrataHelpers.build_cook_options(p, include_resize: false)
           if needs_post_process?(cook_opts)
             img = Luster.read(tmp_png, color_space: Luster::ColorSpace::SRGB)
             processed = Strata::Cooker.cook_image(img, cook_opts)
-            StrataHelpers.write_image_atomic(out_path, processed, cook_opts.format, cook_opts.quality)
+            StrataHelpers.write_image_atomic(
+              out_path,
+              processed,
+              cook_opts.format,
+              cook_opts.quality,
+              quantize_colors: cook_opts.quantize_colors,
+              dither: cook_opts.dither?
+            )
           else
             File.rename(tmp_png, out_path)
           end
@@ -278,23 +301,21 @@ module Geode
         args
       end
 
-      private def build_post_process_options(pipeline : Manifest::PipelineEntry) : Strata::CookOptions
-        Strata::CookOptions.new(
-          format: Strata.parse_output_format(pipeline.option_string("format") || "png"),
-          quality: pipeline.option_int("quality") || 90,
-          trim: pipeline.option_bool("trim") == true,
-          alpha_threshold: (pipeline.option_float("alpha_threshold") || 0.0).to_f32,
-          bleed: pipeline.option_bool("bleed") == true,
-          bleed_radius: pipeline.option_int("bleed_radius") || 4,
-          pot: pipeline.option_bool("pot") == true,
-          pot_mode: pipeline.option_string("pot_mode") || "stretch",
-          margin: pipeline.option_int("margin") || 0,
-          premultiply_alpha: pipeline.option_bool("premultiply_alpha") == true
-        )
-      end
-
       private def needs_post_process?(opts : Strata::CookOptions) : Bool
-        opts.trim? || opts.bleed? || opts.pot? || opts.margin > 0 || opts.premultiply_alpha? || opts.format != Luster::Format::PNG
+        opts.trim? ||
+          opts.bleed? ||
+          opts.pot? ||
+          opts.margin > 0 ||
+          opts.premultiply_alpha? ||
+          opts.format != Luster::Format::PNG ||
+          !opts.quantize_colors.nil? ||
+          !opts.sharpen_amount.nil? ||
+          !opts.vignette.nil? ||
+          !opts.corner_radius.nil? ||
+          opts.outline_width > 0 ||
+          opts.shadow_blur > 0.0 ||
+          opts.shadow_offset_x != 0 ||
+          opts.shadow_offset_y != 0
       end
     end
   end

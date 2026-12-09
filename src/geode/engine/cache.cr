@@ -189,6 +189,68 @@ module Geode
         save_ledger(ledger)
       end
 
+      # Prunes stale files in a `cache://` staging directory that are no longer emitted
+      # by the producing pipeline in the current wave.
+      def prune_pipeline_staging(
+        pipeline_name : String,
+        staging_dir : String,
+        active_outputs : Set(String),
+      ) : Array(String)
+        return [] of String unless Dir.exists?(staging_dir)
+
+        staging_abs = File.expand_path(staging_dir)
+        removed = [] of String
+        subdirs = [] of String
+
+        collect_staging_entries(staging_abs, subdirs) do |file_abs|
+          next if active_outputs.includes?(file_abs)
+          File.delete(file_abs)
+          removed << file_abs
+        end
+
+        subdirs.sort_by! { |dir| -dir.size }.each do |dir|
+          Dir.delete(dir) if Dir.exists?(dir) && Dir.empty?(dir)
+        rescue File::Error
+          # Ignore non-empty or already removed directories
+        end
+
+        return removed if removed.empty?
+
+        removed_set = removed.to_set
+        unit_prefix = "#{pipeline_name}:"
+        ledger = load_ledger
+        ledger.tracked_files.reject! { |path| removed_set.includes?(path) }
+        ledger.units.keys.each do |unit_id|
+          next unless unit_id.starts_with?(unit_prefix)
+          remaining = ledger.units[unit_id].reject { |path| removed_set.includes?(path) || !File.file?(path) }
+          if remaining.empty?
+            ledger.units.delete(unit_id)
+          else
+            ledger.units[unit_id] = remaining
+          end
+        end
+        save_ledger(ledger)
+
+        removed.sort!
+      end
+
+      private def collect_staging_entries(
+        dir : String,
+        subdirs : Array(String),
+        &block : String ->
+      ) : Nil
+        Dir.children(dir).sort!.each do |entry|
+          full = File.join(dir, entry)
+          next if File.symlink?(full)
+          if File.directory?(full)
+            subdirs << full
+            collect_staging_entries(full, subdirs, &block)
+          elsif File.file?(full)
+            yield File.expand_path(full)
+          end
+        end
+      end
+
       def find_stale_outputs(active_outputs : Set(String)) : Array(String)
         ledger = load_ledger
         ledger.tracked_files

@@ -47,6 +47,12 @@ module Geode
         "exclude_layers",
         "include_hidden",
         "extract_slices",
+        "quantize_colors",
+        "dither",
+        "companion_suffixes",
+        "emit_godot_canvas_texture",
+        "emit_godot_polygon_mesh",
+        "polygon_max_vertices",
       }
 
       KNOWN_BUDGETS = Set{
@@ -204,40 +210,22 @@ module Geode
                    Strata::Atlas::Packer.pack_sheet(unit.inputs[0], slice_opts, opts)
                  else
                    source_dir = unit.meta["source_dir"]
-                   is_single = File.file?(source_dir)
-                   per_file = Strata::Parallel.map(unit.inputs, jobs: ctx.jobs) do |path|
-                     stem = if is_single
-                              File.basename(path, File.extname(path))
-                            else
-                              rel = Helpers.relative_posix(path, source_dir)
-                              rel.sub(/\.[^.\/]+\z/, "")
-                            end
-                     if Strata::Codec::Aseprite.aseprite_file?(path)
-                       doc = Strata::Codec::Aseprite.read(
-                         path,
-                         only_layers: only_layers,
-                         exclude_layers: exclude_layers,
-                         include_hidden: include_hidden
-                       )
-                       if doc.frames.size == 1
-                         [{stem, doc.frames[0].image}]
-                       else
-                         pad_w = Math.max(2, doc.frames.size.to_s.size)
-                         doc.frames.map_with_index do |frame, idx|
-                           {"#{stem}_#{idx.to_s.rjust(pad_w, '0')}", frame.image}
-                         end
-                       end
-                     else
-                       img = Luster.read(path, color_space: Luster::ColorSpace::SRGB)
-                       [{stem, img}]
-                     end
-                   end
-                   Strata::Atlas::Packer.pack(per_file.flatten, opts)
+                   Strata::Atlas::Packer.pack_files(
+                     unit.inputs,
+                     source_dir,
+                     opts,
+                     only_layers: only_layers,
+                     exclude_layers: exclude_layers,
+                     include_hidden: include_hidden
+                   )
                  end
 
         artifacts = [] of Core::Artifact
         result.page_paths.each do |page_path|
           artifacts << Helpers.build_artifact(page_path, name, unit.pipeline.name, ctx, kind: "atlas")
+        end
+        result.companion_paths.each do |comp_path|
+          artifacts << Helpers.build_artifact(comp_path, name, unit.pipeline.name, ctx, kind: "atlas")
         end
         if mp = result.manifest_path
           artifacts << Helpers.build_artifact(mp, name, unit.pipeline.name, ctx, kind: "manifest")
@@ -390,7 +378,13 @@ module Geode
           debug_overlay: p.option_bool("debug_overlay") == true,
           jobs: ctx.jobs,
           fps: p.option_float("fps") || 12.0,
-          res_root: ctx.manifest.target == "godot4" ? ctx.res_root : nil
+          res_root: ctx.manifest.target == "godot4" ? ctx.res_root : nil,
+          quantize_colors: p.option_int("quantize_colors"),
+          dither: p.option_bool("dither") != false,
+          companion_suffixes: p.option_string_array("companion_suffixes"),
+          emit_godot_canvas_texture: p.option_bool("emit_godot_canvas_texture") == true,
+          emit_godot_polygon_mesh: p.option_bool("emit_godot_polygon_mesh") == true,
+          polygon_max_vertices: p.option_int("polygon_max_vertices") || 8
         )
       end
 

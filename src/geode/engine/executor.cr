@@ -111,67 +111,73 @@ module Geode
             end
           end
 
-          next if wave_units.empty?
-          total_units_executed += wave_units.size
+          by_pipeline = Hash(String, Array(Core::Artifact)).new { |hash, key| hash[key] = [] of Core::Artifact }
 
-          log_progress(progress_io, log_mutex, "[wave #{wave.wave_index}/#{plan.waves.size}] #{wave_units.size} unit(s)") if verbose
+          unless wave_units.empty?
+            total_units_executed += wave_units.size
 
-          runnable = [] of Core::WorkUnit
-          wave_units.each do |unit|
-            if ctx.keep_going?
-              failed_dep = unit.depends_on_pipelines.find { |dep| failed_pipelines.includes?(dep) }
-              if failed_dep
-                reason = "Skipped because upstream pipeline '#{failed_dep}' failed"
-                all_failures << UnitFailure.new(
-                  unit_id: unit.id,
-                  pipeline: unit.pipeline.name,
-                  provider: unit.provider_name,
-                  message: reason
-                )
-                failed_pipelines << unit.pipeline.name
-                log_progress(progress_io, log_mutex, "  [skipped] #{unit.id}: #{reason}") if verbose
-                next
+            log_progress(progress_io, log_mutex, "[wave #{wave.wave_index}/#{plan.waves.size}] #{wave_units.size} unit(s)") if verbose
+
+            runnable = [] of Core::WorkUnit
+            wave_units.each do |unit|
+              if ctx.keep_going?
+                failed_dep = unit.depends_on_pipelines.find { |dep| failed_pipelines.includes?(dep) }
+                if failed_dep
+                  reason = "Skipped because upstream pipeline '#{failed_dep}' failed"
+                  all_failures << UnitFailure.new(
+                    unit_id: unit.id,
+                    pipeline: unit.pipeline.name,
+                    provider: unit.provider_name,
+                    message: reason
+                  )
+                  failed_pipelines << unit.pipeline.name
+                  log_progress(progress_io, log_mutex, "  [skipped] #{unit.id}: #{reason}") if verbose
+                  next
+                end
+              end
+              runnable << unit
+            end
+
+            unless runnable.empty?
+              upstream_snapshot = pipeline_hashes.dup
+              results = run_wave(runnable, ctx, registry, cache, upstream_snapshot, progress_io, log_mutex, verbose)
+
+              runnable.each_with_index do |unit, idx|
+                outcome, err = results[idx]
+                if err
+                  all_failures << UnitFailure.new(
+                    unit_id: unit.id,
+                    pipeline: unit.pipeline.name,
+                    provider: unit.provider_name,
+                    message: err.message || err.class.name
+                  )
+                  failed_pipelines << unit.pipeline.name
+                  next
+                end
+
+                next unless outcome
+                if outcome.cached?
+                  cached_count += 1
+                else
+                  cooked_count += 1
+                end
+
+                warnings.concat(outcome.warnings)
+                all_artifacts.concat(outcome.artifacts)
+                unit_outputs[unit.id] = outcome.artifacts.map(&.path)
+                by_pipeline[unit.pipeline.name].concat(outcome.artifacts)
               end
             end
-            runnable << unit
           end
 
-          unless runnable.empty?
-            upstream_snapshot = pipeline_hashes.dup
-            results = run_wave(runnable, ctx, registry, cache, upstream_snapshot, progress_io, log_mutex, verbose)
-
-            by_pipeline = Hash(String, Array(Core::Artifact)).new { |hash, key| hash[key] = [] of Core::Artifact }
-
-            runnable.each_with_index do |unit, idx|
-              outcome, err = results[idx]
-              if err
-                all_failures << UnitFailure.new(
-                  unit_id: unit.id,
-                  pipeline: unit.pipeline.name,
-                  provider: unit.provider_name,
-                  message: err.message || err.class.name
-                )
-                failed_pipelines << unit.pipeline.name
-                next
-              end
-
-              next unless outcome
-              if outcome.cached?
-                cached_count += 1
-              else
-                cooked_count += 1
-              end
-
-              warnings.concat(outcome.warnings)
-              all_artifacts.concat(outcome.artifacts)
-              unit_outputs[unit.id] = outcome.artifacts.map(&.path)
-              by_pipeline[unit.pipeline.name].concat(outcome.artifacts)
+          wave.pipelines.each do |pipeline|
+            arts = by_pipeline[pipeline.name]? || [] of Core::Artifact
+            if pipeline.output.starts_with?("cache://") && !failed_pipelines.includes?(pipeline.name)
+              staging_dir = File.expand_path(ctx.resolve_output(pipeline.output))
+              active_set = arts.map { |art| File.expand_path(art.path) }.to_set
+              cache.prune_pipeline_staging(pipeline.name, staging_dir, active_set)
             end
-
-            wave.pipelines.each do |pipeline|
-              arts = by_pipeline[pipeline.name]? || [] of Core::Artifact
-              pipeline_hashes[pipeline.name] = hash_pipeline_artifacts(arts)
-            end
+            pipeline_hashes[pipeline.name] = hash_pipeline_artifacts(arts)
           end
         end
 

@@ -89,7 +89,7 @@ None.
 * **Godot 4 `.import` handling:** Output directories automatically receive `2d_ui` import rules (`compress/mode=0`, `mipmaps/generate=false`, `compress/normal_map=0`) and are audited by `Strata::Godot::ImportAuditor` instead of `Luster`.
 
 ### `options`
-`format`, `quality`, `max_size`, `width`, `height`, `scale`, `filter`, `fit_mode`, `trim`, `alpha_threshold`, `bleed`, `bleed_radius`, `pot`, `pot_mode`, `margin`, `premultiply_alpha`, `sharpen_amount`, `sharpen_radius`, `sharpen_threshold`, `vignette`, `vignette_softness`, `corner_radius`, `outline_width`, `outline_color`, `outline_expand`, `shadow_offset_x`, `shadow_offset_y`, `shadow_blur`, `shadow_color`, `shadow_expand`, `frame`, `layers`, `exclude_layers`, `include_hidden`
+`format`, `quality`, `max_size`, `width`, `height`, `scale`, `filter`, `fit_mode`, `trim`, `alpha_threshold`, `bleed`, `bleed_radius`, `pot`, `pot_mode`, `margin`, `premultiply_alpha`, `sharpen_amount`, `sharpen_radius`, `sharpen_threshold`, `vignette`, `vignette_softness`, `corner_radius`, `outline_width`, `outline_color`, `outline_expand`, `shadow_offset_x`, `shadow_offset_y`, `shadow_blur`, `shadow_color`, `shadow_expand`, `quantize_colors`, `dither`, `frame`, `layers`, `exclude_layers`, `include_hidden`
 
 ### `budgets`
 `max_width`, `max_height`, `min_width`, `min_height`, `max_size`, `max_file_size`, `max_ram`, `require_pot`, `require_even_dimensions`, `max_transparent_ratio`, `max_wasted_margin_ratio`, `forbid_unused_alpha`, `forbid_fully_transparent`, `forbid_semitransparent`, `require_lossless`, `strict`
@@ -99,11 +99,11 @@ None.
 ## 6. `strata.atlas` (MaxRects 2D Texture Atlases)
 
 * **Default `match`:** `["**/*.png", "**/*.webp", "**/*.jpg", "**/*.jpeg", "**/*.tga", "**/*.ase", "**/*.aseprite"]`
-* **Outputs:** `<name>_<page>.<ext>`, optional JSON atlas manifest (`emit_json`), Godot `AtlasTexture` `.tres` (`emit_godot_atlas`), `SpriteFrames` `.tres` (`emit_godot_sprite_frames`), and `StyleBoxTexture` `.tres` (`nine_slice_config` / `extract_slices`).
+* **Outputs:** `<name>_<page>.<ext>`, companion map pages (`<name>_<page><suffix>.<ext>`), optional JSON atlas manifest (`emit_json`), Godot `CanvasTexture` `.tres` (`emit_godot_canvas_texture`), `AtlasTexture` `.tres` (`emit_godot_atlas`), `SpriteFrames` `.tres` (`emit_godot_sprite_frames`), `StyleBoxTexture` `.tres` (`nine_slice_config` / `extract_slices`), and `Polygon2D` `.tscn` (`emit_godot_polygon_mesh`).
 * **Godot 4 `.import` handling:** Automatically assigned `2d_ui` rules and audited by `Strata::Godot::ImportAuditor`.
 
 ### `options`
-`name`, `format`, `max_width`, `max_height`, `padding`, `extrude`, `trim`, `alpha_threshold`, `bleed`, `bleed_radius`, `pot`, `quality`, `emit_json`, `emit_godot_atlas`, `emit_godot_sprite_frames`, `godot_filter_clip`, `anim_config`, `nine_slice_config`, `preserve_subdirs`, `group_by_dir`, `heuristic`, `compact`, `deduplicate`, `allow_rotation`, `clean_stale`, `debug_overlay`, `fps`, `tile_width`, `tile_height`, `columns`, `rows`, `sheet_margin`, `sheet_spacing`, `sheet_prefix`, `skip_empty`, `layers`, `exclude_layers`, `include_hidden`, `extract_slices`
+`name`, `format`, `max_width`, `max_height`, `padding`, `extrude`, `trim`, `alpha_threshold`, `bleed`, `bleed_radius`, `pot`, `quality`, `quantize_colors`, `dither`, `companion_suffixes`, `emit_json`, `emit_godot_atlas`, `emit_godot_sprite_frames`, `emit_godot_canvas_texture`, `emit_godot_polygon_mesh`, `polygon_max_vertices`, `godot_filter_clip`, `anim_config`, `nine_slice_config`, `preserve_subdirs`, `group_by_dir`, `heuristic`, `compact`, `deduplicate`, `allow_rotation`, `clean_stale`, `debug_overlay`, `fps`, `tile_width`, `tile_height`, `columns`, `rows`, `sheet_margin`, `sheet_spacing`, `sheet_prefix`, `skip_empty`, `layers`, `exclude_layers`, `include_hidden`, `extract_slices`
 
 ### `budgets`
 `max_width`, `max_height`, `min_width`, `min_height`, `max_size`, `max_file_size`, `max_ram`, `require_pot`, `require_even_dimensions`, `require_lossless`, `forbid_fully_transparent`, `max_pages`, `min_fill_ratio`, `strict`
@@ -117,7 +117,7 @@ None.
 * **Godot 4 `.import` handling:** Automatically assigned `2d_ui` rules and audited by `Strata::Godot::ImportAuditor` with `is_atlas: true`.
 
 ### `options`
-`name`, `mode`, `format`, `quality`, `tile_width`, `tile_height`, `columns`, `rows`, `sheet_margin`, `sheet_spacing`, `preserve_layout`, `skip_empty`, `extrude`, `padding`, `bleed`, `bleed_radius`, `alpha_threshold`, `pot`, `emit_json`, `emit_godot_tileset`, `emit_godot_atlas_source`, `merge_existing`, `prune_removed_tiles`, `debug_overlay`, `tileset_index`, `tileset_name`, `layers`, `exclude_layers`, `include_hidden`
+`name`, `mode`, `format`, `quality`, `quantize_colors`, `dither`, `tile_width`, `tile_height`, `columns`, `rows`, `sheet_margin`, `sheet_spacing`, `preserve_layout`, `skip_empty`, `extrude`, `padding`, `bleed`, `bleed_radius`, `alpha_threshold`, `pot`, `emit_json`, `emit_godot_tileset`, `emit_godot_atlas_source`, `merge_existing`, `prune_removed_tiles`, `debug_overlay`, `tileset_index`, `tileset_name`, `layers`, `exclude_layers`, `include_hidden`
 
 ### `budgets`
 `max_width`, `max_height`, `min_width`, `min_height`, `max_size`, `max_file_size`, `max_ram`, `require_pot`, `require_even_dimensions`, `require_lossless`, `forbid_fully_transparent`, `strict`
@@ -132,7 +132,7 @@ None.
 * **Godot 4 `.import` handling:** Outputs under `res_root` automatically receive `2d_ui` import rules (`compress/mode=0`, `mipmaps/generate=false`, `compress/normal_map=0`) and are audited by `Strata::Godot::ImportAuditor`; `cache://` staging outputs are skipped from `res://` import rules and `inspect` VRAM totals.
 
 ### `options`
-`backend`, `width`, `height`, `scale`, `dpi`, `format`, `quality`, `trim`, `alpha_threshold`, `bleed`, `bleed_radius`, `pot`, `pot_mode`, `margin`, `premultiply_alpha`
+`backend`, `width`, `height`, `scale`, `dpi`, `format`, `quality`, `trim`, `alpha_threshold`, `bleed`, `bleed_radius`, `pot`, `pot_mode`, `margin`, `premultiply_alpha`, `sharpen_amount`, `sharpen_radius`, `sharpen_threshold`, `vignette`, `vignette_softness`, `corner_radius`, `outline_width`, `outline_color`, `outline_expand`, `shadow_offset_x`, `shadow_offset_y`, `shadow_blur`, `shadow_color`, `shadow_expand`, `quantize_colors`, `dither`
 
 ### `budgets`
 `max_width`, `max_height`, `min_width`, `min_height`, `max_size`, `max_file_size`, `max_ram`, `require_pot`, `require_even_dimensions`, `max_transparent_ratio`, `max_wasted_margin_ratio`, `forbid_unused_alpha`, `forbid_fully_transparent`, `forbid_semitransparent`, `require_lossless`, `strict`

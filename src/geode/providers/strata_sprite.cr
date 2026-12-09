@@ -37,6 +37,8 @@ module Geode
         "shadow_blur",
         "shadow_color",
         "shadow_expand",
+        "quantize_colors",
+        "dither",
         "frame",
         "layers",
         "exclude_layers",
@@ -98,7 +100,7 @@ module Geode
         input_path = unit.inputs.first
         out_path = unit.meta["output_path"]
         p = unit.pipeline
-        opts = build_cook_options(p)
+        opts = StrataHelpers.build_cook_options(p, include_resize: true)
 
         result = Strata::Cooker.cook_file(
           input_path,
@@ -162,41 +164,6 @@ module Geode
         ]
       rescue ex : Strata::Error | Luster::Error
         raise ProviderError.new("strata.sprite inspect failed for '#{unit.id}': #{ex.message}")
-      end
-
-      private def build_cook_options(pipeline : Manifest::PipelineEntry) : Strata::CookOptions
-        Strata::CookOptions.new(
-          format: Luster::Format.parse(pipeline.option_string("format") || "png"),
-          quality: pipeline.option_int("quality") || 90,
-          max_size: pipeline.option_int("max_size"),
-          width: pipeline.option_int("width"),
-          height: pipeline.option_int("height"),
-          scale: pipeline.option_float("scale"),
-          filter: pipeline.option_string("filter") || "lanczos",
-          fit_mode: pipeline.option_string("fit_mode") || "stretch",
-          trim: pipeline.option_bool("trim") == true,
-          alpha_threshold: (pipeline.option_float("alpha_threshold") || 0.0).to_f32,
-          bleed: pipeline.option_bool("bleed") == true,
-          bleed_radius: pipeline.option_int("bleed_radius") || 4,
-          pot: pipeline.option_bool("pot") == true,
-          pot_mode: pipeline.option_string("pot_mode") || "stretch",
-          margin: pipeline.option_int("margin") || 0,
-          premultiply_alpha: pipeline.option_bool("premultiply_alpha") == true,
-          sharpen_amount: pipeline.option_float("sharpen_amount"),
-          sharpen_radius: pipeline.option_float("sharpen_radius") || 1.0,
-          sharpen_threshold: pipeline.option_float("sharpen_threshold") || 0.0,
-          vignette: pipeline.option_float("vignette"),
-          vignette_softness: pipeline.option_float("vignette_softness") || 0.5,
-          corner_radius: pipeline.option_float("corner_radius"),
-          outline_width: pipeline.option_int("outline_width") || 0,
-          outline_color: pipeline.option_string("outline_color") || "#000000ff",
-          outline_expand: pipeline.option_bool("outline_expand") != false,
-          shadow_offset_x: pipeline.option_int("shadow_offset_x") || 0,
-          shadow_offset_y: pipeline.option_int("shadow_offset_y") || 0,
-          shadow_blur: pipeline.option_float("shadow_blur") || 0.0,
-          shadow_color: pipeline.option_string("shadow_color") || "#00000080",
-          shadow_expand: pipeline.option_bool("shadow_expand") != false
-        )
       end
     end
   end

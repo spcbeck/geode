@@ -36,6 +36,8 @@ module Geode
         "layers",
         "exclude_layers",
         "include_hidden",
+        "quantize_colors",
+        "dither",
       }
 
       KNOWN_BUDGETS = Set{
@@ -326,7 +328,9 @@ module Geode
           prune_removed_tiles: p.option_bool("prune_removed_tiles") == true,
           debug_overlay: p.option_bool("debug_overlay") == true,
           res_root: ctx.manifest.target == "godot4" ? ctx.res_root : nil,
-          jobs: ctx.jobs
+          jobs: ctx.jobs,
+          quantize_colors: p.option_int("quantize_colors"),
+          dither: p.option_bool("dither") != false
         )
       end
 

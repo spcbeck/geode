@@ -965,4 +965,210 @@ describe "Geode Strata providers (strata.sprite & strata.atlas)" do
       File.file?(File.join(res_dir, "assets", "ui", "hud", "hud_0.png")).should be_true
     end
   end
+
+  it "prunes stale cache:// staging outputs between waves and applies look-dev + quantize_colors to strata.svg" do
+    with_temp_dir do |dir|
+      raw_hud = File.join(dir, "raw", "hud_svg")
+      res_dir = File.join(dir, "game")
+      [raw_hud, res_dir].each { |path| FileUtils.mkdir_p(path) }
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+      reticle_svg = <<-SVG
+        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+          <rect x="2" y="2" width="20" height="20" fill="#00e5ff"/>
+        </svg>
+        SVG
+      shield_svg = <<-SVG
+        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9" fill="#ff9900"/>
+        </svg>
+        SVG
+      File.write(File.join(raw_hud, "reticle.svg"), reticle_svg)
+      shield_src = File.join(raw_hud, "shield.svg")
+      File.write(shield_src, shield_svg)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        cache_dir: ./.geode-cache
+        pipelines:
+          - name: hud_svg
+            provider: strata.svg
+            source: hud_svg
+            output: cache://hud_png
+            options:
+              width: 24
+              height: 24
+              corner_radius: 4
+              outline_width: 1
+              outline_color: "#ffffff"
+              quantize_colors: 16
+          - name: hud_atlas
+            provider: strata.atlas
+            depends_on: [hud_svg]
+            source: cache://hud_png
+            output: assets/ui/hud
+            options:
+              name: hud
+              clean_stale: true
+              emit_godot_atlas: true
+        YAML
+
+      cfg = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path)
+      registry = Geode.default_registry
+      target = Geode::Targets::Godot4.new
+      cache = Geode::Engine::CacheStore.new(ctx.cache_dir)
+
+      plan1 = Geode::Engine::Planner.plan(ctx, registry, defer_dependent_waves: true)
+      report1 = Geode::Engine::Executor.run(plan1, ctx, registry, target, cache)
+      report1.failed_units.should eq(0)
+
+      staged_reticle = File.join(dir, ".geode-cache", "hud_png", "reticle.png")
+      staged_shield = File.join(dir, ".geode-cache", "hud_png", "shield.png")
+      File.file?(staged_reticle).should be_true
+      File.file?(staged_shield).should be_true
+      # Quantized indexed PNG (color type 3) + expanded 24 + 2*1 outline = 26x26
+      File.read(staged_reticle).to_slice[25].should eq(3_u8)
+      staged_img = Luster.read(staged_reticle, color_space: Luster::ColorSpace::SRGB)
+      staged_img.width.should eq(26)
+      staged_img.height.should eq(26)
+
+      File.file?(File.join(res_dir, "assets", "ui", "hud", "shield.tres")).should be_true
+
+      # Delete shield.svg and rebuild: Wave 1 cache:// pruning must delete shield.png before Wave 2 discovers
+      File.delete(shield_src)
+      plan2 = Geode::Engine::Planner.plan(ctx, registry, defer_dependent_waves: true)
+      report2 = Geode::Engine::Executor.run(plan2, ctx, registry, target, cache)
+      report2.failed_units.should eq(0)
+
+      File.file?(staged_reticle).should be_true
+      File.file?(staged_shield).should be_false
+      File.file?(File.join(res_dir, "assets", "ui", "hud", "shield.tres")).should be_false
+
+      manifest_json = JSON.parse(File.read(File.join(res_dir, "assets", "ui", "hud", "hud.json")))
+      names = manifest_json["sprites"].as_a.map(&.["name"].as_s)
+      names.should eq(["reticle"])
+    end
+  end
+
+  it "supports companion atlases, CanvasTexture, Polygon2D, quantization, and multi-file .aseprite tag namespacing in strata.atlas" do
+    with_temp_dir do |dir|
+      raw_lit = File.join(dir, "raw", "lit")
+      raw_ships = File.join(dir, "raw", "ships")
+      res_dir = File.join(dir, "game")
+      [raw_lit, raw_ships, res_dir].each { |path| FileUtils.mkdir_p(path) }
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+      # 16x16 diamond diffuse + _n + _s companions
+      diff = Luster::Image.new(16, 16, Luster::ColorSpace::SRGB)
+      norm = Luster::Image.new(16, 16, Luster::ColorSpace::SRGB)
+      spec = Luster::Image.new(16, 16, Luster::ColorSpace::SRGB)
+      (0...16).each do |y|
+        (0...16).each do |x|
+          if (x - 7.5).abs + (y - 7.5).abs <= 6.5
+            diff.set_pixel(x, y, 0.9_f32, 0.2_f32, 0.2_f32, 1.0_f32)
+            norm.set_pixel(x, y, 0.5_f32, 0.8_f32, 1.0_f32, 1.0_f32)
+            spec.set_pixel(x, y, 0.9_f32, 0.9_f32, 0.9_f32, 1.0_f32)
+          else
+            norm.set_pixel(x, y, 0.5_f32, 0.5_f32, 1.0_f32, 1.0_f32)
+          end
+        end
+      end
+      Luster.write(File.join(raw_lit, "gem.png"), diff)
+      Luster.write(File.join(raw_lit, "gem_n.png"), norm)
+      Luster.write(File.join(raw_lit, "gem_s.png"), spec)
+
+      # Two multi-frame .aseprite files sharing "idle" / "thrust" tag names
+      [{"fighter", 240_u8, 40_u8}, {"cruiser", 40_u8, 220_u8}].each do |(ship, red, blue)|
+        write_aseprite_file(
+          File.join(raw_ships, "#{ship}.aseprite"),
+          8,
+          8,
+          [
+            {
+              100,
+              [
+                ase_layer_chunk("hull"),
+                ase_tags_chunk([{"idle", 0, 0, 0_u8, 0}, {"thrust", 1, 1, 0_u8, 0}]),
+                ase_cel_chunk(0, 0, 0, 8, 8, ase_rgba_block(8, 8, red, 80_u8, blue, 255_u8)),
+              ],
+            },
+            {
+              100,
+              [
+                ase_cel_chunk(0, 0, 0, 8, 8, ase_rgba_block(8, 8, red, 180_u8, blue, 255_u8)),
+              ],
+            },
+          ]
+        )
+      end
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        pipelines:
+          - name: lit_props
+            provider: strata.atlas
+            source: lit
+            output: assets/lit
+            options:
+              name: props
+              extrude: 0
+              trim: false
+              bleed: false
+              quantize_colors: 8
+              companion_suffixes: ["_n", "_s"]
+              emit_godot_atlas: true
+              emit_godot_canvas_texture: true
+              emit_godot_polygon_mesh: true
+              polygon_max_vertices: 6
+          - name: ship_fleet
+            provider: strata.atlas
+            source: ships
+            output: assets/ships
+            options:
+              name: fleet
+              trim: false
+              bleed: false
+              emit_godot_sprite_frames: true
+        YAML
+
+      cfg = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path)
+      atlas_prov = Geode::Providers::StrataAtlas.new
+
+      lit_unit = atlas_prov.discover(cfg.pipelines[0], ctx)[0]
+      lit_out = atlas_prov.cook(lit_unit, ctx)
+      lit_out.artifacts.map(&.path).should contain(File.join(res_dir, "assets", "lit", "props_0_n.png"))
+      lit_out.artifacts.map(&.path).should contain(File.join(res_dir, "assets", "lit", "props_0_s.png"))
+
+      File.read(File.join(res_dir, "assets", "lit", "props_0.png")).to_slice[25].should eq(3_u8)
+      File.read(File.join(res_dir, "assets", "lit", "props_0_n.png")).to_slice[25].should_not eq(3_u8)
+
+      canvas_tres = File.read(File.join(res_dir, "assets", "lit", "props_0_canvas.tres"))
+      canvas_tres.should contain("type=\"CanvasTexture\"")
+      canvas_tres.should contain("normal_texture = ExtResource(\"2_normal\")")
+      canvas_tres.should contain("specular_texture = ExtResource(\"3_specular\")")
+      File.read(File.join(res_dir, "assets", "lit", "gem.tres")).should contain("res://assets/lit/props_0_canvas.tres")
+
+      poly_tscn = File.read(File.join(res_dir, "assets", "lit", "gem_polygon.tscn"))
+      poly_tscn.should contain("type=\"Polygon2D\"")
+      poly_tscn.should contain("res://assets/lit/props_0_canvas.tres")
+
+      fleet_unit = atlas_prov.discover(cfg.pipelines[1], ctx)[0]
+      atlas_prov.cook(fleet_unit, ctx)
+      fleet_frames = File.read(File.join(res_dir, "assets", "ships", "fleet_frames.tres"))
+      fleet_frames.should contain("\"name\": &\"fighter/idle\"")
+      fleet_frames.should contain("\"name\": &\"fighter/thrust\"")
+      fleet_frames.should contain("\"name\": &\"cruiser/idle\"")
+      fleet_frames.should contain("\"name\": &\"cruiser/thrust\"")
+    end
+  end
 end
