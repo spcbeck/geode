@@ -645,4 +645,56 @@ describe "Godot 4 imports enforcement and auditing" do
       JSON.parse(stdout_io.to_s)["diagnostics"].as_a.should be_empty
     end
   end
+
+  it "does not crash enforce_imports when GLB texture sync prunes a leftover .import sibling" do
+    with_temp_dir do |dir|
+      res_dir = File.join(dir, "game")
+      models_dir = File.join(res_dir, "assets", "models")
+      FileUtils.mkdir_p(models_dir)
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+      emb_img = Luster::Image.new(4, 4, Luster::ColorSpace::SRGB)
+      4.times { |y| 4.times { |x| emb_img.set_pixel(x, y, 0.2_f32, 0.6_f32, 0.9_f32, 1.0_f32) } }
+      emb_png = Luster::Codec.encode(emb_img, Luster::Format::PNG)
+      data_uri = "data:image/png;base64,#{Base64.strict_encode(emb_png)}"
+      glb_json = {
+        "asset"  => {"version" => "2.0"},
+        "images" => [{"name" => "decal", "mimeType" => "image/png", "uri" => data_uri}],
+      }.to_json.to_slice
+      glb_path = File.join(models_dir, "probe.glb")
+      File.open(glb_path, "wb", &.write(Facet::GLB::Writer.to_bytes(glb_json, nil)))
+
+      File.write("#{glb_path}.import", "[remap]\nimporter=\"scene\"\n\n[params]\nmeshes/ensure_tangents=true\n")
+
+      stale_decal = File.join(models_dir, "probe_decal.png")
+      write_solid_png(stale_decal, 4, 4, 0.0_f32, 0.0_f32, 0.0_f32)
+      leftover_ktx2 = File.join(models_dir, "probe_decal.ktx2")
+      File.write(leftover_ktx2, "old-ktx2")
+      File.write("#{leftover_ktx2}.import", "[remap]\nimporter=\"texture\"\n")
+      past = Time.utc - 10.seconds
+      File.utime(past, past, leftover_ktx2)
+      File.utime(past, past, "#{leftover_ktx2}.import")
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        cache_dir: ./.geode-cache
+        pipelines: []
+        godot:
+          enforce_imports_on_build: true
+          sync_glb_textures: true
+        YAML
+
+      cfg = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path)
+      target = Geode::Targets::Godot4.new
+      outcome = target.enforce_imports(ctx, check_only: false, prune_orphans: true, sync_glb_textures: true, scoped_paths: [models_dir])
+      outcome.passed?.should be_true
+      File.exists?(leftover_ktx2).should be_false
+      File.exists?("#{leftover_ktx2}.import").should be_false
+    end
+  end
 end

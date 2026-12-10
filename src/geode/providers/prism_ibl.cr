@@ -61,12 +61,14 @@ module Geode
           expected << inc_path unless inc_path.empty?
 
           src_sky_abs = resolve_source_sky(recipe.source_sky, File.dirname(File.expand_path(input_path)), ctx)
+          inputs = [input_path]
+          inputs << src_sky_abs if !src_sky_abs.empty? && File.file?(src_sky_abs)
 
           Core::WorkUnit.new(
             id: "#{pipeline.name}:#{rel_path}",
             pipeline: pipeline,
             provider_name: name,
-            inputs: [input_path],
+            inputs: inputs,
             output_dir: unit_out_dir,
             expected_outputs: expected,
             depends_on_pipelines: pipeline.depends_on.dup,
@@ -89,7 +91,7 @@ module Geode
       def fingerprint(unit : Core::WorkUnit, ctx : Core::BuildContext) : String
         src_sky = unit.meta["source_sky_abs"]? || ""
         src_sig = !src_sky.empty? && File.file?(src_sky) ? Engine::CacheStore.hash_file(src_sky) : "none"
-        "prism.ibl|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|target=#{ctx.manifest.target}|src=#{src_sig}"
+        "prism.ibl|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|target=#{ctx.manifest.target}|staging=#{unit.pipeline.staging?}|src=#{src_sig}"
       end
 
       def cook(unit : Core::WorkUnit, ctx : Core::BuildContext) : Core::CookOutcome
@@ -99,21 +101,33 @@ module Geode
         Helpers.ensure_dir(unit.output_dir)
         Helpers.ensure_dir(inc_dir) if recipe.emit_gdshaderinc?
 
+        recipe_dir = File.dirname(File.expand_path(unit.meta["recipe_path"]))
+        bake_source_root = if src = recipe.source_sky
+                             cand_recipe = File.expand_path(src, recipe_dir)
+                             !Path[src].absolute? && File.file?(cand_recipe) ? recipe_dir : ctx.source_root
+                           else
+                             ctx.source_root
+                           end
+
         res = Prism::IBL::Baker.bake(
           recipe,
           output_dir: unit.output_dir,
           include_dir: inc_dir,
           jobs: 1,
           res_root: ctx.res_root,
-          source_root: unit.meta["source_sky_abs"]?.try { |path| path.empty? ? ctx.source_root : File.dirname(path) } || ctx.source_root
+          source_root: bake_source_root
         )
 
-        artifacts = [
-          Helpers.build_artifact(res.irradiance_path, name, unit.pipeline.name, ctx, kind: "texture"),
-          Helpers.build_artifact(res.radiance_path, name, unit.pipeline.name, ctx, kind: "texture"),
-        ]
+        artifacts = [] of Core::Artifact
+        [res.irradiance_path, res.radiance_path].each do |tex_path|
+          artifacts << Helpers.build_artifact(tex_path, name, unit.pipeline.name, ctx, kind: "texture")
+          imp_path = "#{tex_path}.import"
+          artifacts << Helpers.build_artifact(imp_path, name, unit.pipeline.name, ctx, kind: "import") if File.file?(imp_path)
+        end
         if bp = res.brdf_lut_path
           artifacts << Helpers.build_artifact(bp, name, unit.pipeline.name, ctx, kind: "texture")
+          imp_path = "#{bp}.import"
+          artifacts << Helpers.build_artifact(imp_path, name, unit.pipeline.name, ctx, kind: "import") if File.file?(imp_path)
         end
         if inc = res.include_path
           artifacts << Helpers.build_artifact(inc, name, unit.pipeline.name, ctx, kind: "shader_include")

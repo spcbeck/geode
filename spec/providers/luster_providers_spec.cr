@@ -186,4 +186,49 @@ describe Geode::Providers::LusterSky do
       records[0].category.should eq("skybox")
     end
   end
+
+  it "cooks shared parent normal maps concurrently without races or corrupted outputs" do
+    with_temp_dir do |dir|
+      tex_dir = File.join(dir, "raw", "ships")
+      res_dir = File.join(dir, "game")
+      [tex_dir, res_dir].each { |path| FileUtils.mkdir_p(path) }
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+      # Shared bare normal + two distinct albedos in the same directory
+      write_solid_png(File.join(tex_dir, "normal.png"), 4, 4, 0.5_f32, 0.5_f32, 1.0_f32, color_space: Luster::ColorSpace::Linear)
+      write_solid_png(File.join(tex_dir, "hull_a_albedo.png"), 4, 4, 0.9_f32, 0.1_f32, 0.1_f32)
+      write_solid_png(File.join(tex_dir, "hull_b_albedo.png"), 4, 4, 0.1_f32, 0.1_f32, 0.9_f32)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        pipelines:
+          - name: ship_textures
+            provider: luster.pbr
+            source: ships
+            output: assets/textures/ships
+            options:
+              format: png
+              emit_material: false
+        YAML
+
+      cfg = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path, jobs: 4)
+      registry = Geode.default_registry
+      target = Geode::Targets.resolve(cfg.target)
+      cache = Geode::Engine::CacheStore.new(ctx.cache_dir)
+
+      plan = Geode::Engine::Planner.plan(ctx, registry)
+      plan.total_units.should eq(2)
+      report = Geode::Engine::Executor.run(plan, ctx, registry, target, cache)
+      report.failed_units.should eq(0)
+      report.cooked_units.should eq(2)
+      File.file?(File.join(res_dir, "assets", "textures", "ships", "normal.png")).should be_true
+      File.file?(File.join(res_dir, "assets", "textures", "ships", "hull_a_albedo.png")).should be_true
+      File.file?(File.join(res_dir, "assets", "textures", "ships", "hull_b_albedo.png")).should be_true
+    end
+  end
 end

@@ -456,4 +456,90 @@ describe "Prism providers (prism.bake, prism.atmo, prism.shader)" do
       ibl_recs.size.should eq(4) # irradiance, radiance, brdf_lut, .gdshaderinc
     end
   end
+
+  it "resolves nested relative source_sky in PrismIbl, invalidates Prism fingerprints on staging toggle, and caches .import sidecars" do
+    with_temp_dir do |dir|
+      ibl_src = File.join(dir, "src", "ibl")
+      skies_sub = File.join(ibl_src, "skies")
+      FileUtils.mkdir_p(skies_sub)
+
+      # Write a small HDR equirectangular sky in a subdirectory relative to recipe
+      sky_img = Luster::Image.new(16, 8, Luster::ColorSpace::HDR)
+      8.times do |y|
+        16.times do |x|
+          sky_img.set_pixel(x, y, 2.0_f32, 1.0_f32, 0.5_f32, 1.0_f32)
+        end
+      end
+      sky_hdr_path = File.join(skies_sub, "nebula.hdr")
+      File.open(sky_hdr_path, "wb", &.write(Luster::Codec.encode(sky_img, Luster::Format::HDR)))
+
+      File.write(File.join(ibl_src, "sector_sky.ibl.yml"), <<-YAML)
+        name: sector_sky
+        source_sky: skies/nebula.hdr
+        irradiance_size: [16, 8]
+        radiance_size: [32, 16]
+        radiance_samples: 4
+        brdf_size: 16
+        brdf_samples: 4
+        format: hdr
+        emit_brdf_lut: false
+        emit_gdshaderinc: false
+        YAML
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./src
+        res_root: ./game
+        cache_dir: .geode-cache
+        pipelines:
+          - name: sector_ibl
+            provider: prism.ibl
+            source: ibl
+            output: assets/ibl
+        YAML
+
+      config = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(config, manifest_path, jobs: 1)
+      registry = Geode.default_registry
+      target = Geode::Targets.resolve(config.target)
+      cache = Geode::Engine::CacheStore.new(ctx.cache_dir)
+      provider = Geode::Providers::PrismIbl.new
+
+      plan = Geode::Engine::Planner.plan(ctx, registry)
+      fp_res = provider.fingerprint(plan.waves[0].units[0], ctx)
+
+      report = Geode::Engine::Executor.run(plan, ctx, registry, target, cache)
+      report.failed_units.should eq(0)
+      report.cooked_units.should eq(1)
+
+      irr_imp = File.join(dir, "game", "assets", "ibl", "sector_sky_irradiance.hdr.import")
+      File.file?(irr_imp).should be_true
+
+      # Delete generated .import and verify cache restore brings back BOTH texture and .import sidecar
+      File.delete(irr_imp)
+      report2 = Geode::Engine::Executor.run(plan, ctx, registry, target, cache)
+      report2.cached_units.should eq(1)
+      File.file?(irr_imp).should be_true
+
+      # Switching output to cache:// (staging) changes the fingerprint
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./src
+        res_root: ./game
+        cache_dir: .geode-cache
+        pipelines:
+          - name: sector_ibl
+            provider: prism.ibl
+            source: ibl
+            output: cache://ibl
+        YAML
+      cfg_staging = Geode.load_manifest(manifest_path)
+      ctx_staging = Geode::Core::BuildContext.new(cfg_staging, manifest_path, jobs: 1)
+      plan_staging = Geode::Engine::Planner.plan(ctx_staging, registry)
+      provider.fingerprint(plan_staging.waves[0].units[0], ctx_staging).should_not eq(fp_res)
+    end
+  end
 end

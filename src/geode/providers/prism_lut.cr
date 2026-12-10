@@ -49,13 +49,18 @@ module Geode
           unit_out_dir = File.expand_path(rel_dir == "." ? out_base : File.join(out_base, rel_dir))
           recipes = load_overridden_recipes(input_path, pipeline, ctx)
           expected = recipes.map { |rec| File.expand_path(rec.output_filename, unit_out_dir) }
-          cube_paths = recipes.compact_map(&.source_cube).uniq!.sort!.join("|")
+          cube_list = recipes.compact_map(&.source_cube).uniq!.sort!
+          cube_paths = cube_list.join("|")
+          inputs = [input_path]
+          cube_list.each do |cpath|
+            inputs << cpath if File.file?(cpath)
+          end
 
           Core::WorkUnit.new(
             id: "#{pipeline.name}:#{rel_path}",
             pipeline: pipeline,
             provider_name: name,
-            inputs: [input_path],
+            inputs: inputs,
             output_dir: unit_out_dir,
             expected_outputs: expected,
             depends_on_pipelines: pipeline.depends_on.dup,
@@ -75,7 +80,7 @@ module Geode
         cube_sigs = cube_list.map do |cpath|
           File.file?(cpath) ? Engine::CacheStore.hash_file(cpath) : "missing"
         end.join(",")
-        "prism.lut|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|target=#{ctx.manifest.target}|cubes=#{cube_sigs}"
+        "prism.lut|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|target=#{ctx.manifest.target}|staging=#{unit.pipeline.staging?}|cubes=#{cube_sigs}"
       end
 
       def cook(unit : Core::WorkUnit, ctx : Core::BuildContext) : Core::CookOutcome
@@ -83,9 +88,12 @@ module Geode
         recipes = load_overridden_recipes(unit.meta["recipe_path"], unit.pipeline, ctx)
         Helpers.ensure_dir(unit.output_dir)
 
-        artifacts = recipes.map do |recipe|
+        artifacts = [] of Core::Artifact
+        recipes.each do |recipe|
           res = Prism::Lut::Baker.bake(recipe, output_dir: unit.output_dir, jobs: 1, res_root: ctx.res_root)
-          Helpers.build_artifact(res.output_path, name, unit.pipeline.name, ctx, kind: "texture")
+          artifacts << Helpers.build_artifact(res.output_path, name, unit.pipeline.name, ctx, kind: "texture")
+          imp_path = "#{res.output_path}.import"
+          artifacts << Helpers.build_artifact(imp_path, name, unit.pipeline.name, ctx, kind: "import") if File.file?(imp_path)
         end
 
         elapsed = (Time.instant - started).total_milliseconds
@@ -172,6 +180,7 @@ module Geode
         ctx : Core::BuildContext,
       ) : Array(Prism::Lut::Recipe)
         base = Prism::Lut::Recipe.load_file(recipe_path)
+        recipe_dir = File.dirname(File.expand_path(recipe_path))
         size_opt = pipeline.option_int("size")
         layout_opt = pipeline.option_string("layout")
         fmt_str = pipeline.option_string("format")
@@ -183,10 +192,11 @@ module Geode
 
         base.map do |rec|
           emit_imp = emit_imp_opt.nil? ? (rec.emit_godot_import? || default_imp) : emit_imp_opt
+          resolved_cube = resolve_source_cube(rec.source_cube, recipe_dir, ctx)
           Prism::Lut::Recipe.new(
             name: rec.name,
             preset: rec.preset,
-            source_cube: rec.source_cube,
+            source_cube: resolved_cube,
             size: size_opt || rec.size,
             layout: layout_opt || rec.layout,
             format: fmt_override || rec.format,
@@ -196,6 +206,16 @@ module Geode
             output: rec.output
           )
         end
+      end
+
+      private def resolve_source_cube(src : String?, recipe_dir : String, ctx : Core::BuildContext) : String?
+        return unless src
+        return src if Path[src].absolute?
+        cand_recipe = File.expand_path(src, recipe_dir)
+        return cand_recipe if File.file?(cand_recipe)
+        cand_src = File.expand_path(src, ctx.source_root)
+        return cand_src if File.file?(cand_src)
+        src
       end
 
       private def resolve_format(fmt_str : String?, bit_depth : Int32?) : {Luster::Format?, Int32?}

@@ -153,4 +153,32 @@ describe Geode::Engine::CacheStore do
       rep_b["artifacts"].as_a.all? { |art| art["path"].as_s.starts_with?(File.realpath(ws_b)) || art["path"].as_s.starts_with?(File.expand_path(ws_b)) }.should be_true
     end
   end
+
+  it "prunes removed unit outputs from tracked_files when a unit shrinks unless another unit still owns them" do
+    with_temp_dir do |dir|
+      cache = Geode::Engine::CacheStore.new(File.join(dir, ".geode-cache"))
+      out_a = File.join(dir, "out", "a.png")
+      out_b = File.join(dir, "out", "b.png")
+      shared = File.join(dir, "out", "shared_normal.png")
+      FileUtils.mkdir_p(File.dirname(out_a))
+      File.write(out_a, "a")
+      File.write(out_b, "b")
+      File.write(shared, "n")
+
+      cache.record_outputs({
+        "p:u1" => [out_a, out_b, shared],
+        "p:u2" => [shared],
+      })
+      tracked = cache.load_ledger.tracked_files
+      tracked.should contain(File.expand_path(out_b))
+      tracked.should contain(File.expand_path(shared))
+
+      # Unit u1 shrinks to only out_a, while u2 still owns shared
+      cache.record_outputs({"p:u1" => [out_a]})
+      tracked_after = cache.load_ledger.tracked_files
+      tracked_after.should contain(File.expand_path(out_a))
+      tracked_after.should contain(File.expand_path(shared))
+      tracked_after.should_not contain(File.expand_path(out_b))
+    end
+  end
 end

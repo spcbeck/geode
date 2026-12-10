@@ -4,6 +4,14 @@ All notable changes to `geode` are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-09
+
+### Fixed
+* **Execution pooling, DAG failure safety & cache hygiene (`Engine::Parallel`, `Engine::Executor`, `Engine::CacheStore`):** Reused a mutex-guarded `ExecutionContext::Parallel` pool, skipped downstream `provider.discover` when upstream dependencies fail under `--keep-going`, preserved prior `pipeline_hashes` on failed pipelines, pruned shrunken unit outputs from `tracked_files` unless still owned by another unit, and cleaned temp files on atomic write/copy errors.
+* **Provider concurrency, sidecars & relative inputs:** Capped nested threads (`jobs: 1`) in `StrataAtlas` and `StrataTileSet`, synchronized shared parent normal writes in `LusterPBR`, fixed `PrismIbl` nested `source_sky` resolution, tracked relative `.hdr`/`.vol`/`.cube` inputs, included `staging?` in Prism fingerprints, and recorded `.import` sidecars across Prism providers for cache restore.
+* **Godot 4 GLB leftover pruning (`Targets::Godot4`):** Filtered missing/pruned leftover paths from `facet_targets` and scoped semantic import audit inputs after `run_glb_texture_sync`.
+* **Dependencies:** Updated sub-package requirements (`facet ~> 0.5.1`, `luster ~> 0.7.1`, `chime ~> 0.5.1`, `strata ~> 0.6.1`, `prism ~> 0.3.0`).
+
 ## [0.9.0] - 2026-12-09
 
 ### Added

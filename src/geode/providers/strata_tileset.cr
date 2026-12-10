@@ -164,7 +164,7 @@ module Geode
         result = if unit.meta["mode"]? == "directory"
                    source_dir = unit.meta["source_dir"]
                    is_single = File.file?(source_dir)
-                   loaded = Strata::Parallel.map(unit.inputs, jobs: ctx.jobs) do |path|
+                   loaded = Strata::Parallel.map(unit.inputs, jobs: 1) do |path|
                      stem = if is_single
                               File.basename(path, File.extname(path))
                             else
@@ -338,7 +338,7 @@ module Geode
           prune_removed_tiles: p.option_bool("prune_removed_tiles") == true,
           debug_overlay: p.option_bool("debug_overlay") == true,
           res_root: ctx.manifest.target == "godot4" ? ctx.res_root : nil,
-          jobs: ctx.jobs,
+          jobs: 1,
           quantize_colors: p.option_int("quantize_colors"),
           dither: p.option_bool("dither") != false,
           lossless: p.option_bool("lossless") == true

@@ -396,7 +396,7 @@ module Geode
           allow_rotation: p.option_bool("allow_rotation") == true,
           clean_stale: p.option_bool("clean_stale").nil? ? true : (p.option_bool("clean_stale") == true),
           debug_overlay: p.option_bool("debug_overlay") == true,
-          jobs: ctx.jobs,
+          jobs: 1,
           fps: p.option_float("fps") || 12.0,
           res_root: ctx.manifest.target == "godot4" ? ctx.res_root : nil,
           quantize_colors: p.option_int("quantize_colors"),

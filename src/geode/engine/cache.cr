@@ -174,11 +174,29 @@ module Geode
       ) : Nil
         ledger = load_ledger
         tracked = Set(String).new(ledger.tracked_files)
+        removed_candidates = Set(String).new
 
         unit_outputs.each do |unit_id, paths|
           expanded = paths.map { |path| File.expand_path(path) }.uniq!
+          if old_paths = ledger.units[unit_id]?
+            expanded_set = expanded.to_set
+            old_paths.each do |old_path|
+              norm_old = File.expand_path(old_path)
+              removed_candidates << norm_old unless expanded_set.includes?(norm_old)
+            end
+          end
           ledger.units[unit_id] = expanded
           expanded.each { |path| tracked << path }
+        end
+
+        unless removed_candidates.empty?
+          still_owned = Set(String).new
+          ledger.units.each_value do |unit_paths|
+            unit_paths.each { |path| still_owned << File.expand_path(path) }
+          end
+          removed_candidates.each do |candidate|
+            tracked.delete(candidate) unless still_owned.includes?(candidate)
+          end
         end
 
         if hashes = pipeline_hashes
@@ -376,16 +394,26 @@ module Geode
         dir = File.dirname(dest)
         Providers::Helpers.ensure_dir(dir)
         tmp = "#{dest}.tmp.#{Random::Secure.hex(6)}"
-        File.write(tmp, bytes)
-        File.rename(tmp, dest)
+        begin
+          File.write(tmp, bytes)
+          File.rename(tmp, dest)
+        rescue ex
+          File.delete?(tmp)
+          raise ex
+        end
       end
 
       private def atomic_copy(src : String, dest : String) : Nil
         dir = File.dirname(dest)
         Providers::Helpers.ensure_dir(dir)
         tmp = "#{dest}.tmp.#{Random::Secure.hex(6)}"
-        File.copy(src, tmp)
-        File.rename(tmp, dest)
+        begin
+          File.copy(src, tmp)
+          File.rename(tmp, dest)
+        rescue ex
+          File.delete?(tmp)
+          raise ex
+        end
       end
     end
   end

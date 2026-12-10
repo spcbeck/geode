@@ -230,7 +230,8 @@ module Geode
                         GlbTextureSyncReport.new
                       end
 
-        facet_targets = scoped_targets ? scoped_targets.facet_import_targets : [ctx.res_root]
+        raw_facet_targets = scoped_targets ? scoped_targets.facet_import_targets : [ctx.res_root]
+        facet_targets = scoped_targets ? raw_facet_targets.select { |target_path| File.exists?(target_path) } : raw_facet_targets
         report = if facet_targets.empty? && !effective_prune
                    empty_facet_report
                  else
@@ -956,7 +957,7 @@ module Geode
         end
 
         images, audio_files = if st = scoped_targets
-                                {st.images, st.audio_files}
+                                {st.images.select { |img| File.file?(img) }, st.audio_files.select { |aud| File.file?(aud) }}
                               else
                                 collect_res_media(ctx.res_root)
                               end

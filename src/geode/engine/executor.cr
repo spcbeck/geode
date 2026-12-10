@@ -93,24 +93,20 @@ module Geode
           wave.pipelines.each do |pipeline|
             if !pipeline.depends_on.empty?
               failed_dep = pipeline.depends_on.find { |dep| failed_pipelines.includes?(dep) }
-              provider = registry.fetch(pipeline.provider)
-              begin
-                wave_units.concat(provider.discover(pipeline, ctx))
-              rescue ex : ProviderError
-                if failed_dep && ctx.keep_going?
-                  reason = "Skipped because upstream pipeline '#{failed_dep}' failed"
-                  all_failures << UnitFailure.new(
-                    unit_id: "#{pipeline.name}:*",
-                    pipeline: pipeline.name,
-                    provider: pipeline.provider,
-                    message: reason
-                  )
-                  failed_pipelines << pipeline.name
-                  log_progress(progress_io, log_mutex, "  [skipped] #{pipeline.name}: #{reason}") if verbose
-                  next
-                end
-                raise ex
+              if failed_dep && ctx.keep_going?
+                reason = "Skipped because upstream pipeline '#{failed_dep}' failed"
+                all_failures << UnitFailure.new(
+                  unit_id: "#{pipeline.name}:*",
+                  pipeline: pipeline.name,
+                  provider: pipeline.provider,
+                  message: reason
+                )
+                failed_pipelines << pipeline.name
+                log_progress(progress_io, log_mutex, "  [skipped] #{pipeline.name}: #{reason}") if verbose
+                next
               end
+              provider = registry.fetch(pipeline.provider)
+              wave_units.concat(provider.discover(pipeline, ctx))
             else
               wave_units.concat(pre_by_pipeline[pipeline.name])
             end
@@ -177,7 +173,8 @@ module Geode
 
           wave.pipelines.each do |pipeline|
             arts = by_pipeline[pipeline.name]? || [] of Core::Artifact
-            if pipeline.output.starts_with?("cache://") && !failed_pipelines.includes?(pipeline.name)
+            next if failed_pipelines.includes?(pipeline.name)
+            if pipeline.output.starts_with?("cache://")
               staging_dir = File.expand_path(ctx.resolve_output(pipeline.output))
               active_set = arts.map { |art| File.expand_path(art.path) }.to_set
               cache.prune_pipeline_staging(pipeline.name, staging_dir, active_set)
@@ -270,7 +267,7 @@ module Geode
         {% if flag?(:execution_context) %}
           if worker_count > 1
             batch.map { |(_, unit)| unit.output_dir }.uniq.each { |dir| Providers::Helpers.ensure_dir(dir) }
-            pool = Fiber::ExecutionContext::Parallel.new("geode-workers", maximum: worker_count)
+            pool = Parallel.acquire_pool(worker_count)
             next_idx = Atomic(Int32).new(0)
             done = Channel(Nil).new(worker_count)
 

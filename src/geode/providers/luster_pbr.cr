@@ -102,7 +102,21 @@ module Geode
         started = Time.instant
         set = reconstruct_set(unit)
         opts = build_cook_options(unit, ctx)
-        result = Luster::PBR::Cooker.cook_set(set, opts)
+        uses_shared_normal = set.shared_slot?(Luster::PBR::Slot::NormalGL) || set.shared_slot?(Luster::PBR::Slot::NormalDX)
+        result = if uses_shared_normal
+                   ctx.shared_normal_mutex.synchronize do
+                     res = Luster::PBR::Cooker.cook_set(set, opts, already_cooked_shared: ctx.cooked_shared_normals)
+                     ext = opts.format.extension
+                     set_out_dir = File.dirname(File.join(unit.output_dir, "#{set.name}.tmp"))
+                     shared_out = File.expand_path("normal#{ext}", set_out_dir)
+                     res.outputs.each do |out_path|
+                       ctx.cooked_shared_normals << out_path if File.expand_path(out_path) == shared_out
+                     end
+                     res
+                   end
+                 else
+                   Luster::PBR::Cooker.cook_set(set, opts)
+                 end
 
         artifacts = result.outputs.map do |path|
           kind = path.ends_with?(".tres") ? "material" : "texture"

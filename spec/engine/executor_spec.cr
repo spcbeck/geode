@@ -182,9 +182,93 @@ describe Geode::Engine::Executor do
       rep["failed_units"].as_i.should eq(2)
       failed_ids = rep["failures"].as_a.map(&.["unit_id"].as_s)
       failed_ids.should contain("bad_a:broken.txt")
-      failed_ids.should contain("downstream_of_bad_a:child.txt")
+      failed_ids.should contain("downstream_of_bad_a:*")
       File.file?(File.join(dir, "dist", "out_good", "ok.txt")).should be_true
       File.file?(File.join(dir, "dist", "out_down", "child.txt")).should be_false
+    end
+  end
+
+  it "preserves prior pipeline_hashes when a pipeline fails and skips downstream discover under --keep-going" do
+    with_temp_dir do |dir|
+      raw_a = File.join(dir, "raw", "a")
+      raw_down = File.join(dir, "raw", "down")
+      [raw_a, raw_down].each { |path| FileUtils.mkdir_p(path) }
+
+      input_a = File.join(raw_a, "item.txt")
+      File.write(input_a, "good-v1")
+      # Deliberately point downstream at a missing source or invalid setup only discoverable if discover ran
+      # Instead, pass a valid file initially then break bad_a while keeping downstream dependent on missing config
+      File.write(File.join(raw_down, "child.txt"), "child-v1")
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: generic
+        source_root: ./raw
+        res_root: ./dist
+        pipelines:
+          - name: bad_a
+            provider: exec
+            source: a
+            output: out_a
+            match: ["**/*.txt"]
+            options:
+              cook_cmd: "cp {input} {output}"
+          - name: down_b
+            provider: exec
+            depends_on: [bad_a]
+            source: down
+            output: out_down
+            match: ["**/*.txt"]
+            options:
+              cook_cmd: "cp {input} {output}"
+        YAML
+
+      stdout_io = IO::Memory.new
+      stderr_io = IO::Memory.new
+      Geode::CLI.run(["build", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(0)
+
+      cache = Geode::Engine::CacheStore.new(File.join(dir, ".geode-cache"))
+      v1_hashes = cache.load_ledger.pipeline_hashes.dup
+      v1_bad_hash = v1_hashes["bad_a"]?
+      v1_bad_hash.should_not be_nil
+
+      # Now mutate bad_a so it fails and remove down_b's source dir (discover would raise ProviderError if called)
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: generic
+        source_root: ./raw
+        res_root: ./dist
+        pipelines:
+          - name: bad_a
+            provider: exec
+            source: a
+            output: out_a
+            match: ["**/*.txt"]
+            options:
+              cook_cmd: "exit 1"
+          - name: down_b
+            provider: exec
+            depends_on: [bad_a]
+            source: missing_down_dir
+            output: out_down
+            match: ["**/*.txt"]
+            options:
+              cook_cmd: "cp {input} {output}"
+        YAML
+
+      stdout_io.clear
+      stderr_io.clear
+      code = Geode::CLI.run(["build", "-m", manifest_path, "--keep-going", "--json"], stdout_io, stderr_io)
+      code.should eq(1)
+      rep = JSON.parse(stdout_io.to_s)
+      rep["failed_units"].as_i.should eq(2)
+      failed_ids = rep["failures"].as_a.map(&.["unit_id"].as_s)
+      failed_ids.should contain("bad_a:item.txt")
+      failed_ids.should contain("down_b:*")
+
+      # Previous pipeline hash must be preserved (not overwritten on failure)
+      cache.load_ledger.pipeline_hashes["bad_a"]?.should eq(v1_bad_hash)
     end
   end
 end

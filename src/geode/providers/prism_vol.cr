@@ -65,6 +65,8 @@ module Geode
           expected << inc_path unless inc_path.empty?
 
           src_vol_abs = resolve_source_volume(recipe.source_volume, ctx)
+          inputs = [input_path]
+          inputs << src_vol_abs if !src_vol_abs.empty? && File.file?(src_vol_abs)
 
           meta = {
             "recipe_path"       => input_path,
@@ -80,7 +82,7 @@ module Geode
             id: "#{pipeline.name}:#{rel_path}",
             pipeline: pipeline,
             provider_name: name,
-            inputs: [input_path],
+            inputs: inputs,
             output_dir: unit_out_dir,
             expected_outputs: expected,
             depends_on_pipelines: pipeline.depends_on.dup,
@@ -94,7 +96,7 @@ module Geode
       def fingerprint(unit : Core::WorkUnit, ctx : Core::BuildContext) : String
         src_vol = unit.meta["source_volume_abs"]? || ""
         src_sig = !src_vol.empty? && File.file?(src_vol) ? Engine::CacheStore.hash_file(src_vol) : "none"
-        "prism.vol|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|target=#{ctx.manifest.target}|src=#{src_sig}"
+        "prism.vol|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|target=#{ctx.manifest.target}|staging=#{unit.pipeline.staging?}|src=#{src_sig}"
       end
 
       def cook(unit : Core::WorkUnit, ctx : Core::BuildContext) : Core::CookOutcome
@@ -113,11 +115,16 @@ module Geode
           source_root: ctx.source_root
         )
 
-        artifacts = res.output_paths.map do |path|
-          Helpers.build_artifact(path, name, unit.pipeline.name, ctx, kind: "texture")
+        artifacts = [] of Core::Artifact
+        res.output_paths.each do |path|
+          artifacts << Helpers.build_artifact(path, name, unit.pipeline.name, ctx, kind: "texture")
+          imp_path = "#{path}.import"
+          artifacts << Helpers.build_artifact(imp_path, name, unit.pipeline.name, ctx, kind: "import") if File.file?(imp_path)
         end
         if lp = res.scatter_lut_path
           artifacts << Helpers.build_artifact(lp, name, unit.pipeline.name, ctx, kind: "texture")
+          imp_path = "#{lp}.import"
+          artifacts << Helpers.build_artifact(imp_path, name, unit.pipeline.name, ctx, kind: "import") if File.file?(imp_path)
         end
         if inc = res.include_path
           artifacts << Helpers.build_artifact(inc, name, unit.pipeline.name, ctx, kind: "shader_include")

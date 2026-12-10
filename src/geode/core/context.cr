@@ -27,6 +27,8 @@ module Geode
       getter? keep_going : Bool
       getter? cow_staged : Bool
       getter verbosity : Verbosity
+      getter cooked_shared_normals : Set(String)
+      getter shared_normal_mutex : Mutex
 
       def initialize(
         @manifest : Manifest::Config,
@@ -49,6 +51,8 @@ module Geode
         @origin_res_root = File.expand_path(@manifest.res_root, @base_dir)
         @res_root = output_root ? File.expand_path(output_root) : @origin_res_root
         @cache_dir = File.expand_path(@manifest.cache_dir, @base_dir)
+        @cooked_shared_normals = Set(String).new
+        @shared_normal_mutex = Mutex.new
       end
 
       def staged_output? : Bool

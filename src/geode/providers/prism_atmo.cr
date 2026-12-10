@@ -81,7 +81,7 @@ module Geode
       end
 
       def fingerprint(unit : Core::WorkUnit, ctx : Core::BuildContext) : String
-        "prism.atmo|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|target=#{ctx.manifest.target}"
+        "prism.atmo|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|target=#{ctx.manifest.target}|staging=#{unit.pipeline.staging?}"
       end
 
       def cook(unit : Core::WorkUnit, ctx : Core::BuildContext) : Core::CookOutcome
@@ -99,10 +99,12 @@ module Geode
           res_root: ctx.res_root
         )
 
-        artifacts = [
-          Helpers.build_artifact(res.transmittance_path, name, unit.pipeline.name, ctx, kind: "texture"),
-          Helpers.build_artifact(res.multiscatter_path, name, unit.pipeline.name, ctx, kind: "texture"),
-        ]
+        artifacts = [] of Core::Artifact
+        [res.transmittance_path, res.multiscatter_path].each do |tex_path|
+          artifacts << Helpers.build_artifact(tex_path, name, unit.pipeline.name, ctx, kind: "texture")
+          imp_path = "#{tex_path}.import"
+          artifacts << Helpers.build_artifact(imp_path, name, unit.pipeline.name, ctx, kind: "import") if File.file?(imp_path)
+        end
         if inc = res.include_path
           artifacts << Helpers.build_artifact(inc, name, unit.pipeline.name, ctx, kind: "shader_include")
         end
