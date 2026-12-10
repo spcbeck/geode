@@ -260,6 +260,9 @@ describe Geode::Manifest::Loader do
       "strata.svg"       => {"strataSvgOptions", "strataSvgBudgets"},
       "prism.bake"       => {"prismBakeOptions", "prismBakeBudgets"},
       "prism.atmo"       => {"prismAtmoOptions", "prismAtmoBudgets"},
+      "prism.vol"        => {"prismVolOptions", "prismVolBudgets"},
+      "prism.lut"        => {"prismLutOptions", "prismLutBudgets"},
+      "prism.ibl"        => {"prismIblOptions", "prismIblBudgets"},
       "prism.shader"     => {"prismShaderOptions", "prismShaderBudgets"},
       "exec"             => {"execOptions", "execBudgets"},
     }

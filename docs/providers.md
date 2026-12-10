@@ -1,6 +1,6 @@
 # Geode Provider Reference
 
-Geode includes thirteen built-in providers covering 3D/glTF, PBR textures, HDR skyboxes, audio, 2D sprites/atlases/tilesets/SVG UI icons, offline procedural/atmosphere LUT baking, shader optimization/auditing, and external CLI tools. Unknown `options` or `budgets` keys trigger `manifest.unknown_option` / `manifest.unknown_budget` diagnostics during `geode build` and `geode check` (validated against [`schemas/geode.schema.json`](../schemas/geode.schema.json)).
+Geode includes sixteen built-in providers covering 3D/glTF, PBR textures, HDR skyboxes, audio, 2D sprites/atlases/tilesets/SVG UI icons, offline procedural/atmosphere/volume/LUT/IBL baking, shader optimization/auditing, and external CLI tools. Unknown `options` or `budgets` keys trigger `manifest.unknown_option` / `manifest.unknown_budget` diagnostics during `geode build` and `geode check` (validated against [`schemas/geode.schema.json`](../schemas/geode.schema.json)).
 
 ---
 
@@ -169,7 +169,7 @@ pipelines:
 ## 6d. `prism.bake` (Offline 2D & 3D Procedural Textures)
 
 * **Default `match`:** `["**/*.prism.yml", "**/*.prism.yaml"]`
-* **Outputs:** 2D linear PNG/KTX2 procedural textures or 3D slice-sheet PNGs (`CompressedTexture3D` in Godot 4) generated via `Prism::Bake`.
+* **Outputs:** 2D linear PNG/KTX2 procedural textures or 3D slice-sheet PNGs (`CompressedTexture3D` in Godot 4) generated via `Prism::Bake` (including built-in presets such as `nebula_volume` and divergence-free `128³` `nebula_curl`, plus `curl3_*` / `fbm_curl3_*` channel generators).
 * **Godot 4 `.import` handling:** Automatically preserves `3d_texture` and procedural VRAM import settings without being overwritten by `Facet::GodotImports`.
 
 ### `options`
@@ -194,17 +194,59 @@ pipelines:
 
 ---
 
-## 6f. `prism.shader` (Shader Cooking & Static GPU Budgets)
+## 6f. `prism.vol` (Offline 3D Volumetric Shadows, AO & Dual-Lobe Scatter LUTs)
+
+* **Default `match`:** `["**/*.vol.yml", "**/*.vol.yaml"]`
+* **Outputs:** Compact 3D slice-sheet textures (`<name>_occ_pos.<ext>` + `<name>_occ_neg.<ext>` in `six_axis` mode, or `<name>_bent_ao.<ext>` in `bent_ao` mode), optional lossless `128x32` `<name>_scatter_lut.png`, and `<name>_vol.gdshaderinc`.
+* **Godot 4 `.import` handling:** Automatically preserves `3d_texture` (`CompressedTexture3D`) and lossless un-mipped scatter LUT `.import` settings, and audits scatter LUT `.import` files against compression/mipmaps (`godot4.vol_lut_compressed`, `godot4.vol_lut_mipmaps`).
+
+### `options`
+`format`, `mode`, `scale`, `emit_scatter_lut`, `emit_gdshaderinc`, `include_output_dir`, `emit_godot_import`, `vram_compress`
+
+### `budgets`
+`vram_format`, `max_vram`, `max_size`, `max_file_size`, `require_pot`, `strict`
+
+---
+
+## 6g. `prism.lut` (3D & 2D Color Grading LUTs)
+
+* **Default `match`:** `["**/*.lut.yml", "**/*.lut.yaml", "**/*.cube"]`
+* **Outputs:** Lossless `CompressedTexture3D` horizontal strip (`3d_strip`) or grid (`3d_grid`) PNGs (or `2d_strip` textures) from `.cube` files or parametric grade recipes, compatible with Godot 4 `Environment.adjustment_color_correction`.
+* **Godot 4 `.import` handling:** Preserves `compress/mode=0` and `mipmaps/generate=false` (`3d_texture` for 3D LUTs) and audits against compression (`godot4.lut_compressed`, `godot4.lut_mipmaps`).
+
+### `options`
+`size`, `layout`, `format`, `bit_depth`, `emit_godot_import`
+
+### `budgets`
+`max_size`, `max_vram`, `max_file_size`, `strict`
+
+---
+
+## 6h. `prism.ibl` (Offline IBL Sky Irradiance, GGX Radiance & BRDF LUT)
+
+* **Default `match`:** `["**/*.ibl.yml", "**/*.ibl.yaml"]`
+* **Outputs:** Lossless HDR or multi-mip `RGBA16F` `.ktx2` equirect maps (`<name>_irradiance.<ext>`, `<name>_radiance.<ext>`), optional split-sum GGX `<name>_brdf_lut.png`, and `<name>_ibl.gdshaderinc` with L2 SH coefficients.
+* **Godot 4 `.import` handling:** Preserves `compress/mode=0` lossless HDR import rules (`mipmaps/generate=false` on irradiance/BRDF LUT, `mipmaps/generate=true` on radiance) and audits against compression (`godot4.ibl_compressed`, `godot4.ibl_lut_mipmaps`).
+
+### `options`
+`format`, `emit_brdf_lut`, `emit_gdshaderinc`, `include_output_dir`, `emit_godot_import`
+
+### `budgets`
+`max_size`, `max_vram`, `max_file_size`, `strict`
+
+---
+
+## 6i. `prism.shader` (Shader Cooking & Static GPU Budgets)
 
 * **Default `match`:** `["**/*.gdshader", "**/*.glsl"]`
 * **Outputs:** Processed `.gdshader`/`.glsl` files with bundled `#include`s, `#define`/`const` specialization, folded `specialize_uniforms` (`use_baked_*`), and unreachable helper tree-shaking (or non-destructive pass-through when source equals output with no transforms).
-* **Cross-file audit:** `geode check` runs duplicate helper detection across shaders in the same pipeline when `forbid_duplicate_helpers: true`.
+* **Cross-file & Godot compiler audit:** `geode check` runs duplicate helper detection when `forbid_duplicate_helpers: true`, and validates compiled `.gdshader` files against headless Godot 4 when `validate_godot: true`.
 
 ### `options`
 `include_paths`, `defines`, `specialize_uniforms`, `strip_dead_helpers`, `minify`
 
 ### `budgets`
-`profile`, `max_instance_uniforms`, `warn_instance_uniforms`, `max_uniforms`, `max_samplers`, `max_sampler3d`, `max_varyings`, `max_loop_iterations`, `max_nested_loop_product`, `max_discards`, `warn_discard_on_mobile`, `warn_screen_texture_on_mobile`, `forbid_runtime_baked_branch`, `forbid_duplicate_helpers`, `strict`
+`profile`, `max_instance_uniforms`, `warn_instance_uniforms`, `max_uniforms`, `max_samplers`, `max_sampler3d`, `max_varyings`, `max_loop_iterations`, `max_nested_loop_product`, `max_discards`, `warn_discard_on_mobile`, `warn_screen_texture_on_mobile`, `forbid_runtime_baked_branch`, `forbid_duplicate_helpers`, `validate_godot`, `godot_bin`, `strict`
 
 ---
 

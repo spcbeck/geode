@@ -1,10 +1,10 @@
 name: geode
-version: 0.8.2
+version: 0.9.0
 authors:
   - Sean Beck <spbeck@gmail.com>
 
 description: |
-  Unified Crystal asset pipeline orchestrator for facet (3D/glTF 2.0), luster (PBR textures/skyboxes), chime (WAV/OGG audio), strata (2D sprites/atlases), prism (shaders, procedural textures & atmosphere LUTs), and exec CLI adapters targeting Godot 4.
+  Unified Crystal asset pipeline orchestrator for facet (3D/glTF 2.0), luster (PBR textures/skyboxes), chime (WAV/OGG audio), strata (2D sprites/atlases), prism (shaders, procedural textures, volumetric lighting, LUTs & sky IBL), and exec CLI adapters targeting Godot 4.
 
 targets:
   geode:
@@ -29,4 +29,4 @@ dependencies:
     version: ~> 0.6.0
   prism:
     github: spcbeck/prism
-    version: ~> 0.1.1
+    version: ~> 0.2.0

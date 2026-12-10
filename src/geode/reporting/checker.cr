@@ -71,6 +71,7 @@ module Geode
         per_unit_diags.each { |unit_diags| diagnostics.concat(unit_diags) }
 
         check_shader_duplicates(plan, ctx, diagnostics)
+        check_shader_godot_compile(plan, ctx, diagnostics)
 
         snapshot = Inspector.run(plan, ctx, registry)
         dup_img_groups = 0
@@ -526,6 +527,46 @@ module Geode
           report = Prism::Shader::Checker.check_paths(paths, opts, jobs: ctx.jobs)
           report.issues.each do |issue|
             next unless issue.rule == "shader.duplicate_helper"
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity.parse(issue.severity.label),
+              provider: "prism.shader",
+              pipeline: pipeline.name,
+              path: issue.path,
+              rule: issue.rule,
+              message: issue.message
+            )
+          end
+        end
+      end
+
+      private def self.check_shader_godot_compile(
+        plan : Engine::BuildPlan,
+        ctx : Core::BuildContext,
+        diagnostics : Array(Core::Diagnostic),
+      ) : Nil
+        units_by_pipeline = Hash(String, Array(Core::WorkUnit)).new { |hash, key| hash[key] = [] of Core::WorkUnit }
+        plan.all_units.each do |unit|
+          next unless unit.provider_name == "prism.shader"
+          units_by_pipeline[unit.pipeline.name] << unit
+        end
+
+        units_by_pipeline.each do |_pipe_name, pipe_units|
+          pipeline = pipe_units.first.pipeline
+          next unless pipeline.budget_bool("validate_godot") == true
+
+          paths = pipe_units.compact_map do |unit|
+            out_path = unit.meta["output_path"]?
+            cand = (out_path && File.file?(out_path)) ? out_path : unit.inputs.first?
+            cand && File.file?(cand) ? cand : nil
+          end.uniq!
+          next if paths.empty?
+
+          issues = Prism::Shader::GodotValidator.validate(
+            paths,
+            project_root: ctx.res_root,
+            godot_bin: pipeline.budget_string("godot_bin")
+          )
+          issues.each do |issue|
             diagnostics << Core::Diagnostic.new(
               severity: Core::Severity.parse(issue.severity.label),
               provider: "prism.shader",

@@ -810,7 +810,7 @@ module Geode
         patterns = [] of String
 
         ctx.manifest.pipelines.each do |pipeline|
-          next unless pipeline.provider.in?("prism.bake", "prism.atmo")
+          next unless pipeline.provider.in?("prism.bake", "prism.atmo", "prism.vol", "prism.lut", "prism.ibl")
           next if pipeline.staging?
           out_abs = File.expand_path(ctx.resolve_output(pipeline.output))
           rel = Providers::Helpers.relative_posix(out_abs, ctx.res_root)
@@ -937,6 +937,24 @@ module Geode
           File.expand_path(ctx.resolve_output(pipeline.output))
         end
 
+        prism_vol_outputs = ctx.manifest.pipelines.compact_map do |pipeline|
+          next unless pipeline.provider == "prism.vol"
+          next if pipeline.staging?
+          File.expand_path(ctx.resolve_output(pipeline.output))
+        end
+
+        prism_lut_outputs = ctx.manifest.pipelines.compact_map do |pipeline|
+          next unless pipeline.provider == "prism.lut"
+          next if pipeline.staging?
+          File.expand_path(ctx.resolve_output(pipeline.output))
+        end
+
+        prism_ibl_outputs = ctx.manifest.pipelines.compact_map do |pipeline|
+          next unless pipeline.provider == "prism.ibl"
+          next if pipeline.staging?
+          File.expand_path(ctx.resolve_output(pipeline.output))
+        end
+
         images, audio_files = if st = scoped_targets
                                 {st.images, st.audio_files}
                               else
@@ -944,7 +962,7 @@ module Geode
                               end
 
         per_image_diags = Engine::Parallel.map(images, ctx.jobs) do |img_path|
-          audit_single_image(img_path, ctx, strict, import_cfg, strata_outputs, prism_atmo_outputs, prism_bake_outputs)
+          audit_single_image(img_path, ctx, strict, import_cfg, strata_outputs, prism_atmo_outputs, prism_bake_outputs, prism_vol_outputs, prism_lut_outputs, prism_ibl_outputs)
         end
         per_image_diags.each { |list| diagnostics.concat(list) }
 
@@ -962,6 +980,9 @@ module Geode
         strata_outputs : Array({String, Bool, Bool, Bool}),
         prism_atmo_outputs : Array(String) = [] of String,
         prism_bake_outputs : Array(String) = [] of String,
+        prism_vol_outputs : Array(String) = [] of String,
+        prism_lut_outputs : Array(String) = [] of String,
+        prism_ibl_outputs : Array(String) = [] of String,
       ) : Array(Core::Diagnostic)
         out_diags = [] of Core::Diagnostic
         import_path = "#{img_path}.import"
@@ -970,31 +991,17 @@ module Geode
         rule_kind = resolve_image_rule_kind(img_path, ctx, import_cfg)
         return out_diags if rule_kind == "excluded"
 
-        is_prism_atmo = prism_atmo_outputs.any? do |out_dir|
-          img_path == out_dir || img_path.starts_with?(out_dir + File::SEPARATOR)
-        end
-        is_prism_bake = prism_bake_outputs.any? do |out_dir|
-          img_path == out_dir || img_path.starts_with?(out_dir + File::SEPARATOR)
-        end
-
-        if is_prism_atmo
-          imp_content = File.read(import_path)
-          if imp_content =~ /^compress\/mode=(\S+)/m && $1 != "0"
-            append_audit_issue(out_diags, import_path, "godot4.hdr_lut_compressed", "warning", "Atmosphere LUT should use compress/mode=0 (lossless HDR) in #{import_path}", strict)
-          end
-          if imp_content =~ /^mipmaps\/generate=(\S+)/m && $1 != "false"
-            append_audit_issue(out_diags, import_path, "godot4.hdr_lut_mipmaps", "warning", "Atmosphere LUT should disable mipmaps/generate=false in #{import_path}", strict)
-          end
-          return out_diags
-        end
-
-        if is_prism_bake
-          imp_content = File.read(import_path)
-          return out_diags if imp_content.includes?("importer=\"3d_texture\"")
-          info = Luster.inspect_file(img_path)
-          Luster::Godot::ImportAuditor.audit(img_path, info).each do |issue|
-            append_audit_issue(out_diags, issue.path, issue.rule, issue.severity.label, issue.message, strict)
-          end
+        if audit_prism_image(
+             img_path,
+             import_path,
+             strict,
+             out_diags,
+             prism_atmo_outputs,
+             prism_bake_outputs,
+             prism_vol_outputs,
+             prism_lut_outputs,
+             prism_ibl_outputs
+           )
           return out_diags
         end
 
@@ -1044,6 +1051,75 @@ module Geode
         end
 
         out_diags
+      end
+
+      private def audit_prism_image(
+        img_path : String,
+        import_path : String,
+        strict : Bool,
+        out_diags : Array(Core::Diagnostic),
+        prism_atmo_outputs : Array(String),
+        prism_bake_outputs : Array(String),
+        prism_vol_outputs : Array(String),
+        prism_lut_outputs : Array(String),
+        prism_ibl_outputs : Array(String),
+      ) : Bool
+        if in_output_dirs?(img_path, prism_atmo_outputs)
+          audit_lossless_lut_import(import_path, "godot4.hdr_lut_compressed", "godot4.hdr_lut_mipmaps", "Atmosphere LUT", true, strict, out_diags)
+          return true
+        end
+
+        if in_output_dirs?(img_path, prism_bake_outputs)
+          imp_content = File.read(import_path)
+          return true if imp_content.includes?("importer=\"3d_texture\"")
+          info = Luster.inspect_file(img_path)
+          Luster::Godot::ImportAuditor.audit(img_path, info).each do |issue|
+            append_audit_issue(out_diags, issue.path, issue.rule, issue.severity.label, issue.message, strict)
+          end
+          return true
+        end
+
+        if in_output_dirs?(img_path, prism_vol_outputs)
+          imp_content = File.read(import_path)
+          return true if imp_content.includes?("importer=\"3d_texture\"")
+          audit_lossless_lut_import(import_path, "godot4.vol_lut_compressed", "godot4.vol_lut_mipmaps", "Volume scatter LUT", true, strict, out_diags)
+          return true
+        end
+
+        if in_output_dirs?(img_path, prism_lut_outputs)
+          audit_lossless_lut_import(import_path, "godot4.lut_compressed", "godot4.lut_mipmaps", "Color grading LUT", true, strict, out_diags)
+          return true
+        end
+
+        if in_output_dirs?(img_path, prism_ibl_outputs)
+          check_no_mips = !(img_path.downcase.ends_with?("_radiance.hdr") || img_path.downcase.ends_with?("_radiance.ktx2"))
+          audit_lossless_lut_import(import_path, "godot4.ibl_compressed", "godot4.ibl_lut_mipmaps", "IBL map", check_no_mips, strict, out_diags)
+          return true
+        end
+
+        false
+      end
+
+      private def audit_lossless_lut_import(
+        import_path : String,
+        comp_rule : String,
+        mip_rule : String,
+        label : String,
+        check_no_mips : Bool,
+        strict : Bool,
+        out_diags : Array(Core::Diagnostic),
+      ) : Nil
+        imp_content = File.read(import_path)
+        if imp_content =~ /^compress\/mode=(\S+)/m && $1 != "0"
+          append_audit_issue(out_diags, import_path, comp_rule, "warning", "#{label} should use compress/mode=0 (lossless) in #{import_path}", strict)
+        end
+        if check_no_mips && imp_content =~ /^mipmaps\/generate=(\S+)/m && $1 != "false"
+          append_audit_issue(out_diags, import_path, mip_rule, "warning", "#{label} should disable mipmaps/generate=false in #{import_path}", strict)
+        end
+      end
+
+      private def in_output_dirs?(img_path : String, dirs : Array(String)) : Bool
+        dirs.any? { |out_dir| img_path == out_dir || img_path.starts_with?(out_dir + File::SEPARATOR) }
       end
 
       private def audit_single_audio(

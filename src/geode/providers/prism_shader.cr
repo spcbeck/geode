@@ -30,6 +30,8 @@ module Geode
         "warn_screen_texture_on_mobile",
         "forbid_runtime_baked_branch",
         "forbid_duplicate_helpers",
+        "validate_godot",
+        "godot_bin",
         "strict",
       }
 

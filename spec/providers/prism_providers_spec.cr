@@ -222,4 +222,238 @@ describe "Prism providers (prism.bake, prism.atmo, prism.shader)" do
       rules.should contain("shader.duplicate_helper")
     end
   end
+
+  it "runs a 3-wave prism.bake -> prism.vol -> prism.shader DAG with Godot 4 .import preservation and upstream invalidation" do
+    with_temp_dir do |dir|
+      File.write(File.join(dir, "project.godot"), "config_version=5\n")
+
+      bake_src = File.join(dir, "src", "bakes")
+      vol_src = File.join(dir, "src", "volumes")
+      shader_src = File.join(dir, "src", "shaders")
+      FileUtils.mkdir_p(bake_src)
+      FileUtils.mkdir_p(vol_src)
+      FileUtils.mkdir_p(shader_src)
+
+      File.write(File.join(bake_src, "pack.prism.yml"), <<-YAML)
+        textures:
+          - name: nebula_volume
+            preset: nebula_volume
+            dimensions: [8, 8, 8]
+            slice_layout: [4, 2]
+        YAML
+
+      File.write(File.join(vol_src, "nebula_lighting.vol.yml"), <<-YAML)
+        name: nebula_lighting
+        source_volume: assets/baked/nebula_volume.png
+        source_dimensions: [8, 8, 8]
+        source_slice_layout: [4, 2]
+        output_dimensions: [4, 4, 4]
+        mode: six_axis
+        march_steps: 6
+        ao_rays: 8
+        ao_steps: 4
+        emit_scatter_lut: true
+        emit_gdshaderinc: true
+        YAML
+
+      File.write(File.join(shader_src, "vol_nebula.gdshader"), <<-GD)
+        shader_type spatial;
+        #include "nebula_lighting_vol.gdshaderinc"
+        uniform sampler3D nebula_occ_pos_tex;
+        uniform sampler3D nebula_occ_neg_tex;
+        uniform sampler2D nebula_scatter_lut;
+        void fragment() {
+        \tvec4 l = prism_vol_sample_six_axis(nebula_occ_pos_tex, nebula_occ_neg_tex, vec3(UV, 0.5), normalize(vec3(0.4, 0.6, 0.2)));
+        \tvec3 s = prism_vol_sample_scatter_lut(nebula_scatter_lut, 0.5, 1.0);
+        \tALBEDO = l.rgb * s;
+        }
+        GD
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./src
+        res_root: .
+        cache_dir: .geode-cache
+
+        pipelines:
+          - name: baked_textures
+            provider: prism.bake
+            source: bakes
+            output: assets/baked
+
+          - name: vol_lighting
+            provider: prism.vol
+            depends_on: [baked_textures]
+            source: volumes
+            output: assets/volumes
+            options:
+              include_output_dir: assets/shaders/include
+
+          - name: cooked_shaders
+            provider: prism.shader
+            depends_on: [baked_textures, vol_lighting]
+            source: shaders
+            output: assets/shaders
+            options:
+              include_paths: [assets/shaders/include]
+
+        godot:
+          enforce_imports_on_build: true
+          strict_imports: true
+        YAML
+
+      config = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(config, manifest_path, jobs: 2)
+      registry = Geode.default_registry
+      target = Geode::Targets.resolve(config.target)
+      cache = Geode::Engine::CacheStore.new(ctx.cache_dir)
+
+      plan = Geode::Engine::Planner.plan(ctx, registry)
+      plan.waves.size.should eq(3)
+      report = Geode::Engine::Executor.run(plan, ctx, registry, target, cache)
+      report.failed_units.should eq(0)
+      report.cooked_units.should eq(3)
+
+      occ_pos_imp = File.read(File.join(dir, "assets", "volumes", "nebula_lighting_occ_pos.png.import"))
+      occ_pos_imp.should contain("importer=\"3d_texture\"")
+      lut_imp = File.read(File.join(dir, "assets", "volumes", "nebula_lighting_scatter_lut.png.import"))
+      lut_imp.should contain("compress/mode=0")
+      lut_imp.should contain("mipmaps/generate=false")
+
+      cooked = File.read(File.join(dir, "assets", "shaders", "vol_nebula.gdshader"))
+      cooked.should contain("prism_vol_sample_six_axis")
+      cooked.should contain("prism_vol_sample_scatter_lut")
+
+      check_report = Geode::Reporting::Checker.run(plan, ctx, registry, target)
+      check_report.passed?.should be_true
+      check_report.error_count.should eq(0)
+
+      snapshot = Geode::Reporting::Inspector.run(plan, ctx, registry)
+      vol_recs = snapshot.assets.select { |rec| rec.pipeline == "vol_lighting" }
+      vol_recs.size.should eq(4) # occ_pos, occ_neg, scatter_lut, .gdshaderinc
+    end
+  end
+
+  it "runs prism.lut and prism.ibl -> prism.shader DAG with headless Godot shader validation and lossless .import rules" do
+    godot_bin = Prism::Shader::GodotValidator.resolve_godot_bin
+    with_temp_dir do |dir|
+      File.write(File.join(dir, "project.godot"), "config_version=5\nconfig/name=\"PrismDagTest\"\n")
+
+      lut_src = File.join(dir, "src", "luts")
+      ibl_src = File.join(dir, "src", "ibl")
+      shader_src = File.join(dir, "src", "shaders")
+      FileUtils.mkdir_p(lut_src)
+      FileUtils.mkdir_p(ibl_src)
+      FileUtils.mkdir_p(shader_src)
+
+      File.write(File.join(lut_src, "grades.lut.yml"), <<-YAML)
+        size: 8
+        layout: 3d_strip
+        luts:
+          - name: deep_space_grade
+            preset: deep_space_cinema
+        YAML
+
+      File.write(File.join(ibl_src, "sector_sky.ibl.yml"), <<-YAML)
+        name: sector_sky
+        preset: deep_space
+        source_size: [32, 16]
+        irradiance_size: [16, 8]
+        radiance_size: [32, 16]
+        radiance_samples: 8
+        brdf_size: 16
+        brdf_samples: 8
+        format: hdr
+        emit_brdf_lut: true
+        emit_gdshaderinc: true
+        YAML
+
+      File.write(File.join(shader_src, "sky_test.gdshader"), <<-GD)
+        shader_type sky;
+        #include "sector_sky_ibl.gdshaderinc"
+        uniform sampler2D offline_ibl_irradiance;
+        uniform sampler2D offline_ibl_radiance;
+        void sky() {
+        \tvec3 irr = prism_ibl_sample_irradiance(offline_ibl_irradiance, EYEDIR);
+        \tvec3 rad = prism_ibl_sample_radiance(offline_ibl_radiance, EYEDIR, 0.3, 4.0);
+        \tCOLOR = mix(irr, rad, 0.5);
+        }
+        GD
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./src
+        res_root: .
+        cache_dir: .geode-cache
+
+        pipelines:
+          - name: sector_luts
+            provider: prism.lut
+            source: luts
+            output: assets/luts
+
+          - name: sector_ibl
+            provider: prism.ibl
+            source: ibl
+            output: assets/ibl
+            options:
+              include_output_dir: assets/shaders/include
+
+          - name: sky_shaders
+            provider: prism.shader
+            depends_on: [sector_ibl]
+            source: shaders
+            output: assets/shaders
+            options:
+              include_paths: [assets/shaders/include]
+            budgets:
+              validate_godot: #{godot_bin ? "true" : "false"}
+
+        godot:
+          enforce_imports_on_build: true
+          strict_imports: true
+        YAML
+
+      config = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(config, manifest_path, jobs: 2)
+      registry = Geode.default_registry
+      target = Geode::Targets.resolve(config.target)
+      cache = Geode::Engine::CacheStore.new(ctx.cache_dir)
+
+      plan = Geode::Engine::Planner.plan(ctx, registry)
+      report = Geode::Engine::Executor.run(plan, ctx, registry, target, cache)
+      report.failed_units.should eq(0)
+      report.cooked_units.should eq(3)
+
+      lut_imp = File.read(File.join(dir, "assets", "luts", "deep_space_grade.png.import"))
+      lut_imp.should contain("importer=\"3d_texture\"")
+      lut_imp.should contain("compress/mode=0")
+      lut_imp.should contain("mipmaps/generate=false")
+
+      irr_imp = File.read(File.join(dir, "assets", "ibl", "sector_sky_irradiance.hdr.import"))
+      irr_imp.should contain("compress/mode=0")
+      irr_imp.should contain("mipmaps/generate=false")
+
+      rad_imp = File.read(File.join(dir, "assets", "ibl", "sector_sky_radiance.hdr.import"))
+      rad_imp.should contain("compress/mode=0")
+      rad_imp.should contain("mipmaps/generate=true")
+
+      cooked = File.read(File.join(dir, "assets", "shaders", "sky_test.gdshader"))
+      cooked.should contain("PRISM_IBL_SH[9]")
+      cooked.should contain("prism_ibl_sample_radiance")
+
+      check_report = Geode::Reporting::Checker.run(plan, ctx, registry, target)
+      check_report.passed?.should be_true
+      check_report.error_count.should eq(0)
+
+      snapshot = Geode::Reporting::Inspector.run(plan, ctx, registry)
+      snapshot.assets.any? { |rec| rec.pipeline == "sector_luts" && rec.category == "texture" }.should be_true
+      ibl_recs = snapshot.assets.select { |rec| rec.pipeline == "sector_ibl" }
+      ibl_recs.size.should eq(4) # irradiance, radiance, brdf_lut, .gdshaderinc
+    end
+  end
 end

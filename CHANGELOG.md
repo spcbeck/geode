@@ -4,6 +4,15 @@ All notable changes to `geode` are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-09
+
+### Added
+* **`prism.vol` Provider (`Providers::PrismVol`):** Integrated offline 3D directional shadow grids (`six_axis` / `bent_ao`), dual-lobe Henyey-Greenstein scatter LUTs, and upstream `prism.bake` source-volume cache invalidation, plus Godot 4 lossless scatter LUT `.import` auditing (`godot4.vol_lut_compressed`, `godot4.vol_lut_mipmaps`).
+* **`prism.lut` Provider (`Providers::PrismLut`):** Integrated Adobe `.cube` and parametric 3D/2D color-grading strip generation with `.cube` source hashing and lossless `3d_texture` `.import` auditing (`godot4.lut_compressed`, `godot4.lut_mipmaps`).
+* **`prism.ibl` Provider (`Providers::PrismIbl`):** Integrated L2 SH diffuse irradiance, GGX specular radiance (`hdr` / multi-mip `ktx2`), split-sum BRDF LUT, and `.gdshaderinc` baking with lossless HDR `.import` auditing (`godot4.ibl_compressed`, `godot4.ibl_lut_mipmaps`).
+* **Headless Godot Shader Compiler Validation (`prism.shader`):** Added `validate_godot` and `godot_bin` budget keys to `Providers::PrismShader` wired through batched per-pipeline `Prism::Shader::GodotValidator` verification in `Reporting::Checker`.
+* **`prism ~> 0.2.0` Procedural Updates:** Includes analytic divergence-free 3D curl noise (`curl3_*`, `fbm_curl3_*`) and the `128³` `nebula_curl` preset in `prism.bake`, plus updated `schemas/geode.schema.json` and `docs/providers.md` for all sixteen built-in providers.
+
 ## [0.8.2] - 2026-12-09
 
 ### Fixed
