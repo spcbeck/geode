@@ -4,6 +4,11 @@ All notable changes to `geode` are documented in this file.
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-09
+
+### Fixed
+* Added missing `libmp3lame-dev` (Linux) and `lame` (macOS) native dependencies to CI, Release, and Update Subpackages workflows for `chime ~> 0.5.0` MP3 encoding, and fixed an Ameba `Style/VerboseBlock` lint error in `Providers::Facet3D`.
+
 ## [0.8.1] - 2026-12-09
 
 ### Fixed

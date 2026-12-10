@@ -838,7 +838,7 @@ module Geode
         return [] of String unless val
         case raw = val.raw
         when Array
-          raw.compact_map { |item| item.raw.try(&.to_s) }
+          raw.compact_map(&.raw.try(&.to_s))
         when String
           [raw]
         else
