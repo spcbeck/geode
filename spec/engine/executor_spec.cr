@@ -271,4 +271,79 @@ describe Geode::Engine::Executor do
       cache.load_ledger.pipeline_hashes["bad_a"]?.should eq(v1_bad_hash)
     end
   end
+
+  it "caches glob_match? regexes, caches BuildContext image/audio inspections across edits, and scales unit_jobs adaptively" do
+    # Repeated glob matching via compiled regex cache
+    3.times do
+      Geode::Core::Units.glob_match?("assets/**/*.png", "assets/ships/fighter.png").should be_true
+      Geode::Core::Units.glob_match?("assets/**/*.png", "assets/ships/fighter.wav").should be_false
+    end
+
+    with_temp_dir do |dir|
+      raw_a = File.join(dir, "raw", "a")
+      raw_b = File.join(dir, "raw", "b")
+      [raw_a, raw_b].each { |path| FileUtils.mkdir_p(path) }
+
+      File.write(File.join(raw_a, "solo.txt"), "1")
+      4.times { |idx| File.write(File.join(raw_b, "wide_#{idx}.txt"), idx.to_s) }
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: generic
+        source_root: ./raw
+        res_root: ./dist
+        pipelines:
+          - name: wave1_solo
+            provider: exec
+            source: a
+            output: out_a
+            match: ["**/*.txt"]
+            options:
+              cook_cmd: "cp {input} {output}"
+          - name: wave2_wide
+            provider: exec
+            depends_on: [wave1_solo]
+            source: b
+            output: out_b
+            match: ["**/*.txt"]
+            options:
+              cook_cmd: "cp {input} {output}"
+        YAML
+
+      cfg = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path, jobs: 4)
+      registry = Geode.default_registry
+      target = Geode::Targets.resolve(cfg.target)
+      cache = Geode::Engine::CacheStore.new(ctx.cache_dir)
+
+      # inspect_image & inspect_audio cache + invalidation when dimensions/samples change
+      png_path = File.join(dir, "sample.png")
+      write_solid_png(png_path, 4, 4, 0.2_f32, 0.4_f32, 0.6_f32)
+      ctx.inspect_image(png_path).width.should eq(4)
+      ctx.inspect_image(png_path).width.should eq(4)
+      write_solid_png(png_path, 8, 8, 0.2_f32, 0.4_f32, 0.6_f32)
+      ctx.inspect_image(png_path).width.should eq(8)
+
+      wav_path = File.join(dir, "sample.wav")
+      buf1 = Chime::AudioBuffer.sine(frames: 4410, sample_rate: 44100, channels: 1, frequency: 440.0, amplitude: 0.2_f32)
+      Chime.write(wav_path, buf1, format: Chime::Format::WAV)
+      ctx.inspect_audio(wav_path).frames.should eq(4410)
+      ctx.inspect_audio(wav_path).frames.should eq(4410)
+      buf2 = Chime::AudioBuffer.sine(frames: 8820, sample_rate: 44100, channels: 1, frequency: 440.0, amplitude: 0.2_f32)
+      Chime.write(wav_path, buf2, format: Chime::Format::WAV)
+      ctx.inspect_audio(wav_path).frames.should eq(8820)
+
+      plan = Geode::Engine::Planner.plan(ctx, registry)
+      rep = Geode::Engine::Executor.run(plan, ctx, registry, target, cache)
+      rep.failed_units.should eq(0)
+
+      solo_unit = plan.waves[0].units[0]
+      ctx.unit_jobs(solo_unit).should eq(4)
+
+      wide_units = registry.fetch("exec").discover(cfg.pipelines[1], ctx)
+      wide_units.size.should eq(4)
+      wide_units.each { |unit| ctx.unit_jobs(unit).should eq(1) }
+    end
+  end
 end

@@ -263,6 +263,8 @@ module Geode
         verbose : Bool,
       ) : Nil
         worker_count = Math.max(1, Math.min(max_workers, batch.size))
+        inner_jobs = Math.max(1, max_workers // worker_count)
+        batch.each { |(_, unit)| ctx.set_unit_jobs(unit.id, inner_jobs) }
 
         {% if flag?(:execution_context) %}
           if worker_count > 1

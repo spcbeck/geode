@@ -113,7 +113,7 @@ module Geode
           recipe,
           output_dir: unit.output_dir,
           include_dir: inc_dir,
-          jobs: 1,
+          jobs: ctx.unit_jobs(unit),
           res_root: ctx.res_root,
           source_root: bake_source_root
         )
@@ -157,7 +157,7 @@ module Geode
 
         tex_entries.each do |(path, has_mips)|
           next unless File.file?(path)
-          info = Luster.inspect_file(path)
+          info = ctx.inspect_image(path)
           base_vram = info.width.to_i64 * info.height.to_i64 * 8_i64
           total_vram += has_mips ? (base_vram * 4_i64) // 3_i64 : base_vram
 
@@ -193,7 +193,7 @@ module Geode
           {"radiance", unit.meta["radiance_path"], true},
         ].each do |(role, path, has_mips)|
           next unless File.file?(path)
-          info = Luster.inspect_file(path)
+          info = ctx.inspect_image(path)
           base_vram = info.width.to_i64 * info.height.to_i64 * 8_i64
           vram = has_mips ? (base_vram * 4_i64) // 3_i64 : base_vram
           records << Core::AssetRecord.new(
@@ -214,7 +214,7 @@ module Geode
 
         brdf_path = unit.meta["brdf_lut_path"]? || ""
         if !brdf_path.empty? && File.file?(brdf_path)
-          info = Luster.inspect_file(brdf_path)
+          info = ctx.inspect_image(brdf_path)
           records << Core::AssetRecord.new(
             path: brdf_path,
             logical_path: ctx.logical_path(brdf_path),

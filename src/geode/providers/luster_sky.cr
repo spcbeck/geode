@@ -95,7 +95,7 @@ module Geode
         supercomp = Luster::Codec::KTX2::Supercompression.parse(p.option_string("supercompression") || "none")
         requested_cs = p.option_string("color_space").try { |cs_str| Luster::ColorSpace.parse(cs_str) }
 
-        info = Luster.inspect_file(input_path)
+        info = ctx.inspect_image(input_path)
         cube_in : Luster::Cubemap? = nil
         img_in : Luster::Image? = nil
 
@@ -228,7 +228,7 @@ module Geode
                      Luster::VramFormat::BC7
                    end
 
-        info = Luster.inspect_file(out_path)
+        info = ctx.inspect_image(out_path)
         eff_mips = info.format.gpu_container? ? info.mip_levels : nil
         eff_depth = (info.format.hdr? || info.gpu_format.try(&.ends_with?("FLOAT"))) ? info.bit_depth : 8
         vram = Luster::VramEstimate.from_dimensions(

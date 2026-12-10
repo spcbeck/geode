@@ -195,7 +195,7 @@ module Geode
         return [] of Core::AssetRecord if existing.empty?
 
         existing.map do |out_path|
-          info = Chime.inspect_file(out_path)
+          info = ctx.inspect_audio(out_path)
           stem = File.basename(out_path, File.extname(out_path)).downcase
           has_loop = !info.loop_region.nil? || stem.ends_with?("_loop")
           meta = {

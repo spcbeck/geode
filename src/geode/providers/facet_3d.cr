@@ -68,6 +68,20 @@ module Geode
         "externalize_images",
         "replace_images",
         "collider",
+        "bake_maps",
+        "bake_size",
+        "bake_samples",
+        "bake_bias",
+        "bake_distance",
+        "bake_bleed",
+        "bake_pack_orm",
+        "bake_format",
+        "bake_uv_set",
+        "bake_normal_space",
+        "bake_embed",
+        "bake_output_dir",
+        "bake_curvature_strength",
+        "bake_ao_strength",
       }
 
       KNOWN_BUDGETS = Set{
@@ -184,6 +198,7 @@ module Geode
 
         opt_opts = build_optimize_options(unit.pipeline, input_path, ctx)
         lod_opts = build_lod_options(unit.pipeline, unit.output_dir, input_path, opt_opts, ctx)
+        bake_opts = build_bake_options(unit.pipeline, unit.output_dir, opt_opts, ctx)
         ext_opts = build_externalize_images_options(unit.pipeline, ctx)
         replacements = resolve_replace_images(unit.pipeline, ctx)
         collider_mode = unit.pipeline.option_string("collider").try(&.strip).try(&.downcase)
@@ -195,12 +210,21 @@ module Geode
         if lod_opts
           base_doc = Facet.load(input_path, strict: true)
           input_bytes = File.size(input_path).to_i64
-          apply_pre_optimize_transforms!(base_doc, replacements, collider_mode)
-
-          # Prepare geometry/scene transforms without texture encoding, quantization, or meshopt compression
-          # so both LOD0 and simplified LOD tiers branch from full-precision float geometry & raw textures.
           prep_opts = build_prep_optimize_options(opt_opts)
-          Facet::Transforms::Optimize.apply(base_doc, prep_opts)
+
+          if b_opts = bake_opts
+            apply_pre_optimize_transforms!(base_doc, replacements, nil)
+            Facet::Transforms::Optimize.apply(base_doc, build_pre_bake_optimize_options(prep_opts))
+            bake_rep = Facet::Transforms::Bake.apply(base_doc, b_opts, output_path: out_path, input_label: input_path, input_bytes: input_bytes)
+            append_bake_sidecar_artifacts(artifacts, bake_rep, unit.pipeline.name, ctx)
+            apply_pre_optimize_transforms!(base_doc, [] of Facet::Transforms::ImageReplacement, collider_mode)
+            Facet::Transforms::Optimize.apply(base_doc, build_post_bake_prep_optimize_options(prep_opts))
+          else
+            apply_pre_optimize_transforms!(base_doc, replacements, collider_mode)
+            # Prepare geometry/scene transforms without texture encoding, quantization, or meshopt compression
+            # so both LOD0 and simplified LOD tiers branch from full-precision float geometry & raw textures.
+            Facet::Transforms::Optimize.apply(base_doc, prep_opts)
+          end
 
           lod0_doc = base_doc.deep_clone
           finalize_opts = build_finalize_optimize_options(opt_opts)
@@ -239,6 +263,23 @@ module Geode
               )
             end
           end
+        elsif b_opts = bake_opts
+          doc = Facet.load(input_path, strict: true)
+          input_bytes = File.size(input_path).to_i64
+          apply_pre_optimize_transforms!(doc, replacements, nil)
+          Facet::Transforms::Optimize.apply(doc, build_pre_bake_optimize_options(opt_opts))
+          bake_rep = Facet::Transforms::Bake.apply(doc, b_opts, output_path: out_path, input_label: input_path, input_bytes: input_bytes)
+          append_bake_sidecar_artifacts(artifacts, bake_rep, unit.pipeline.name, ctx)
+          apply_pre_optimize_transforms!(doc, [] of Facet::Transforms::ImageReplacement, collider_mode)
+          Facet::Transforms::Optimize.apply(doc, build_post_bake_full_optimize_options(opt_opts))
+          if ext = ext_opts
+            ext_report = Facet::Transforms::ExternalizeImages.apply(doc, out_path, ext, input_label: input_path)
+            Facet::Packer.save_document(doc, out_path, keep_external_images: true)
+            append_externalized_artifacts(artifacts, ext_report, unit.pipeline.name, ctx)
+          else
+            Facet::Packer.save_document(doc, out_path)
+          end
+          append_output_artifacts(artifacts, out_path, unit.pipeline.name, ctx, kind: "mesh")
         elsif !replacements.empty? || collider_mode || !ext_opts.nil?
           doc = Facet.load(input_path, strict: true)
           apply_pre_optimize_transforms!(doc, replacements, collider_mode)
@@ -297,6 +338,9 @@ module Geode
       def inspect(unit : Core::WorkUnit, ctx : Core::BuildContext) : Array(Core::AssetRecord)
         vram_fmt = project_vram_format(ctx)
         paths = existing_outputs(unit, ctx)
+        out_path = unit.meta["output_path"]
+        sidecar_paths = existing_baked_sidecar_paths(unit, ctx)
+        sidecar_set = sidecar_paths.to_set
         is_godot4 = ctx.manifest.target == "godot4"
         records = [] of Core::AssetRecord
 
@@ -328,7 +372,8 @@ module Geode
           if is_godot4 && File.extname(path).downcase == ".glb"
             Targets::Godot4GlbSync.discover_extracted_siblings(path, ctx.res_root).each do |sib_path|
               next unless File.file?(sib_path)
-              info = Luster.inspect_file(sib_path)
+              next if sidecar_set.includes?(File.expand_path(sib_path))
+              info = ctx.inspect_image(sib_path)
               sib_vram = Luster::VramEstimate.from_dimensions(
                 info.width,
                 info.height,
@@ -352,6 +397,33 @@ module Geode
                   "parent_glb"           => glb_logical,
                   "extracted_vram_bytes" => sib_vram.to_s,
                 }
+              )
+            end
+          end
+
+          if File.expand_path(path) == File.expand_path(out_path)
+            sidecar_paths.each do |sc_path|
+              next unless File.file?(sc_path)
+              info = ctx.inspect_image(sc_path)
+              sc_vram = Luster::VramEstimate.from_dimensions(
+                info.width,
+                info.height,
+                info.has_alpha?,
+                info.face_count
+              ).bytes_for(vram_fmt)
+              records << Core::AssetRecord.new(
+                path: sc_path,
+                logical_path: ctx.logical_path(sc_path),
+                provider: name,
+                pipeline: unit.pipeline.name,
+                category: "texture",
+                disk_bytes: info.file_size,
+                vram_bytes: sc_vram,
+                width: info.width,
+                height: info.height,
+                mip_levels: info.mip_levels,
+                format: info.format.label,
+                meta: {"parent_glb" => glb_logical}
               )
             end
           end
@@ -463,6 +535,200 @@ module Geode
           resolved = Facet::PipelineConfig.resolve_optimize(input_path, cfg, resolved, explicit_set)
         end
         resolved
+      end
+
+      private def build_pre_bake_optimize_options(opt : Facet::Transforms::OptimizeOptions) : Facet::Transforms::OptimizeOptions
+        Facet::Transforms::OptimizeOptions.new(
+          dedup: opt.dedup?,
+          join: opt.join?,
+          join_keep_nodes: opt.join_keep_nodes?,
+          join_keep_largest_name: opt.join_keep_largest_name?,
+          join_preserve_prefixes: opt.join_preserve_prefixes,
+          join_preserve_nodes: opt.join_preserve_nodes,
+          join_preserve_globs: opt.join_preserve_globs,
+          join_preserve_markers: opt.join_preserve_markers,
+          join_preserve_materials: opt.join_preserve_materials,
+          join_merge_identical_anims: opt.join_merge_identical_anims?,
+          weld: opt.weld?,
+          weld_tolerance: opt.weld_tolerance,
+          simplify_ratio: nil,
+          tangents: opt.tangents?,
+          reorder: false,
+          anim_resample: opt.anim_resample?,
+          anim_tolerance: opt.anim_tolerance,
+          prune: false,
+          strip_default_extensions: false,
+          normalize: opt.normalize?,
+          normalize_center: opt.normalize_center?,
+          normalize_ground: opt.normalize_ground?,
+          normalize_scale_to: opt.normalize_scale_to,
+          quantize: false,
+          compress: false,
+          jobs: 1
+        )
+      end
+
+      private def build_post_bake_prep_optimize_options(opt : Facet::Transforms::OptimizeOptions) : Facet::Transforms::OptimizeOptions
+        Facet::Transforms::OptimizeOptions.new(
+          dedup: false,
+          join: false,
+          weld: false,
+          simplify_ratio: opt.simplify_ratio,
+          simplify_error: opt.simplify_error,
+          simplify_lock_border: opt.simplify_lock_border?,
+          simplify_skip_materials: opt.simplify_skip_materials,
+          simplify_protect_prefixes: opt.simplify_protect_prefixes,
+          tangents: false,
+          reorder: opt.reorder?,
+          anim_resample: false,
+          prune: opt.prune?,
+          strip_default_extensions: opt.strip_default_extensions?,
+          normalize: false,
+          quantize: false,
+          compress: false,
+          jobs: 1
+        )
+      end
+
+      private def build_post_bake_full_optimize_options(opt : Facet::Transforms::OptimizeOptions) : Facet::Transforms::OptimizeOptions
+        Facet::Transforms::OptimizeOptions.new(
+          dedup: false,
+          join: false,
+          weld: false,
+          simplify_ratio: opt.simplify_ratio,
+          simplify_error: opt.simplify_error,
+          simplify_lock_border: opt.simplify_lock_border?,
+          simplify_skip_materials: opt.simplify_skip_materials,
+          simplify_protect_prefixes: opt.simplify_protect_prefixes,
+          tangents: false,
+          reorder: opt.reorder?,
+          anim_resample: false,
+          prune: opt.prune?,
+          strip_default_extensions: opt.strip_default_extensions?,
+          resize_max_size: opt.resize_max_size,
+          resize_format: opt.resize_format,
+          resize_quality: opt.resize_quality,
+          resize_filter: opt.resize_filter,
+          resize_pow2: opt.resize_pow2?,
+          resize_lossless: opt.resize_lossless?,
+          resize_lossless_data: opt.resize_lossless_data?,
+          resize_ktx2_mode: opt.resize_ktx2_mode,
+          resize_renormalize_normals: opt.resize_renormalize_normals?,
+          resize_color_max_size: opt.resize_color_max_size,
+          resize_normal_max_size: opt.resize_normal_max_size,
+          resize_orm_max_size: opt.resize_orm_max_size,
+          resize_emissive_max_size: opt.resize_emissive_max_size,
+          normalize: false,
+          quantize: opt.quantize?,
+          compress: opt.compress?,
+          jobs: 1
+        )
+      end
+
+      private def build_bake_options(
+        pipeline : Manifest::PipelineEntry,
+        unit_out_dir : String,
+        opt_opts : Facet::Transforms::OptimizeOptions,
+        ctx : Core::BuildContext,
+      ) : Facet::Transforms::BakeOptions?
+        maps = if val = pipeline.options["bake_maps"]?
+                 case raw = val.raw
+                 when Nil
+                   [] of String
+                 when String
+                   raw.split(',').map(&.strip).reject(&.empty?)
+                 when Array
+                   raw.compact_map { |item| item.raw.nil? ? nil : item.raw.to_s.strip }.reject(&.empty?)
+                 else
+                   raise ConfigError.new("Pipeline '#{pipeline.name}' options.bake_maps must be a string or array of map names")
+                 end
+               else
+                 [] of String
+               end
+
+        return if maps.empty?
+        pack_orm = pipeline.option_bool("bake_pack_orm") == true
+
+        explicit_fmt = pipeline.option_string("bake_format")
+        fmt = if explicit_fmt && !explicit_fmt.strip.empty?
+                explicit_fmt.strip.downcase
+              elsif (rf = opt_opts.resize_format) && (rf.downcase == "png" || rf.downcase == "webp")
+                rf.downcase
+              else
+                "png"
+              end
+
+        lossless = (pipeline.option_bool("lossless") == false && pipeline.option_bool("lossless_data") != true) ? false : true
+        embed_opt = pipeline.option_bool("bake_embed")
+        embed_val = embed_opt.nil? ? true : embed_opt
+
+        maps_dir = if rel = pipeline.option_string("bake_output_dir")
+                     rel.strip.empty? ? unit_out_dir : File.expand_path(rel, ctx.base_dir)
+                   else
+                     unit_out_dir
+                   end
+
+        Facet::Transforms::BakeOptions.new(
+          maps: maps,
+          size: pipeline.option_int("bake_size") || 1024,
+          samples: pipeline.option_int("bake_samples") || 32,
+          bias: pipeline.option_float("bake_bias"),
+          distance: pipeline.option_float("bake_distance"),
+          bleed: pipeline.option_int("bake_bleed") || 8,
+          uv_set: pipeline.option_int("bake_uv_set") || 0,
+          format: fmt,
+          quality: opt_opts.resize_quality,
+          lossless: lossless,
+          embed: embed_val,
+          maps_dir: maps_dir,
+          pack_orm: pack_orm,
+          normal_space: pipeline.option_string("bake_normal_space") || "tangent",
+          curvature_strength: pipeline.option_float("bake_curvature_strength") || 1.0,
+          ao_strength: pipeline.option_float("bake_ao_strength") || 1.0,
+          jobs: 1
+        )
+      end
+
+      private def append_bake_sidecar_artifacts(
+        artifacts : Array(Core::Artifact),
+        report : Facet::Transforms::BakeReport,
+        pipeline_name : String,
+        ctx : Core::BuildContext,
+      ) : Nil
+        report.outputs.each do |out_entry|
+          next if out_entry.embedded?
+          if path = out_entry.path
+            next unless File.file?(path)
+            artifacts << Helpers.build_artifact(path, name, pipeline_name, ctx, kind: "texture")
+          end
+        end
+      end
+
+      private def existing_baked_sidecar_paths(unit : Core::WorkUnit, ctx : Core::BuildContext) : Array(String)
+        p = unit.pipeline
+        return [] of String unless p.options.has_key?("bake_maps")
+        out_path = unit.meta["output_path"]
+        stem = unit.meta["stem"]? || File.basename(out_path, File.extname(out_path))
+        bake_dir = if rel = p.option_string("bake_output_dir")
+                     rel.strip.empty? ? unit.output_dir : File.expand_path(rel, ctx.base_dir)
+                   else
+                     unit.output_dir
+                   end
+        return [] of String unless Dir.exists?(bake_dir)
+
+        suffixes = {"_ao", "_orm", "_curvature", "_thickness", "_bent_normal"}
+        exts = {".png", ".webp"}
+        found = Set(String).new
+        Dir.children(bake_dir).sort!.each do |entry|
+          ext = File.extname(entry).downcase
+          next unless exts.includes?(ext)
+          base = File.basename(entry, ext)
+          next unless base.starts_with?("#{stem}_")
+          next unless suffixes.any? { |sfx| base.ends_with?(sfx) }
+          full = File.expand_path(File.join(bake_dir, entry))
+          found << full if File.file?(full)
+        end
+        found.to_a.sort!
       end
 
       private def build_prep_optimize_options(opt : Facet::Transforms::OptimizeOptions) : Facet::Transforms::OptimizeOptions

@@ -250,6 +250,7 @@ describe Geode::Manifest::Loader do
 
     provider_defs = {
       "facet.3d"         => {"facet3dOptions", "facet3dBudgets"},
+      "crystalline.geo"  => {"crystallineGeoOptions", "crystallineGeoBudgets"},
       "luster.pbr"       => {"lusterPbrOptions", "lusterBudgets"},
       "luster.sky"       => {"lusterSkyOptions", "lusterBudgets"},
       "chime.audio"      => {"chimeAudioOptions", "chimeAudioBudgets"},

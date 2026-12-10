@@ -16,10 +16,10 @@ module Geode
           num = match[1].to_f64
           unit = match[2].downcase
           mult = case unit
-                 when "", "b"   then 1.0
-                 when "k", "kb" then 1024.0
-                 when "m", "mb" then 1024.0 * 1024.0
-                 when "g", "gb" then 1024.0 * 1024.0 * 1024.0
+                 when "", "b"          then 1.0
+                 when "k", "kb", "kib" then 1024.0
+                 when "m", "mb", "mib" then 1024.0 * 1024.0
+                 when "g", "gb", "gib" then 1024.0 * 1024.0 * 1024.0
                  else
                    raise ConfigError.new("Unknown byte unit '#{match[2]}' in '#{val}'")
                  end
@@ -55,42 +55,50 @@ module Geode
         raise ConfigError.new("Invalid count '#{val}'")
       end
 
+      @@glob_cache = Hash(String, Regex).new
+      @@glob_mutex = Mutex.new
+
       # Matches a glob pattern (`*`, `**`, `?`) against a path using `/` separators.
       def self.glob_match?(pattern : String, path : String) : Bool
         norm_pattern = pattern.gsub('\\', '/')
         norm_path = path.gsub('\\', '/')
 
-        regex_str = String.build do |io|
-          io << "\\A"
-          i = 0
-          chars = norm_pattern.chars
-          while i < chars.size
-            ch = chars[i]
-            if ch == '*'
-              if i + 1 < chars.size && chars[i + 1] == '*'
-                if i + 2 < chars.size && chars[i + 2] == '/'
-                  io << "(?:.*/)?"
-                  i += 3
+        regex = @@glob_mutex.synchronize { @@glob_cache[norm_pattern]? }
+        unless regex
+          regex_str = String.build do |io|
+            io << "\\A"
+            i = 0
+            chars = norm_pattern.chars
+            while i < chars.size
+              ch = chars[i]
+              if ch == '*'
+                if i + 1 < chars.size && chars[i + 1] == '*'
+                  if i + 2 < chars.size && chars[i + 2] == '/'
+                    io << "(?:.*/)?"
+                    i += 3
+                  else
+                    io << ".*"
+                    i += 2
+                  end
                 else
-                  io << ".*"
-                  i += 2
+                  io << "[^/]*"
+                  i += 1
                 end
+              elsif ch == '?'
+                io << "[^/]"
+                i += 1
               else
-                io << "[^/]*"
+                io << Regex.escape(ch.to_s)
                 i += 1
               end
-            elsif ch == '?'
-              io << "[^/]"
-              i += 1
-            else
-              io << Regex.escape(ch.to_s)
-              i += 1
             end
+            io << "\\z"
           end
-          io << "\\z"
+          compiled = Regex.new(regex_str)
+          regex = @@glob_mutex.synchronize { @@glob_cache[norm_pattern] ||= compiled }
         end
 
-        Regex.new(regex_str).matches?(norm_path)
+        regex.matches?(norm_path)
       end
     end
   end

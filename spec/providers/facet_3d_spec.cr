@@ -221,4 +221,120 @@ describe Geode::Providers::Facet3D do
       (rec_rgba.vram_bytes > rec_bc7.vram_bytes).should be_true
     end
   end
+
+  it "wires single-mesh surface baking options, ORM packing, LOD inheritance, sidecar caching, and fingerprint invalidation" do
+    with_temp_dir do |dir|
+      models_dir = File.join(dir, "raw", "models")
+      res_dir = File.join(dir, "game")
+      FileUtils.mkdir_p(models_dir)
+      FileUtils.mkdir_p(res_dir)
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+      write_grid_gltf(File.join(models_dir, "panel.gltf"), cols: 6, rows: 6)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        profiles:
+          unbaked:
+            pipelines:
+              meshes:
+                options:
+                  bake_maps: null
+        pipelines:
+          - name: meshes
+            provider: facet.3d
+            source: models
+            output: assets/models
+            options:
+              weld: true
+              tangents: true
+              lod_tiers: "0.5"
+              bake_maps: ["ao", "curvature", "thickness", "bent_normal"]
+              bake_size: 32
+              bake_samples: 8
+              bake_bleed: 2
+              bake_pack_orm: true
+              bake_format: webp
+            budgets:
+              deep: true
+        YAML
+
+      stdout_io = IO::Memory.new
+      stderr_io = IO::Memory.new
+      Geode::CLI.run(["build", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(0)
+      rep1 = JSON.parse(stdout_io.to_s)
+      rep1["cooked_units"].as_i.should eq(1)
+
+      out_glb = File.join(res_dir, "assets", "models", "panel.glb")
+      lod_glb = File.join(res_dir, "assets", "models", "panel_lod1.glb")
+      curv_webp = File.join(res_dir, "assets", "models", "panel_curvature.webp")
+      thick_webp = File.join(res_dir, "assets", "models", "panel_thickness.webp")
+      bent_webp = File.join(res_dir, "assets", "models", "panel_bent_normal.webp")
+
+      [out_glb, lod_glb, curv_webp, thick_webp, bent_webp].each do |path|
+        File.file?(path).should be_true
+      end
+
+      doc0 = Facet.load(out_glb)
+      mat0 = doc0.root.materials.not_nil![0]
+      mat0.occlusion_texture.should_not be_nil
+      mat0.pbr_metallic_roughness.not_nil!.metallic_roughness_texture.should_not be_nil
+      doc0.root.extensions_used.not_nil!.should contain("EXT_texture_webp")
+
+      # LOD1 inherits baked ORM texture cleanly
+      doc1 = Facet.load(lod_glb)
+      doc1.root.materials.not_nil![0].occlusion_texture.should_not be_nil
+
+      # Second build hits cache and restores missing sidecar if deleted
+      File.delete(curv_webp)
+      stdout_io.clear
+      Geode::CLI.run(["build", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(0)
+      rep2 = JSON.parse(stdout_io.to_s)
+      rep2["cached_units"].as_i.should eq(1)
+      File.file?(curv_webp).should be_true
+
+      # Inspect classifies baked sidecars as real textures with VRAM > 0 (not 0-VRAM glb_extracted_texture)
+      cfg = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path)
+      provider = Geode::Providers::Facet3D.new
+      unit = provider.discover(cfg.pipelines[0], ctx)[0]
+      records = provider.inspect(unit, ctx)
+      tex_records = records.select { |r| r.category == "texture" }
+      tex_records.size.should eq(3)
+      tex_records.all? { |r| r.vram_bytes > 0 }.should be_true
+
+      # Cache key fingerprinting invalidates whenever any bake_* option changes
+      cache = Geode::Engine::CacheStore.new(ctx.cache_dir)
+      base_fp = provider.fingerprint(unit, ctx)
+      base_key = cache.compute_key(unit, provider, ctx, {} of String => String)
+
+      [
+        {"bake_size: 32", "bake_size: 64"},
+        {"bake_samples: 8", "bake_samples: 16"},
+        {"bake_bleed: 2", "bake_bleed: 4"},
+        {"bake_pack_orm: true", "bake_pack_orm: false"},
+        {"bake_maps: [\"ao\", \"curvature\", \"thickness\", \"bent_normal\"]", "bake_maps: [\"ao\"]"},
+      ].each do |(before_s, after_s)|
+        mut_manifest = File.join(dir, "mut_geode.yml")
+        File.write(mut_manifest, File.read(manifest_path).gsub(before_s, after_s))
+        mut_cfg = Geode.load_manifest(mut_manifest)
+        mut_ctx = Geode::Core::BuildContext.new(mut_cfg, mut_manifest)
+        mut_unit = provider.discover(mut_cfg.pipelines[0], mut_ctx)[0]
+        provider.fingerprint(mut_unit, mut_ctx).should_not eq(base_fp)
+        cache.compute_key(mut_unit, provider, mut_ctx, {} of String => String).should_not eq(base_key)
+      end
+
+      # Profile override bake_maps: null disables baking cleanly
+      unbaked_cfg = Geode.load_manifest(manifest_path, profile: "unbaked")
+      unbaked_ctx = Geode::Core::BuildContext.new(unbaked_cfg, manifest_path)
+      unbaked_unit = provider.discover(unbaked_cfg.pipelines[0], unbaked_ctx)[0]
+      FileUtils.rm_rf(File.join(res_dir, "assets"))
+      provider.cook(unbaked_unit, unbaked_ctx)
+      File.file?(out_glb).should be_true
+      Facet.load(out_glb).root.materials.should be_nil
+    end
+  end
 end

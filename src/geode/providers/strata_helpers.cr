@@ -124,7 +124,7 @@ module Geode
 
         paths.each do |path|
           next unless File.file?(path)
-          info = Luster.inspect_file(path)
+          info = ctx.inspect_image(path)
 
           if ew = exact_w
             if info.width != ew

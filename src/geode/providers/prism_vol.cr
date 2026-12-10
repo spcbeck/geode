@@ -110,7 +110,7 @@ module Geode
           recipe,
           output_dir: unit.output_dir,
           include_dir: inc_dir,
-          jobs: 1,
+          jobs: ctx.unit_jobs(unit),
           res_root: ctx.res_root,
           source_root: ctx.source_root
         )
@@ -154,7 +154,7 @@ module Geode
         vol_paths = split_paths(unit.meta["volume_paths"]? || "")
         vol_paths.each do |path|
           next unless File.file?(path)
-          info = Luster.inspect_file(path)
+          info = ctx.inspect_image(path)
 
           if limit_sz = max_size
             if info.width > limit_sz || info.height > limit_sz
@@ -177,7 +177,7 @@ module Geode
 
         lut_path = unit.meta["scatter_lut_path"]? || ""
         if !lut_path.empty? && File.file?(lut_path)
-          lut_info = Luster.inspect_file(lut_path)
+          lut_info = ctx.inspect_image(lut_path)
           if limit_fs = max_file_size
             if lut_info.file_size > limit_fs
               diagnostics << diag(p.name, lut_path, "prism.vol.max_file_size", "Scatter LUT size #{lut_info.file_size} bytes exceeds max_file_size #{limit_fs} bytes", strict)
@@ -209,7 +209,7 @@ module Geode
         vol_paths = split_paths(unit.meta["volume_paths"]? || "")
         vol_paths.each do |path|
           next unless File.file?(path)
-          info = Luster.inspect_file(path)
+          info = ctx.inspect_image(path)
           vram_bytes = estimate_volume_vram(recipe, vram_fmt)
           cols, rows = recipe.resolved_output_layout
           records << Core::AssetRecord.new(
@@ -235,7 +235,7 @@ module Geode
 
         lut_path = unit.meta["scatter_lut_path"]? || ""
         if !lut_path.empty? && File.file?(lut_path)
-          lut_info = Luster.inspect_file(lut_path)
+          lut_info = ctx.inspect_image(lut_path)
           lut_vram = lut_info.width.to_i64 * lut_info.height.to_i64 * 4_i64
           records << Core::AssetRecord.new(
             path: lut_path,

@@ -9,3 +9,5 @@ dependencies:
     path: ../strata
   prism:
     path: ../prism
+  crystalline:
+    path: ../crystalline

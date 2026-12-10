@@ -567,6 +567,8 @@ module Geode
           disable_godot_dsp: rules.try(&.disable_godot_dsp) != false,
           sync_wav_loop_markers: rules.try(&.sync_wav_loop_markers) != false,
           loop_globs: rules.try(&.loop_globs),
+          non_loop_globs: rules.try(&.non_loop_globs),
+          base_dir: ctx.res_root,
           jobs: ctx.jobs
         )
       end
@@ -635,7 +637,8 @@ module Geode
                     when ".ogg", ".oga", ".mp3"
                       {"loop" => (forced ? "true" : "false")}
                     when ".wav", ".wave"
-                      {"edit/loop_mode" => (forced ? "1" : "0")}
+                      mode = forced ? "2" : (ctx.inspect_audio(asset_path).loop_region.nil? ? "0" : "1")
+                      {"edit/loop_mode" => mode}
                     else
                       next
                     end
@@ -776,7 +779,7 @@ module Geode
           rel = Providers::Helpers.relative_posix(out_abs, ctx.res_root)
           next if rel.starts_with?("..")
 
-          pattern = rel.empty? ? "/**/*.import" : "/#{rel.strip('/')}/**/*.import"
+          pattern = (rel.empty? || rel == ".") ? "/**/*.import" : "/#{rel.strip('/')}/**/*.import"
           premult = pipeline.option_bool("premultiply_alpha") == true
           if by_pattern.has_key?(pattern)
             by_pattern[pattern] = by_pattern[pattern] || premult
@@ -792,7 +795,7 @@ module Geode
             "process/fix_alpha_border" => "true",
           }
           if by_pattern[pattern]
-            extra_params["process/premult_alpha"] = "true"
+            extra_params["process/premult_alpha"] = "false"
           end
 
           Facet::GodotImports::GodotImportRule.new(
@@ -817,7 +820,7 @@ module Geode
           rel = Providers::Helpers.relative_posix(out_abs, ctx.res_root)
           next if rel.starts_with?("..")
 
-          pattern = rel.empty? ? "/**/*.import" : "/#{rel.strip('/')}/**/*.import"
+          pattern = (rel.empty? || rel == ".") ? "/**/*.import" : "/#{rel.strip('/')}/**/*.import"
           unless seen.includes?(pattern)
             seen << pattern
             patterns << pattern
@@ -857,7 +860,7 @@ module Geode
 
         return user_rules if filtered_auto.empty?
         if user_rules
-          user_rules + filtered_auto
+          filtered_auto + user_rules
         else
           filtered_auto
         end
@@ -995,6 +998,7 @@ module Geode
         if audit_prism_image(
              img_path,
              import_path,
+             ctx,
              strict,
              out_diags,
              prism_atmo_outputs,
@@ -1012,12 +1016,12 @@ module Geode
           img_path == out_dir || img_path.starts_with?(out_dir + File::SEPARATOR)
         end
 
-        info = Luster.inspect_file(img_path)
+        info = ctx.inspect_image(img_path)
 
         if !matched_strata.empty? || rule_kind == "2d_ui"
           req_lossless = matched_strata.any?(&.[1])
           is_atlas = matched_strata.any?(&.[2])
-          expect_premult = matched_strata.any?(&.[3]) ? true : nil
+          expect_premult = matched_strata.any?(&.[3]) ? false : nil
           uses_transparency = if info.format.jpeg? || !info.has_alpha?
                                 false
                               else
@@ -1057,6 +1061,7 @@ module Geode
       private def audit_prism_image(
         img_path : String,
         import_path : String,
+        ctx : Core::BuildContext,
         strict : Bool,
         out_diags : Array(Core::Diagnostic),
         prism_atmo_outputs : Array(String),
@@ -1073,7 +1078,7 @@ module Geode
         if in_output_dirs?(img_path, prism_bake_outputs)
           imp_content = File.read(import_path)
           return true if imp_content.includes?("importer=\"3d_texture\"")
-          info = Luster.inspect_file(img_path)
+          info = ctx.inspect_image(img_path)
           Luster::Godot::ImportAuditor.audit(img_path, info).each do |issue|
             append_audit_issue(out_diags, issue.path, issue.rule, issue.severity.label, issue.message, strict)
           end
@@ -1134,29 +1139,29 @@ module Geode
         return out_diags unless File.file?(import_path)
         return out_diags if resolve_image_rule_kind(audio_path, ctx, import_cfg).in?("excluded", "ignore")
 
-        info = Chime.inspect_file(audio_path)
-        Chime::Godot::ImportAuditor.audit(audio_path, info).each do |issue|
-          append_audit_issue(out_diags, issue.path, issue.rule, issue.severity.label, issue.message, strict)
-        end
+        info = ctx.inspect_audio(audio_path)
+        rules = ctx.manifest.godot.try(&.audio_import_rules)
+        large_thresh = rules.try(&.large_wav_ram_threshold).try { |raw| Core::Units.parse_bytes(raw) } ||
+                       Chime::Godot::ImportAuditor::LARGE_WAV_RAM_THRESHOLD
+        forced = resolve_audio_loop_override(audio_path, ctx)
+        eff_loop_globs, eff_non_loop_globs = case forced
+                                             when true
+                                               {["*"], nil}
+                                             when false
+                                               {nil, ["*"]}
+                                             else
+                                               {rules.try(&.loop_globs), rules.try(&.non_loop_globs)}
+                                             end
 
-        forced_loop = resolve_audio_loop_override(audio_path, ctx)
-        unless forced_loop.nil?
-          parsed = Chime::Godot::ImportAuditor.parse(File.read(import_path))
-          ext = File.extname(audio_path).downcase
-          is_wav = ext.in?(".wav", ".wave")
-          if forced_loop && !Chime.loop_asset?(audio_path, info)
-            if is_wav && parsed.param("edit/loop_mode") == "0"
-              append_audit_issue(out_diags, import_path, "godot4.loop_disabled", "warning", "Looping WAV (matched by loop_globs) has edit/loop_mode=0 in .import", strict)
-            elsif !is_wav && parsed.param("loop") == "false"
-              append_audit_issue(out_diags, import_path, "godot4.loop_disabled", "warning", "Looping audio (matched by loop_globs) has loop=false in .import", strict)
-            end
-          elsif !forced_loop && Chime.loop_asset?(audio_path, info)
-            if is_wav && (lm = parsed.param("edit/loop_mode")) && lm.in?("1", "2", "3")
-              append_audit_issue(out_diags, import_path, "godot4.non_loop_enabled", "warning", "Non-looping WAV (matched by non_loop_globs) has edit/loop_mode=#{lm} in .import", strict)
-            elsif !is_wav && parsed.param("loop") == "true"
-              append_audit_issue(out_diags, import_path, "godot4.non_loop_enabled", "warning", "Non-looping audio (matched by non_loop_globs) has loop=true in .import", strict)
-            end
-          end
+        Chime::Godot::ImportAuditor.audit(
+          audio_path,
+          info,
+          loop_globs: eff_loop_globs,
+          base_dir: ctx.res_root,
+          non_loop_globs: eff_non_loop_globs,
+          large_wav_ram_threshold: large_thresh
+        ).each do |issue|
+          append_audit_issue(out_diags, issue.path, issue.rule, issue.severity.label, issue.message, strict)
         end
 
         out_diags

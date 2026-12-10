@@ -169,7 +169,7 @@ module Geode
         records = [] of Core::AssetRecord
 
         cooked_image_outputs(unit).each do |path|
-          info = Luster.inspect_file(path)
+          info = ctx.inspect_image(path)
           vram = Luster::VramEstimate.from_dimensions(info.width, info.height, info.has_alpha?, info.face_count)
           records << Core::AssetRecord.new(
             path: path,

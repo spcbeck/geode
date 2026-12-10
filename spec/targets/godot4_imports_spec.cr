@@ -475,6 +475,7 @@ describe "Godot 4 imports enforcement and auditing" do
         mipmaps/generate=false
         process/size_limit=0
         detect_3d/compress_to=0
+        process/fix_alpha_border=true
         IMP
 
       lut_png = File.join(raw_lut_dir, "raw_lut.png")
@@ -616,6 +617,7 @@ describe "Godot 4 imports enforcement and auditing" do
         mipmaps/generate=false
         process/size_limit=0
         detect_3d/compress_to=0
+        process/fix_alpha_border=true
         IMP
 
       import_cfg_path = File.join(dir, "godot_imports.json")
@@ -695,6 +697,98 @@ describe "Godot 4 imports enforcement and auditing" do
       outcome.passed?.should be_true
       File.exists?(leftover_ktx2).should be_false
       File.exists?("#{leftover_ktx2}.import").should be_false
+    end
+  end
+
+  it "unifies WAV loop_globs/non_loop_globs/threshold, prevents double premult_alpha, and lets explicit user rules win" do
+    with_temp_dir do |dir|
+      raw_sfx = File.join(dir, "raw", "sfx")
+      raw_ui = File.join(dir, "raw", "ui")
+      res_dir = File.join(dir, "game")
+      [raw_sfx, raw_ui, res_dir].each { |path| FileUtils.mkdir_p(path) }
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+      # Looping WAV matched by loop_globs, non-looping smpl WAV excluded by non_loop_globs, and small WAV > 4 KiB threshold
+      buf = Chime::AudioBuffer.sine(frames: 4410, sample_rate: 44100, channels: 1, frequency: 440.0, amplitude: 0.2_f32)
+      bgm_wav = File.join(raw_sfx, "sector_theme.wav")
+      Chime.write(bgm_wav, buf, format: Chime::Format::WAV)
+      sfx_smpl = File.join(raw_sfx, "shot_loop.wav")
+      Chime.write(sfx_smpl, buf, format: Chime::Format::WAV, loop_region: Chime::LoopRegion.new(10, 1000))
+
+      write_solid_png(File.join(raw_ui, "premul_icon.png"), 32, 32, 0.5_f32, 0.5_f32, 0.5_f32)
+      write_solid_png(File.join(raw_ui, "override_icon.png"), 32, 32, 0.2_f32, 0.8_f32, 0.4_f32)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        pipelines:
+          - name: sfx
+            provider: chime.audio
+            source: sfx
+            output: assets/audio
+            options:
+              format: wav
+            budgets:
+              loop_globs: ["sector_theme.*"]
+              non_loop_globs: ["shot_loop.*"]
+          - name: ui
+            provider: strata.sprite
+            source: ui
+            output: assets/ui
+            options:
+              format: png
+              premultiply_alpha: true
+        godot:
+          audio_import_rules:
+            large_wav_ram_threshold: 4KiB
+          import_rules:
+            rules:
+              - match: "**/assets/ui/override_icon.png.import"
+                kind: 3d_color
+                compress_mode: 2
+                mipmaps: true
+        YAML
+
+      stdout_io = IO::Memory.new
+      stderr_io = IO::Memory.new
+      Geode::CLI.run(["build", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(0)
+
+      bgm_out = File.join(res_dir, "assets", "audio", "sector_theme.wav")
+      sfx_out = File.join(res_dir, "assets", "audio", "shot_loop.wav")
+      premul_out = File.join(res_dir, "assets", "ui", "premul_icon.png")
+      override_out = File.join(res_dir, "assets", "ui", "override_icon.png")
+
+      File.write("#{bgm_out}.import", "[remap]\nimporter=\"wav\"\n\n[params]\nedit/loop_mode=0\ncompress/mode=0\n")
+      File.write("#{sfx_out}.import", "[remap]\nimporter=\"wav\"\n\n[params]\nedit/loop_mode=0\ncompress/mode=0\n")
+      File.write("#{premul_out}.import", "[remap]\nimporter=\"texture\"\n\n[params]\ncompress/mode=2\nprocess/premult_alpha=true\n")
+      File.write("#{override_out}.import", "[remap]\nimporter=\"texture\"\n\n[params]\ncompress/mode=0\nmipmaps/generate=false\n")
+
+      # Enforcing sets edit/loop_mode=2 (Forward), 1 (Disabled for smpl exclusion), process/premult_alpha=false, and user rule wins
+      stdout_io.clear
+      Geode::CLI.run(["imports", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(0)
+
+      File.read("#{bgm_out}.import").should contain("edit/loop_mode=2")
+      File.read("#{bgm_out}.import").should contain("compress/mode=2")
+      File.read("#{sfx_out}.import").should contain("edit/loop_mode=1")
+      File.read("#{premul_out}.import").should contain("process/premult_alpha=false")
+      override_imp = File.read("#{override_out}.import")
+      override_imp.should contain("compress/mode=2")
+      override_imp.should contain("mipmaps/generate=true")
+
+      # Ignoring override_icon under 2d_ui check or checking audio: bgm/sfx pass strict import check cleanly!
+      # Also verify double premult_alpha=true fails strict audit when disk pixels were already premultiplied
+      File.write("#{premul_out}.import", "[remap]\nimporter=\"texture\"\n\n[params]\ncompress/mode=0\ncompress/normal_map=0\ndetect_3d/compress_to=0\nmipmaps/generate=false\nprocess/premult_alpha=true\n")
+      stdout_io.clear
+      code = Geode::CLI.run(["imports", "-m", manifest_path, "--check", "--strict", "--json"], stdout_io, stderr_io)
+      code.should eq(2)
+      rules = JSON.parse(stdout_io.to_s)["diagnostics"].as_a.map(&.["rule"].as_s)
+      rules.should contain("godot4.2d_premult_alpha_mismatch")
+      rules.should_not contain("godot4.loop_disabled")
+      rules.should_not contain("godot4.non_loop_enabled")
+      rules.should_not contain("godot4.uncompressed_large_wav")
     end
   end
 end

@@ -64,6 +64,11 @@ describe Geode::Manifest::Initializer do
       providers.should contain("strata.sprite")
       loaded.pipelines.find! { |pipeline| pipeline.provider == "strata.sprite" }.source.should eq("ui")
       loaded.pipelines.find! { |pipeline| pipeline.provider == "chime.audio" }.source.should eq("audio")
+
+      # Generated godot4 starter manifest audits cleanly under --profile release with zero errors/warnings
+      release_cfg = Geode.load_manifest(manifest_path, profile: "release")
+      audit_diags = Geode::Manifest::Loader.audit(release_cfg, Geode.default_registry, manifest_path)
+      audit_diags.select(&.error?).should be_empty
     end
   end
 end

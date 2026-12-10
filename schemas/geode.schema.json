@@ -315,7 +315,7 @@
         "extends": { "type": ["string", "null"] },
         "provider": {
           "type": ["string", "null"],
-          "enum": ["facet.3d", "luster.pbr", "luster.sky", "chime.audio", "chime.randomizer", "strata.sprite", "strata.atlas", "strata.tileset", "strata.svg", "prism.bake", "prism.atmo", "prism.vol", "prism.lut", "prism.ibl", "prism.shader", "exec", null]
+          "enum": ["facet.3d", "crystalline.geo", "luster.pbr", "luster.sky", "chime.audio", "chime.randomizer", "strata.sprite", "strata.atlas", "strata.tileset", "strata.svg", "prism.bake", "prism.atmo", "prism.vol", "prism.lut", "prism.ibl", "prism.shader", "exec", null]
         },
         "source": { "type": ["string", "null"] },
         "output": { "type": ["string", "null"] },
@@ -370,7 +370,7 @@
         },
         "provider": {
           "type": "string",
-          "enum": ["facet.3d", "luster.pbr", "luster.sky", "chime.audio", "chime.randomizer", "strata.sprite", "strata.atlas", "strata.tileset", "strata.svg", "prism.bake", "prism.atmo", "prism.vol", "prism.lut", "prism.ibl", "prism.shader", "exec"]
+          "enum": ["facet.3d", "crystalline.geo", "luster.pbr", "luster.sky", "chime.audio", "chime.randomizer", "strata.sprite", "strata.atlas", "strata.tileset", "strata.svg", "prism.bake", "prism.atmo", "prism.vol", "prism.lut", "prism.ibl", "prism.shader", "exec"]
         },
         "source": { "type": "string" },
         "output": { "type": "string" },
@@ -421,6 +421,15 @@
             "properties": {
               "options": { "$ref": "#/$defs/facet3dOptions" },
               "budgets": { "$ref": "#/$defs/facet3dBudgets" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "provider": { "const": "crystalline.geo" } } },
+          "then": {
+            "properties": {
+              "options": { "$ref": "#/$defs/crystallineGeoOptions" },
+              "budgets": { "$ref": "#/$defs/crystallineGeoBudgets" }
             }
           }
         },
@@ -644,7 +653,27 @@
           "type": "object",
           "additionalProperties": { "type": "string" }
         },
-        "collider": { "type": "string", "enum": ["convex", "trimesh", "box"] }
+        "collider": { "type": "string", "enum": ["convex", "trimesh", "box"] },
+        "bake_maps": {
+          "oneOf": [
+            { "type": "array", "items": { "type": "string" } },
+            { "type": "string" },
+            { "type": "null" }
+          ]
+        },
+        "bake_size": { "type": "integer", "minimum": 8, "maximum": 8192 },
+        "bake_samples": { "type": "integer", "minimum": 1 },
+        "bake_bias": { "type": ["number", "null"], "minimum": 0 },
+        "bake_distance": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "bake_bleed": { "type": "integer", "minimum": 0 },
+        "bake_pack_orm": { "type": "boolean" },
+        "bake_format": { "type": ["string", "null"], "enum": ["png", "webp", null] },
+        "bake_uv_set": { "type": "integer", "minimum": 0 },
+        "bake_normal_space": { "type": "string", "enum": ["tangent", "world"] },
+        "bake_embed": { "type": ["boolean", "null"] },
+        "bake_output_dir": { "type": ["string", "null"] },
+        "bake_curvature_strength": { "type": "number", "exclusiveMinimum": 0 },
+        "bake_ao_strength": { "type": "number", "minimum": 0, "maximum": 1 }
       }
     },
     "facet3dBudgets": {
@@ -692,6 +721,34 @@
         "max_texel_density": { "type": ["number", "null"] },
         "check_non_manifold": { "type": "boolean" },
         "include_metrics": { "type": "boolean" }
+      }
+    },
+    "crystallineGeoOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "seed": { "type": "integer", "minimum": 0 },
+        "seed_offset": { "type": "integer" },
+        "seed_step": { "type": "integer", "minimum": 1 },
+        "variations": { "type": "integer", "minimum": 1 },
+        "variation_pattern": { "type": "string" },
+        "params": { "type": ["object", "null"] }
+      }
+    },
+    "crystallineGeoBudgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_triangles": { "$ref": "#/$defs/countValue" },
+        "min_triangles": { "$ref": "#/$defs/countValue" },
+        "max_draw_calls": { "type": "integer", "minimum": 0 },
+        "max_file_size": { "$ref": "#/$defs/byteSize" },
+        "require_normals": { "type": "boolean" },
+        "require_uvs": { "type": ["string", "null"] },
+        "check_degenerate_tris": { "type": "boolean" },
+        "check_non_manifold": { "type": "boolean" },
+        "deep": { "type": "boolean" },
+        "strict": { "type": "boolean" }
       }
     },
     "lusterPbrOptions": {

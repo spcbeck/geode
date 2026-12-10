@@ -115,7 +115,7 @@ module Geode
           if WAV_EXTS.includes?(ext)
             byte_size = File.size(path).to_i64
             dur_sec = begin
-              Chime.inspect_file(path).duration_sec
+              ctx.inspect_audio(path).duration_sec
             rescue Chime::Error
               nil
             end

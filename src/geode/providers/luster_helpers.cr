@@ -68,7 +68,7 @@ module Geode
 
         images.each do |path|
           next unless File.file?(path)
-          info = Luster.inspect_file(path)
+          info = ctx.inspect_image(path)
 
           if min_px = min_size
             if info.width < min_px || info.height < min_px

@@ -53,6 +53,57 @@ module Geode
         @cache_dir = File.expand_path(@manifest.cache_dir, @base_dir)
         @cooked_shared_normals = Set(String).new
         @shared_normal_mutex = Mutex.new
+        @image_info_cache = Hash(String, {Int128, Int64, Luster::ImageInfo}).new
+        @audio_info_cache = Hash(String, {Int128, Int64, Chime::AudioInfo}).new
+        @inspection_mutex = Mutex.new
+        @unit_jobs = Hash(String, Int32).new
+        @unit_jobs_mutex = Mutex.new
+      end
+
+      def inspect_image(path : String) : Luster::ImageInfo
+        expanded = File.expand_path(path)
+        if st = File.info?(expanded)
+          mtime_ns = st.modification_time.to_unix_ns
+          fsize = st.size
+          @inspection_mutex.synchronize do
+            if entry = @image_info_cache[expanded]?
+              return entry[2] if entry[0] == mtime_ns && entry[1] == fsize
+            end
+          end
+          info = Luster.inspect_file(expanded)
+          @inspection_mutex.synchronize { @image_info_cache[expanded] = {mtime_ns, fsize, info} }
+          return info
+        end
+        Luster.inspect_file(path)
+      end
+
+      def inspect_audio(path : String) : Chime::AudioInfo
+        expanded = File.expand_path(path)
+        if st = File.info?(expanded)
+          mtime_ns = st.modification_time.to_unix_ns
+          fsize = st.size
+          @inspection_mutex.synchronize do
+            if entry = @audio_info_cache[expanded]?
+              return entry[2] if entry[0] == mtime_ns && entry[1] == fsize
+            end
+          end
+          info = Chime.inspect_file(expanded)
+          @inspection_mutex.synchronize { @audio_info_cache[expanded] = {mtime_ns, fsize, info} }
+          return info
+        end
+        Chime.inspect_file(path)
+      end
+
+      def set_unit_jobs(unit_id : String, inner_jobs : Int32) : Nil
+        @unit_jobs_mutex.synchronize do
+          @unit_jobs[unit_id] = inner_jobs.clamp(1, Math.max(1, @jobs))
+        end
+      end
+
+      def unit_jobs(unit : WorkUnit) : Int32
+        @unit_jobs_mutex.synchronize do
+          (@unit_jobs[unit.id]? || 1).clamp(1, Math.max(1, @jobs))
+        end
       end
 
       def staged_output? : Bool

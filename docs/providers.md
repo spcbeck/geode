@@ -1,6 +1,6 @@
 # Geode Provider Reference
 
-Geode includes sixteen built-in providers covering 3D/glTF, PBR textures, HDR skyboxes, audio, 2D sprites/atlases/tilesets/SVG UI icons, offline procedural/atmosphere/volume/LUT/IBL baking, shader optimization/auditing, and external CLI tools. Unknown `options` or `budgets` keys trigger `manifest.unknown_option` / `manifest.unknown_budget` diagnostics during `geode build` and `geode check` (validated against [`schemas/geode.schema.json`](../schemas/geode.schema.json)).
+Geode includes seventeen built-in providers covering 3D/glTF, procedural 3D geometry, PBR textures, HDR skyboxes, audio, 2D sprites/atlases/tilesets/SVG UI icons, offline procedural/atmosphere/volume/LUT/IBL baking, shader optimization/auditing, and external CLI tools. Unknown `options` or `budgets` keys trigger `manifest.unknown_option` / `manifest.unknown_budget` diagnostics during `geode build` and `geode check` (validated against [`schemas/geode.schema.json`](../schemas/geode.schema.json)).
 
 ---
 
@@ -16,12 +16,26 @@ Geode includes sixteen built-in providers covering 3D/glTF, PBR textures, HDR sk
 * **Mesh simplification & LODs:** `simplify_ratio`, `simplify_error`, `simplify_lock_border`, `lod_tiers`, `lod_error`, `lod_lock_border`, `lod_join`, `lod_preserve_prefixes`, `lod_preserve_globs`, `lod_preserve_markers`, `lod_preserve_materials`, `lod_merge_identical_anims`
 * **Animation:** `merge_identical_anims`, `anim_resample`, `anim_tolerance`
 * **Normalization & colliders:** `normalize`, `normalize_center`, `normalize_ground`, `normalize_scale_to`, `collider`
+* **Surface baking (`facet bake`):** `bake_maps` (`ao`, `curvature`, `thickness`, `bent_normal`, `all`), `bake_size`, `bake_samples`, `bake_bias`, `bake_distance`, `bake_bleed`, `bake_pack_orm`, `bake_format`, `bake_uv_set`, `bake_normal_space`, `bake_embed`, `bake_output_dir`, `bake_curvature_strength`, `bake_ao_strength`
 * **Embedded textures:** `max_texture_size`, `color_max_size`, `normal_max_size`, `orm_max_size`, `emissive_max_size`, `format`, `quality`, `filter`, `pow2`, `lossless`, `lossless_data`, `ktx2_mode`, `renormalize_normals`, `replace_images`
 
 ### `budgets`
 * **Geometry & draw calls:** `max_triangles`, `min_triangles`, `max_draw_calls`, `max_file_size`, `check_degenerate_tris`, `check_non_manifold`, `strict`, `deep`
 * **Textures & UVs:** `max_texture_size`, `require_pow2`, `require_normals`, `require_uvs`, `check_uv_bounds`, `min_uv_utilization`, `max_uv_overlap`, `min_texel_density`, `max_texel_density`, `check_textures`, `check_normal_maps`, `min_texture_std`
 * **Hierarchy, scale & animations:** `require_nodes`, `require_animations`, `no_anim_overlaps`, `forbid_node_prefixes`, `require_node_prefixes`, `target_length`, `length_axis`, `length_tol`
+
+---
+
+## 1b. `crystalline.geo` (Procedural 3D Geometry Synthesis)
+
+* **Default `match`:** `["**/*.cryst.yml", "**/*.cryst.yaml", "**/*.geo.yml", "**/*.geo.yaml"]`
+* **Outputs:** `<stem>.glb` (or variation batch `<stem>_v01.glb` ... `<stem>_vN.glb` when `variations > 1`). Pairs cleanly with `output: cache://<dir>` feeding downstream `facet.3d` (`bake_maps`, `lod_tiers`, `simplify_ratio`) in a multi-wave DAG.
+
+### `options`
+`seed`, `seed_offset`, `seed_step`, `variations`, `variation_pattern` (default `"{stem}_v{index}"`, supports `{stem}`, `{index}`, `{seed}`), `params` (YAML mapping merged onto recipe `params`)
+
+### `budgets`
+`max_triangles`, `min_triangles`, `max_draw_calls`, `max_file_size`, `require_normals`, `require_uvs`, `check_degenerate_tris`, `check_non_manifold`, `deep`, `strict`
 
 ---
 

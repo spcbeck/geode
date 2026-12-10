@@ -90,7 +90,7 @@ module Geode
 
         artifacts = [] of Core::Artifact
         recipes.each do |recipe|
-          res = Prism::Lut::Baker.bake(recipe, output_dir: unit.output_dir, jobs: 1, res_root: ctx.res_root)
+          res = Prism::Lut::Baker.bake(recipe, output_dir: unit.output_dir, jobs: ctx.unit_jobs(unit), res_root: ctx.res_root)
           artifacts << Helpers.build_artifact(res.output_path, name, unit.pipeline.name, ctx, kind: "texture")
           imp_path = "#{res.output_path}.import"
           artifacts << Helpers.build_artifact(imp_path, name, unit.pipeline.name, ctx, kind: "import") if File.file?(imp_path)
@@ -114,7 +114,7 @@ module Geode
         recipes.each do |recipe|
           out_path = File.expand_path(recipe.output_filename, unit.output_dir)
           next unless File.file?(out_path)
-          info = Luster.inspect_file(out_path)
+          info = ctx.inspect_image(out_path)
 
           if limit_sz = max_size
             if info.width > limit_sz || info.height > limit_sz
@@ -149,7 +149,7 @@ module Geode
         recipes.each do |recipe|
           out_path = File.expand_path(recipe.output_filename, unit.output_dir)
           next unless File.file?(out_path)
-          info = Luster.inspect_file(out_path)
+          info = ctx.inspect_image(out_path)
           records << Core::AssetRecord.new(
             path: out_path,
             logical_path: ctx.logical_path(out_path),

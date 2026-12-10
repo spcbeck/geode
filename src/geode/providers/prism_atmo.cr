@@ -95,7 +95,7 @@ module Geode
           recipe,
           output_dir: unit.output_dir,
           include_dir: inc_dir,
-          jobs: 1,
+          jobs: ctx.unit_jobs(unit),
           res_root: ctx.res_root
         )
 
@@ -126,7 +126,7 @@ module Geode
 
         lut_paths.each do |path|
           next unless File.file?(path)
-          info = Luster.inspect_file(path)
+          info = ctx.inspect_image(path)
           # HDR LUTs must remain uncompressed RGBA16F (8 bytes/texel)
           vram = info.width.to_i64 * info.height.to_i64 * 8_i64
           total_vram += vram
@@ -172,7 +172,7 @@ module Geode
           {"multiscatter", unit.meta["multiscatter_path"]},
         ].each do |(role, path)|
           next unless File.file?(path)
-          info = Luster.inspect_file(path)
+          info = ctx.inspect_image(path)
           vram = info.width.to_i64 * info.height.to_i64 * 8_i64
           records << Core::AssetRecord.new(
             path: path,

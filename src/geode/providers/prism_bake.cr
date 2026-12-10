@@ -83,7 +83,7 @@ module Geode
           res = Prism::Bake::Baker.bake(
             recipe,
             output_dir: unit.output_dir,
-            jobs: 1,
+            jobs: ctx.unit_jobs(unit),
             res_root: ctx.res_root
           )
           artifacts << Helpers.build_artifact(res.output_path, name, unit.pipeline.name, ctx, kind: "texture")
@@ -116,7 +116,7 @@ module Geode
           out_path = File.expand_path(recipe.output_filename, unit.output_dir)
           next unless File.file?(out_path)
 
-          info = Luster.inspect_file(out_path)
+          info = ctx.inspect_image(out_path)
           if limit_sz = max_size
             if info.width > limit_sz || info.height > limit_sz
               diagnostics << diag(p.name, out_path, "prism.bake.max_size", "Baked texture #{info.width}x#{info.height} exceeds max_size #{limit_sz}", strict)
@@ -159,7 +159,7 @@ module Geode
           out_path = File.expand_path(recipe.output_filename, unit.output_dir)
           next unless File.file?(out_path)
 
-          info = Luster.inspect_file(out_path)
+          info = ctx.inspect_image(out_path)
           vram_bytes = estimate_recipe_vram(recipe, info, vram_fmt)
           meta = {
             "preset"     => recipe.preset || "custom",

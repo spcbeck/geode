@@ -176,7 +176,6 @@ module Geode
                 pipelines:
                   "*":
                     options:
-                      compress: true
                       strict: true
                 godot:
                   enforce_imports_on_build: true

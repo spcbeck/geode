@@ -4,6 +4,17 @@ All notable changes to `geode` are documented in this file.
 
 ## [Unreleased]
 
+## [0.10.0-rc.1] - 2026-12-10
+
+### Added
+* **`crystalline.geo` Procedural 3D Geometry Provider (`Providers::CrystallineGeo`):** Integrated the `crystalline` procedural geometry synthesizer (`**/*.cryst.yml`, `**/*.cryst.yaml`, `**/*.geo.yml`, `**/*.geo.yaml`) supporting deterministic variation batching (`variations`, `seed_offset`, `seed_step`, `variation_pattern`, `params` overrides), `Facet.check` budgets & `inspect` telemetry, and `cache://` staging pipelines feeding downstream `facet.3d` waves.
+* **Single-Mesh Surface Baking in `facet.3d` (`Providers::Facet3D`):** Wired `Facet::Transforms::Bake` options (`bake_maps`, `bake_size`, `bake_samples`, `bake_bias`, `bake_distance`, `bake_bleed`, `bake_pack_orm`, `bake_format`, `bake_uv_set`, `bake_normal_space`, `bake_embed`, `bake_output_dir`, `bake_curvature_strength`, `bake_ao_strength`) including pre/post-bake optimization ordering and sidecar texture artifact/VRAM tracking.
+* **Schema & Docs (`schemas/geode.schema.json`, `docs/providers.md`, `docs/roadmap.md`):** Documented all seventeen built-in providers and updated JSON Schema validation parity.
+
+### Fixed
+* **Core Context, Units, Executor, Target & Provider Refinements (`BuildContext`, `Units`, `Executor`, `Godot4`, `Web`, `Facet3D`, `Luster*`, `ChimeAudio`, `StrataHelpers`, `Prism*`):** Hardened unit parsing, path resolution, execution flow, and Godot 4 / Web target handling alongside expanded executor and Godot import specs.
+* **Dependencies:** Updated sub-package constraints (`facet ~> 0.6.0`, `luster ~> 0.8.0`, `chime ~> 0.6.0`, `strata ~> 0.6.2`, `prism ~> 0.4.0`, `crystalline ~> 0.1.0`).
+
 ## [0.9.1] - 2026-12-09
 
 ### Fixed
