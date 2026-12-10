@@ -4,6 +4,11 @@ All notable changes to `geode` are documented in this file.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-09
+
+### Fixed
+* Updated `Targets::Godot4` semantic `.import` auditing for `prism.bake` 3D slice-sheet textures to recognize Godot 4's native `importer="3d_texture"` identifier and updated `prism` dependency to `~> 0.1.1`.
+
 ## [0.8.0] - 2026-12-09
 
 ### Added

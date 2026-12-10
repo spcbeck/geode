@@ -118,7 +118,7 @@ describe "Prism providers (prism.bake, prism.atmo, prism.shader)" do
 
       # 3D slice-sheet .import and HDR LUT .import must remain intact after Godot4 post_build
       nebula_imp = File.read(File.join(dir, "assets", "baked", "nebula_volume.png.import"))
-      nebula_imp.should contain("importer=\"texture_3d\"")
+      nebula_imp.should contain("importer=\"3d_texture\"")
       nebula_imp.should contain("slices/horizontal=4")
 
       tr_imp = File.read(File.join(dir, "assets", "atmo", "earth_transmittance.hdr.import"))

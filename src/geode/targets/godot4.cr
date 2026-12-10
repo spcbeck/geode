@@ -990,7 +990,7 @@ module Geode
 
         if is_prism_bake
           imp_content = File.read(import_path)
-          return out_diags if imp_content.includes?("importer=\"texture_3d\"")
+          return out_diags if imp_content.includes?("importer=\"3d_texture\"")
           info = Luster.inspect_file(img_path)
           Luster::Godot::ImportAuditor.audit(img_path, info).each do |issue|
             append_audit_issue(out_diags, issue.path, issue.rule, issue.severity.label, issue.message, strict)

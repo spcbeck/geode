@@ -170,7 +170,7 @@ pipelines:
 
 * **Default `match`:** `["**/*.prism.yml", "**/*.prism.yaml"]`
 * **Outputs:** 2D linear PNG/KTX2 procedural textures or 3D slice-sheet PNGs (`CompressedTexture3D` in Godot 4) generated via `Prism::Bake`.
-* **Godot 4 `.import` handling:** Automatically preserves `texture_3d` and procedural VRAM import settings without being overwritten by `Facet::GodotImports`.
+* **Godot 4 `.import` handling:** Automatically preserves `3d_texture` and procedural VRAM import settings without being overwritten by `Facet::GodotImports`.
 
 ### `options`
 `format`, `bit_depth`, `emit_godot_import`, `scale`, `vram_compress`, `mipmaps`
