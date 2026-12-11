@@ -32,12 +32,12 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake pkg-config libogg-dev libvorbis-dev libmpg123-dev libmp3lame-dev libwebp-dev
+          sudo apt-get install -y build-essential cmake pkg-config libogg-dev libvorbis-dev libopus-dev libmpg123-dev libmp3lame-dev libwebp-dev
 
       - name: Install native dependencies (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install libogg libvorbis mpg123 lame webp pkg-config cmake
+          brew install libogg libvorbis opus mpg123 lame webp pkg-config cmake
           BREW_PREFIX="$(brew --prefix)"
           echo "LIBRARY_PATH=${BREW_PREFIX}/lib:${LIBRARY_PATH:-}" >> "$GITHUB_ENV"
           echo "PKG_CONFIG_PATH=${BREW_PREFIX}/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
