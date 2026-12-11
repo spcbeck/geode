@@ -213,30 +213,47 @@ module Geode
         pipeline_name : String,
         staging_dir : String,
         active_outputs : Set(String),
+        shared_dir : Bool = false,
       ) : Array(String)
         return [] of String unless Dir.exists?(staging_dir)
 
         staging_abs = File.expand_path(staging_dir)
         removed = [] of String
-        subdirs = [] of String
+        unit_prefix = "#{pipeline_name}:"
+        ledger = load_ledger
 
-        collect_staging_entries(staging_abs, subdirs) do |file_abs|
-          next if active_outputs.includes?(file_abs)
-          File.delete(file_abs)
-          removed << file_abs
-        end
+        if shared_dir
+          ledger.units.each do |uid, unit_paths|
+            next unless uid.starts_with?(unit_prefix)
+            unit_paths.each do |raw_path|
+              file_abs = File.expand_path(raw_path)
+              next if active_outputs.includes?(file_abs)
+              next unless file_abs == staging_abs || file_abs.starts_with?(staging_abs + File::SEPARATOR)
+              if File.file?(file_abs)
+                File.delete(file_abs)
+                removed << file_abs
+              end
+            end
+          end
+        else
+          subdirs = [] of String
 
-        subdirs.sort_by! { |dir| -dir.size }.each do |dir|
-          Dir.delete(dir) if Dir.exists?(dir) && Dir.empty?(dir)
-        rescue File::Error
-          # Ignore non-empty or already removed directories
+          collect_staging_entries(staging_abs, subdirs) do |file_abs|
+            next if active_outputs.includes?(file_abs)
+            File.delete(file_abs)
+            removed << file_abs
+          end
+
+          subdirs.sort_by! { |dir| -dir.size }.each do |dir|
+            Dir.delete(dir) if Dir.exists?(dir) && Dir.empty?(dir)
+          rescue File::Error
+            # Ignore non-empty or already removed directories
+          end
         end
 
         return removed if removed.empty?
 
         removed_set = removed.to_set
-        unit_prefix = "#{pipeline_name}:"
-        ledger = load_ledger
         ledger.tracked_files.reject! { |path| removed_set.includes?(path) }
         ledger.units.keys.each do |unit_id|
           next unless unit_id.starts_with?(unit_prefix)
@@ -341,7 +358,8 @@ module Geode
           unless dry_run || stale.empty?
             ledger = load_ledger
             ledger.tracked_files.reject! { |path| stale_set.includes?(path) || !File.file?(path) }
-            ledger.units.each do |unit_id, paths|
+            ledger.units.keys.each do |unit_id|
+              paths = ledger.units[unit_id]
               remaining = paths.reject { |path| stale_set.includes?(path) }
               if remaining.empty?
                 ledger.units.delete(unit_id)
@@ -371,7 +389,9 @@ module Geode
       private def resolve_artifact_dest(artifact : Core::Artifact, ctx : Core::BuildContext?) : String
         return artifact.path unless ctx
         lpath = artifact.logical_path
-        if lpath.starts_with?("res://")
+        if lpath.starts_with?("cache://")
+          File.expand_path(lpath.lchop("cache://"), ctx.cache_dir)
+        elsif lpath.starts_with?("res://")
           File.expand_path(lpath.lchop("res://"), ctx.res_root)
         elsif !Path[lpath].absolute?
           File.expand_path(lpath, ctx.res_root)

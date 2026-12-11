@@ -732,6 +732,8 @@
         "seed_step": { "type": "integer", "minimum": 1 },
         "variations": { "type": "integer", "minimum": 1 },
         "variation_pattern": { "type": "string" },
+        "emit_uv2": { "type": "boolean" },
+        "uv2_margin": { "type": "number", "minimum": 0, "exclusiveMaximum": 0.25 },
         "params": { "type": ["object", "null"] }
       }
     },

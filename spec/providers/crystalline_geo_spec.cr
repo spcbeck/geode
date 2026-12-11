@@ -200,7 +200,8 @@ describe Geode::Providers::CrystallineGeo do
             output: models/baked
             options:
               weld: true
-              bake_maps: [ao]
+              bake_maps: [ao, curvature]
+              bake_uv_set: 1
               bake_size: 32
               bake_samples: 4
               bake_bleed: 2

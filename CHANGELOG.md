@@ -4,6 +4,17 @@ All notable changes to `geode` are documented in this file.
 
 ## [Unreleased]
 
+## [0.10.0-rc.2] - 2026-12-10
+
+### Added
+* **`crystalline.geo` UV2 baking controls (`Providers::CrystallineGeo`):** Added `emit_uv2` and `uv2_margin` options (backed by `crystalline ~> 0.2.0` `TEXCOORD_1` atlas packing) along with JSON Schema and docs updates, `variation_pattern` validation, and string-key parameter checks.
+
+### Fixed
+* **Cache & staging paths (`BuildContext`, `Cache`, `Executor`):** Fixed `cache://` logical path emission and restoration, redirected staged `--output-root` absolute paths for legacy imports, prevented staging prunes during staged builds or shared staging directories, synchronized shared normal-map cache restores, and re-hashed artifacts modified by `post_hooks`.
+* **Watcher & staleness (`Watcher`, `Helpers`, `CLI`):** Deferred dependent waves on initial watch builds, watched `godot.import_config` and `imports.*` manifests for reload, ran `--clean-stale` after rebuilds, skipped symlinks in directory walks, and preserved ledger-recorded paths on `ProviderError` during `clean --stale`.
+* **Targets & audits (`Web`, `Godot4`, `Checker`, `UnusedAuditor`):** Scoped web stale-output checks to `--only` and content-hashed siblings, rescued `Prism::Error` during shader checks, partitioned per-pipeline `chime.audio` `loop_globs`/`non_loop_globs` in Godot 4 import enforcement, skipped `output: .` in auto `2d_ui`/`ignore` rules, added `.cs` to unused-reference scanning, and enforced `.godot/imported/` path containment during pruning.
+* **Ecosystem dependency bumps:** Updated `luster` (`~> 0.8.1`), `chime` (`~> 0.6.1`), and `crystalline` (`~> 0.2.0`).
+
 ## [0.10.0-rc.1] - 2026-12-10
 
 ### Added

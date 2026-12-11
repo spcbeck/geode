@@ -718,7 +718,12 @@ module Geode
             begin
               units.concat(registry.fetch(pipeline.provider).discover(pipeline, ctx))
             rescue ProviderError
-              # Dependent pipeline output directory has not been cooked yet.
+              # Preserve recorded outputs when upstream staging directory is absent.
+              prefix = "#{pipeline.name}:"
+              ledger.units.each do |uid, rec_paths|
+                next unless uid.starts_with?(prefix)
+                rec_paths.each { |rec_path| active_outputs << File.expand_path(rec_path) }
+              end
             end
           end
         end

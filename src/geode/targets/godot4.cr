@@ -317,22 +317,8 @@ module Geode
                                collect_audio_import_files(ctx.res_root, ctx, effective_cfg)
                              end
         audio_opts = build_audio_enforcer_options(ctx, dry_run: dry_run, check_only: check_only)
-        audio_report = if audio_import_paths.empty?
-                         Chime::Godot::ImportEnforcer::Report.new(
-                           total_files: 0,
-                           modified_files: 0,
-                           compliant_files: 0,
-                           missing_asset_files: 0,
-                           modified_paths: [] of String,
-                           missing_asset_paths: [] of String,
-                           duration_ms: 0.0,
-                           passed: true
-                         )
-                       else
-                         Chime::Godot::ImportEnforcer.run(audio_import_paths, audio_opts)
-                       end
+        audio_report, audio_modified_set = run_audio_import_enforcer(audio_import_paths, ctx, audio_opts, dry_run: dry_run, check_only: check_only)
 
-        audio_modified_set = audio_report.modified_paths.map { |path| File.expand_path(path) }.to_set
         loop_glob_modified, loop_glob_compliant_delta = enforce_audio_loop_globs(
           audio_import_paths,
           ctx,
@@ -662,6 +648,130 @@ module Geode
         {extra_modified, compliant_delta}
       end
 
+      private def run_audio_import_enforcer(
+        audio_import_paths : Array(String),
+        ctx : Core::BuildContext,
+        base_opts : Chime::Godot::ImportEnforcer::Options,
+        dry_run : Bool,
+        check_only : Bool,
+      ) : {Chime::Godot::ImportEnforcer::Report, Set(String)}
+        if audio_import_paths.empty?
+          empty = Chime::Godot::ImportEnforcer::Report.new(
+            total_files: 0,
+            modified_files: 0,
+            compliant_files: 0,
+            missing_asset_files: 0,
+            modified_paths: [] of String,
+            missing_asset_paths: [] of String,
+            duration_ms: 0.0,
+            passed: true
+          )
+          return {empty, Set(String).new}
+        end
+
+        pipe_groups = Hash(Manifest::PipelineEntry, Array(String)).new { |hash, key| hash[key] = [] of String }
+        global_paths = [] of String
+
+        audio_import_paths.each do |imp_path|
+          asset_path = File.expand_path(imp_path.rchop(".import"))
+          owner = nil
+          ctx.manifest.pipelines.each do |pipeline|
+            next unless pipeline.provider == "chime.audio"
+            next unless pipeline.budgets.has_key?("loop_globs") || pipeline.budgets.has_key?("non_loop_globs")
+            out_dir = File.expand_path(ctx.resolve_output(pipeline.output))
+            if asset_path == out_dir || asset_path.starts_with?(out_dir + File::SEPARATOR)
+              owner = pipeline
+            end
+          end
+
+          if matched_pipe = owner
+            pipe_groups[matched_pipe] << imp_path
+          else
+            global_paths << imp_path
+          end
+        end
+
+        if pipe_groups.empty?
+          rep = Chime::Godot::ImportEnforcer.run(global_paths, base_opts)
+          return {rep, rep.modified_paths.map { |path| File.expand_path(path) }.to_set}
+        end
+
+        sub_reports = [] of Chime::Godot::ImportEnforcer::Report
+        unless global_paths.empty?
+          sub_reports << Chime::Godot::ImportEnforcer.run(global_paths, base_opts)
+        end
+
+        global_rules = ctx.manifest.godot.try(&.audio_import_rules)
+        pipe_groups.each do |pipeline, paths|
+          out_dir = File.expand_path(ctx.resolve_output(pipeline.output))
+          rel_out = Providers::Helpers.relative_posix(out_dir, ctx.res_root)
+          pipe_loops = pipeline.budget_string_array("loop_globs") || global_rules.try(&.loop_globs)
+          pipe_non_loops = pipeline.budget_string_array("non_loop_globs") || global_rules.try(&.non_loop_globs)
+
+          pipe_opts = Chime::Godot::ImportEnforcer::Options.new(
+            dry_run: dry_run,
+            check: check_only,
+            large_wav_ram_threshold: base_opts.large_wav_ram_threshold,
+            large_wav_compress_mode: base_opts.large_wav_compress_mode,
+            small_wav_compress_mode: base_opts.small_wav_compress_mode,
+            enforce_non_loop_off: base_opts.enforce_non_loop_off?,
+            disable_godot_dsp: base_opts.disable_godot_dsp?,
+            sync_wav_loop_markers: base_opts.sync_wav_loop_markers?,
+            loop_globs: expand_pipeline_audio_globs(pipe_loops, rel_out),
+            non_loop_globs: expand_pipeline_audio_globs(pipe_non_loops, rel_out),
+            base_dir: out_dir,
+            jobs: ctx.jobs
+          )
+          sub_reports << Chime::Godot::ImportEnforcer.run(paths, pipe_opts)
+        end
+
+        mod_paths = [] of String
+        miss_paths = [] of String
+        total = 0
+        modified = 0
+        compliant = 0
+        missing = 0
+        duration = 0.0
+        passed = true
+        sub_reports.each do |rep|
+          total += rep.total_files
+          modified += rep.modified_files
+          compliant += rep.compliant_files
+          missing += rep.missing_asset_files
+          duration += rep.duration_ms
+          passed = false unless rep.passed?
+          mod_paths.concat(rep.modified_paths)
+          miss_paths.concat(rep.missing_asset_paths)
+        end
+
+        merged = Chime::Godot::ImportEnforcer::Report.new(
+          total_files: total,
+          modified_files: modified,
+          compliant_files: compliant,
+          missing_asset_files: missing,
+          modified_paths: mod_paths,
+          missing_asset_paths: miss_paths,
+          duration_ms: duration,
+          passed: passed
+        )
+        {merged, mod_paths.map { |path| File.expand_path(path) }.to_set}
+      end
+
+      private def expand_pipeline_audio_globs(globs : Array(String)?, rel_out : String) : Array(String)?
+        return unless globs
+        prefix = (rel_out.empty? || rel_out == "." || rel_out.starts_with?("..")) ? nil : "#{rel_out.strip('/')}/"
+        expanded = [] of String
+        globs.each do |pat|
+          expanded << pat
+          if pref = prefix
+            stripped = pat.lchop('/')
+            expanded << stripped.lchop(pref) if stripped.starts_with?(pref)
+          end
+        end
+        expanded.uniq!
+        expanded
+      end
+
       private def update_ini_params_section(content : String, targets : Hash(String, String)) : {String, Bool}
         lines = content.split('\n', remove_empty: false)
         has_trailing_nl = content.ends_with?('\n')
@@ -777,9 +887,9 @@ module Geode
           next if pipeline.staging?
           out_abs = File.expand_path(ctx.resolve_output(pipeline.output))
           rel = Providers::Helpers.relative_posix(out_abs, ctx.res_root)
-          next if rel.starts_with?("..")
+          next if rel.empty? || rel == "." || rel.starts_with?("..")
 
-          pattern = (rel.empty? || rel == ".") ? "/**/*.import" : "/#{rel.strip('/')}/**/*.import"
+          pattern = "/#{rel.strip('/')}/**/*.import"
           premult = pipeline.option_bool("premultiply_alpha") == true
           if by_pattern.has_key?(pattern)
             by_pattern[pattern] = by_pattern[pattern] || premult
@@ -818,9 +928,9 @@ module Geode
           next if pipeline.staging?
           out_abs = File.expand_path(ctx.resolve_output(pipeline.output))
           rel = Providers::Helpers.relative_posix(out_abs, ctx.res_root)
-          next if rel.starts_with?("..")
+          next if rel.empty? || rel == "." || rel.starts_with?("..")
 
-          pattern = (rel.empty? || rel == ".") ? "/**/*.import" : "/#{rel.strip('/')}/**/*.import"
+          pattern = "/#{rel.strip('/')}/**/*.import"
           unless seen.includes?(pattern)
             seen << pattern
             patterns << pattern

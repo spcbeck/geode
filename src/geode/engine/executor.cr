@@ -174,10 +174,11 @@ module Geode
           wave.pipelines.each do |pipeline|
             arts = by_pipeline[pipeline.name]? || [] of Core::Artifact
             next if failed_pipelines.includes?(pipeline.name)
-            if pipeline.output.starts_with?("cache://")
+            if pipeline.output.starts_with?("cache://") && !ctx.staged_output?
               staging_dir = File.expand_path(ctx.resolve_output(pipeline.output))
+              shared_dir = shared_staging_dir?(pipeline, staging_dir, ctx)
               active_set = arts.map { |art| File.expand_path(art.path) }.to_set
-              cache.prune_pipeline_staging(pipeline.name, staging_dir, active_set)
+              cache.prune_pipeline_staging(pipeline.name, staging_dir, active_set, shared_dir: shared_dir)
             end
             pipeline_hashes[pipeline.name] = hash_pipeline_artifacts(arts)
           end
@@ -345,7 +346,22 @@ module Geode
         key = cache.compute_key(unit, provider, ctx, upstream_hashes)
 
         unless ctx.force?
-          if restored = cache.restore_if_valid(key, ctx)
+          restored = if unit.provider_name == "luster.pbr"
+                       ctx.shared_normal_mutex.synchronize do
+                         res = cache.restore_if_valid(key, ctx)
+                         if res
+                           res.each do |art|
+                             if File.basename(art.path, File.extname(art.path)) == "normal"
+                               ctx.cooked_shared_normals << art.path
+                             end
+                           end
+                         end
+                         res
+                       end
+                     else
+                       cache.restore_if_valid(key, ctx)
+                     end
+          if restored
             return Core::CookOutcome.new(unit_id: unit.id, artifacts: restored, cached: true)
           end
         end
@@ -360,6 +376,28 @@ module Geode
 
         unless unit.pipeline.post_hooks.empty?
           Providers::Helpers.run_shell_hooks(unit.pipeline.post_hooks, vars, "post_hook(#{unit.id})")
+          refreshed_artifacts = outcome.artifacts.map do |art|
+            if File.file?(art.path)
+              Core::Artifact.new(
+                path: art.path,
+                logical_path: art.logical_path,
+                provider: art.provider,
+                pipeline: art.pipeline,
+                sha256: CacheStore.hash_file(art.path),
+                byte_size: File.size(art.path).to_i64,
+                kind: art.kind
+              )
+            else
+              art
+            end
+          end
+          outcome = Core::CookOutcome.new(
+            unit_id: outcome.unit_id,
+            artifacts: refreshed_artifacts,
+            warnings: outcome.warnings,
+            cached: outcome.cached?,
+            duration_ms: outcome.duration_ms
+          )
         end
 
         cache.store(key, unit.id, outcome.artifacts)
@@ -369,6 +407,22 @@ module Geode
           cache.store(post_key, unit.id, outcome.artifacts) if post_key != key
         end
         outcome
+      end
+
+      private def self.shared_staging_dir?(
+        target_pipeline : Manifest::PipelineEntry,
+        staging_dir : String,
+        ctx : Core::BuildContext,
+      ) : Bool
+        prefix = staging_dir + File::SEPARATOR
+        ctx.manifest.pipelines.any? do |other|
+          next false if other.name == target_pipeline.name
+          next false unless other.output.starts_with?("cache://")
+          other_dir = File.expand_path(ctx.resolve_output(other.output))
+          other_dir == staging_dir ||
+            other_dir.starts_with?(prefix) ||
+            staging_dir.starts_with?(other_dir + File::SEPARATOR)
+        end
       end
 
       private def self.log_progress(io : IO?, mutex : Mutex, message : String) : Nil

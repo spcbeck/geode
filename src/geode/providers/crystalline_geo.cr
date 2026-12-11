@@ -13,6 +13,8 @@ module Geode
         "seed_step",
         "variations",
         "variation_pattern",
+        "emit_uv2",
+        "uv2_margin",
         "params",
       }
 
@@ -89,6 +91,7 @@ module Geode
 
         artifacts = [] of Core::Artifact
         plan.each do |entry|
+          Helpers.ensure_dir(File.dirname(entry.output_path))
           doc = Crystalline.generate(entry.recipe)
           Crystalline::GlbWriter.write(doc, entry.output_path)
           artifacts << Helpers.build_artifact(entry.output_path, name, unit.pipeline.name, ctx, kind: "mesh")
@@ -195,7 +198,15 @@ module Geode
 
         stem = resolve_output_stem(base_recipe, recipe_path)
         pattern = pipeline.option_string("variation_pattern") || "{stem}_v{index}"
+        emit_uv2_opt = pipeline.option_bool("emit_uv2")
+        uv2_margin_opt = pipeline.option_float("uv2_margin")
+        if uv2_margin_opt && (uv2_margin_opt < 0.0 || uv2_margin_opt >= 0.25)
+          raise ConfigError.new("Pipeline '#{pipeline.name}' options.uv2_margin must be in [0.0, 0.25) (got #{uv2_margin_opt})")
+        end
+
+        unit_out_abs = File.expand_path(unit_out_dir)
         width = variations >= 100 ? 3 : 2
+        seen_paths = Set(String).new
 
         entries = [] of PlannedVariation
         variations.times do |idx|
@@ -203,7 +214,9 @@ module Geode
           var_recipe = base_recipe.with_overrides(
             seed_override: var_seed,
             param_overrides: param_overrides,
-            variations_override: 1
+            variations_override: 1,
+            emit_uv2_override: emit_uv2_opt,
+            uv2_margin_override: uv2_margin_opt
           )
           filename = if variations == 1
                        "#{stem}.glb"
@@ -215,9 +228,18 @@ module Geode
                          .gsub("{seed}", var_seed.to_s)
                        rendered.downcase.ends_with?(".glb") ? rendered : "#{rendered}.glb"
                      end
+          out_path = File.expand_path(filename, unit_out_abs)
+          unless out_path.starts_with?(unit_out_abs + File::SEPARATOR)
+            raise ConfigError.new("Pipeline '#{pipeline.name}' resolved output path '#{out_path}' escapes output directory '#{unit_out_abs}'")
+          end
+          if seen_paths.includes?(out_path)
+            raise ConfigError.new("Pipeline '#{pipeline.name}' variation_pattern '#{pattern}' produced colliding output '#{out_path}'; include {index} or {seed}")
+          end
+          seen_paths << out_path
+
           entries << PlannedVariation.new(
             recipe: var_recipe,
-            output_path: File.expand_path(filename, unit_out_dir),
+            output_path: out_path,
             seed: var_seed
           )
         end
@@ -241,7 +263,8 @@ module Geode
         raw_map = raw_opt.as_h? || raise ConfigError.new("Pipeline '#{pipeline.name}' options.params must be a YAML mapping")
         overrides = {} of String => YAML::Any
         raw_map.each do |key_any, val_any|
-          overrides[key_any.as_s] = val_any
+          key_str = key_any.as_s? || raise ConfigError.new("Pipeline '#{pipeline.name}' options.params keys must be strings")
+          overrides[key_str] = val_any
         end
         overrides
       end

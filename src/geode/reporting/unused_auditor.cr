@@ -55,7 +55,7 @@ module Geode
     # to detect (and optionally prune) stale or unreferenced Godot-extracted GLB textures.
     module UnusedAuditor
       SKIP_DIRS       = Targets::Godot4::SKIP_DIRS
-      REF_EXTS        = {".tscn", ".tres", ".gd", ".json", ".gdshader", ".cfg", ".godot"}
+      REF_EXTS        = {".tscn", ".tres", ".gd", ".cs", ".json", ".gdshader", ".cfg", ".godot"}
       REF_IMPORT_EXTS = {".glb.import", ".gltf.import"}
       RES_URI_REGEX   = /res:\/\/[^"'\s,\)\]\>]+/
       UID_URI_REGEX   = /uid:\/\/[A-Za-z0-9_-]+/
@@ -304,9 +304,11 @@ module Geode
             end
           end
 
+          imported_root = File.expand_path(File.join(res_root, ".godot", "imported"))
           candidate_imported.each do |rel|
             next if still_referenced.includes?(rel)
             full = File.expand_path(rel, res_root)
+            next unless full.starts_with?(imported_root + File::SEPARATOR)
             if File.file?(full)
               freed += File.size(full).to_i64
               if File.delete?(full)

@@ -240,6 +240,7 @@ module Geode
         Dir.children(dir).sort!.each do |entry|
           next if SKIP_DIRS.includes?(entry)
           full = File.join(dir, entry)
+          next if File.symlink?(full)
           if File.directory?(full)
             walk_files(full, root, out_files, match_globs, exclude_globs)
           elsif File.file?(full)

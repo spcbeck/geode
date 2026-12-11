@@ -124,7 +124,7 @@ module Geode
 
           if options.initial_build?
             begin
-              plan = Planner.plan(ctx, registry)
+              plan = Planner.plan(ctx, registry, defer_dependent_waves: true)
               report = Executor.run(plan, ctx, registry, target, cache, progress_io: progress_io)
               cooked_units += report.cooked_units
               cached_units += report.cached_units
@@ -177,7 +177,8 @@ module Geode
             prev_snapshot = cur_snapshot
 
             begin
-              manifest_changed = changed.includes?(expanded_manifest)
+              config_paths = watched_config_paths(expanded_manifest, config, ctx)
+              manifest_changed = changed.any? { |path| config_paths.includes?(File.expand_path(path)) }
               rebuild_only = only
 
               if manifest_changed
@@ -189,17 +190,6 @@ module Geode
                 affected = affected_pipelines(config, ctx, changed, only)
                 next if affected.empty? && removed_paths.empty?
                 rebuild_only = affected
-              end
-
-              if options.clean_stale? && !removed_paths.empty?
-                cleaned = clean_stale_outputs(config, expanded_manifest, profile, jobs, registry, cache)
-                if !cleaned.stale_files_removed.empty?
-                  stale_files_removed += cleaned.stale_files_removed.size
-                  unless quiet
-                    stdout.puts "[watch] Pruned #{cleaned.stale_files_removed.size} stale output(s)"
-                    stdout.flush
-                  end
-                end
               end
 
               unless rebuild_only.try(&.empty?)
@@ -218,6 +208,17 @@ module Geode
                 if options.keep_going? && report.failed_units > 0
                   report.failures.each { |fail| stderr.puts "[watch] Unit failed (#{fail.unit_id}): #{fail.message}" }
                   stderr.flush
+                end
+              end
+
+              if options.clean_stale? && !removed_paths.empty?
+                cleaned = clean_stale_outputs(config, expanded_manifest, profile, jobs, registry, cache)
+                if !cleaned.stale_files_removed.empty?
+                  stale_files_removed += cleaned.stale_files_removed.size
+                  unless quiet
+                    stdout.puts "[watch] Pruned #{cleaned.stale_files_removed.size} stale output(s)"
+                    stdout.flush
+                  end
                 end
               end
             rescue ex : Error | File::Error
@@ -420,10 +421,29 @@ module Geode
         snap
       end
 
+      private def self.watched_config_paths(
+        manifest_path : String,
+        config : Manifest::Config,
+        ctx : Core::BuildContext,
+      ) : Set(String)
+        paths = Set(String).new
+        paths << File.expand_path(manifest_path)
+        if cfg_path = config.godot.try(&.import_config)
+          paths << File.expand_path(cfg_path, ctx.base_dir)
+        end
+        if imports = config.imports
+          (imports.luster_manifests + imports.chime_manifests + imports.facet_pipelines + imports.facet_budgets).each do |rel|
+            paths << File.expand_path(rel, ctx.base_dir)
+          end
+        end
+        paths
+      end
+
       private def self.walk_source_stamps(dir : String, snap : Hash(String, FileStamp)) : Nil
         Dir.children(dir).each do |entry|
           next if Providers::Helpers::SKIP_DIRS.includes?(entry)
           full = File.join(dir, entry)
+          next if File.symlink?(full)
           if File.directory?(full)
             walk_source_stamps(full, snap)
           elsif File.file?(full)

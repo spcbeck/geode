@@ -380,6 +380,8 @@ module Geode
         dup_img_groups = 0
         dup_mesh_groups = 0
 
+        web_hashed = ctx.manifest.target == "web" && ctx.manifest.web.try(&.content_hash_filenames) == true
+
         unless glb_paths.empty? && tex_dirs.empty?
           report = Facet.audit_dups(
             paths: glb_paths,
@@ -390,7 +392,7 @@ module Geode
           )
 
           report.image_groups.each do |grp|
-            next if lod_sibling_only_group?(grp.occurrences.map(&.file))
+            next if lod_sibling_only_group?(grp.occurrences.map(&.file), web_hashed: web_hashed)
             dup_img_groups += 1
             locs = grp.occurrences.map { |occ| ctx.logical_path(occ.file) }.uniq!.join(", ")
             kind_label = use_pixel_hash ? "Duplicate image pixels" : "Duplicate image (#{Formatters.format_bytes(grp.byte_size)})"
@@ -404,7 +406,7 @@ module Geode
             )
           end
 
-          dup_mesh_groups = append_mesh_dup_diagnostics(report.mesh_groups, ctx, diagnostics)
+          dup_mesh_groups = append_mesh_dup_diagnostics(report.mesh_groups, ctx, diagnostics, web_hashed: web_hashed)
         end
 
         dup_audio_groups = check_duplicate_audio(snapshot, ctx, min_dup_bytes, diagnostics)
@@ -417,10 +419,11 @@ module Geode
         mesh_groups : Array(Facet::AuditDups::MeshDupGroup),
         ctx : Core::BuildContext,
         diagnostics : Array(Core::Diagnostic),
+        web_hashed : Bool = false,
       ) : Int32
         count = 0
         mesh_groups.each do |grp|
-          next if lod_sibling_only_group?(grp.occurrences.map(&.file))
+          next if lod_sibling_only_group?(grp.occurrences.map(&.file), web_hashed: web_hashed)
           count += 1
           locs = grp.occurrences.map { |occ| ctx.logical_path(occ.file) }.uniq!.join(", ")
           diagnostics << Core::Diagnostic.new(
@@ -435,18 +438,22 @@ module Geode
         count
       end
 
-      private def self.lod_sibling_only_group?(files : Array(String)) : Bool
-        canonical_keys = files.map { |file| canonical_dup_asset_key(file) }.uniq!
+      private def self.lod_sibling_only_group?(files : Array(String), web_hashed : Bool = false) : Bool
+        canonical_keys = files.map { |file| canonical_dup_asset_key(file, web_hashed: web_hashed) }.uniq!
         canonical_keys.size <= 1
       end
 
-      private def self.canonical_dup_asset_key(path : String) : String
+      private def self.canonical_dup_asset_key(path : String, web_hashed : Bool = false) : String
         expanded = File.expand_path(path)
         ext = File.extname(expanded)
-        return expanded unless ext.downcase.in?(".glb", ".gltf")
         dir = File.dirname(expanded)
-        stem = File.basename(expanded, ext).sub(/_lod\d+\z/, "")
-        File.join(dir, "#{stem}#{ext}")
+        stem = File.basename(expanded, ext)
+        stem = stem.sub(/\.[0-9a-f]{8}\z/, "") if web_hashed
+        if ext.downcase.in?(".glb", ".gltf")
+          stem = stem.sub(/_lod\d+\z/, "")
+          return File.join(dir, "#{stem}#{ext}")
+        end
+        web_hashed ? File.join(dir, "#{stem}#{ext}") : expanded
       end
 
       private def self.check_duplicate_audio(
@@ -537,6 +544,8 @@ module Geode
             )
           end
         end
+      rescue ex : Prism::Error
+        raise ProviderError.new("Shader duplicate helper audit failed: #{ex.message}")
       end
 
       private def self.check_shader_godot_compile(
@@ -577,6 +586,8 @@ module Geode
             )
           end
         end
+      rescue ex : Prism::Error
+        raise ProviderError.new("Headless Godot shader validation failed: #{ex.message}")
       end
 
       private def self.same_stem_sibling_audio_group?(paths : Array(String)) : Bool

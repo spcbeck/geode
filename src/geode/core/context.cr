@@ -131,6 +131,11 @@ module Geode
           return resolve_source(pipeline.source)
         end
 
+        if !pipeline.depends_on.empty? && staged_output?
+          out_cand = resolve_output(pipeline.source)
+          return out_cand if File.exists?(out_cand)
+        end
+
         src_cand = resolve_source(pipeline.source)
         return src_cand if File.exists?(src_cand)
 
@@ -145,12 +150,23 @@ module Geode
       # Resolves a pipeline `output` path relative to `res_root` (or `cache_dir` when prefixed with `cache://`).
       def resolve_output(path : String) : String
         return File.expand_path(path.lchop("cache://"), @cache_dir) if path.starts_with?("cache://")
+        if Path[path].absolute? && staged_output?
+          rel = Path[File.expand_path(path)].relative_to(@origin_res_root).to_s.gsub('\\', '/')
+          if !rel.starts_with?("..") && !Path[rel].absolute?
+            return (rel.empty? || rel == ".") ? @res_root : File.expand_path(rel, @res_root)
+          end
+        end
         File.expand_path(path, @res_root)
       end
 
-      # Maps an absolute filesystem path to a target-logical path (e.g. `res://...` for Godot 4).
+      # Maps an absolute filesystem path to a target-logical path (`cache://...`, `res://...`, or relative path).
       def logical_path(abs_path : String) : String
         expanded = File.expand_path(abs_path)
+        rel_cache = Path[expanded].relative_to(@cache_dir).to_s.gsub('\\', '/')
+        if !rel_cache.starts_with?("..") && !Path[rel_cache].absolute? && !rel_cache.empty? && rel_cache != "."
+          return "cache://#{rel_cache}"
+        end
+
         rel = Path[expanded].relative_to(@res_root).to_s.gsub('\\', '/')
         return expanded if rel.starts_with?("..") || Path[rel].absolute?
 

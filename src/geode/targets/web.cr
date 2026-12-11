@@ -377,15 +377,46 @@ module Geode
         cache_abs = File.expand_path(ctx.cache_dir)
         flagged = Set(String).new
 
-        cache.find_stale_outputs(active_outputs).each do |stale_path|
-          expanded = File.expand_path(stale_path)
-          next if expanded.starts_with?(cache_abs + File::SEPARATOR)
-          flagged << expanded
+        if ctx.manifest.web.try(&.content_hash_filenames) == true
+          hashed_siblings = Set(String).new
+          active_outputs.each do |act_p|
+            next unless File.file?(act_p)
+            dir = File.dirname(act_p)
+            ext = File.extname(act_p)
+            stem = File.basename(act_p, ext)
+            Dir.glob(File.join(dir, "#{stem}.*#{ext}")).each do |cand|
+              cand_abs = File.expand_path(cand)
+              next unless HASHED_FILENAME_REGEX.matches?(File.basename(cand_abs, ext))
+              hashed_siblings << cand_abs
+            end
+          end
+          active_outputs.concat(hashed_siblings)
+        end
+
+        only = ctx.only
+        unless ctx.staged_output?
+          selected_tracked = if sel = only
+                               allowed = Set(String).new
+                               sel.each do |pipe_name|
+                                 prefix = "#{pipe_name}:"
+                                 ledger.units.each do |uid, paths|
+                                   next unless uid.starts_with?(prefix)
+                                   paths.each { |rec_p| allowed << File.expand_path(rec_p) }
+                                 end
+                               end
+                               cache.find_stale_outputs(active_outputs).select { |stale_p| allowed.includes?(File.expand_path(stale_p)) }
+                             else
+                               cache.find_stale_outputs(active_outputs)
+                             end
+          selected_tracked.each do |stale_path|
+            expanded = File.expand_path(stale_path)
+            next if expanded.starts_with?(cache_abs + File::SEPARATOR)
+            flagged << expanded
+          end
         end
 
         base_abs = File.expand_path(ctx.base_dir)
         res_abs = File.expand_path(ctx.res_root)
-        only = ctx.only
 
         ctx.manifest.pipelines.each do |pipeline|
           next if pipeline.staging?

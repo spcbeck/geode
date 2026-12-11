@@ -32,7 +32,7 @@ Geode includes seventeen built-in providers covering 3D/glTF, procedural 3D geom
 * **Outputs:** `<stem>.glb` (or variation batch `<stem>_v01.glb` ... `<stem>_vN.glb` when `variations > 1`). Pairs cleanly with `output: cache://<dir>` feeding downstream `facet.3d` (`bake_maps`, `lod_tiers`, `simplify_ratio`) in a multi-wave DAG.
 
 ### `options`
-`seed`, `seed_offset`, `seed_step`, `variations`, `variation_pattern` (default `"{stem}_v{index}"`, supports `{stem}`, `{index}`, `{seed}`), `params` (YAML mapping merged onto recipe `params`)
+`seed`, `seed_offset`, `seed_step`, `variations`, `variation_pattern` (default `"{stem}_v{index}"`, supports `{stem}`, `{index}`, `{seed}`), `emit_uv2`, `uv2_margin`, `params` (YAML mapping merged onto recipe `params`)
 
 ### `budgets`
 `max_triangles`, `min_triangles`, `max_draw_calls`, `max_file_size`, `require_normals`, `require_uvs`, `check_degenerate_tris`, `check_non_manifold`, `deep`, `strict`
