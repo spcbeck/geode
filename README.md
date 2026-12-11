@@ -305,6 +305,7 @@ puts "Cooked #{report.cooked_units}, cached #{report.cached_units}"
 
 - [Manifest Reference](docs/manifest.md) — templates, tags/groups, profile override precedence, hooks, project/tag budgets, Godot/Web config, legacy imports, and CoW staging
 - [Provider Reference](docs/providers.md) — options, budgets, and Godot 4 `.import` rules for all 17 built-in providers
+- [Experimental Recipes](docs/recipes/README.md) — ready-to-copy `exec` DAG snippets for NVIDIA NTC, Khronos Slang, and IAMF 2.0
 - [CI Asset-Gating Guide](docs/ci-guide.md) — GitHub Actions workflow, `.geode-cache/` caching, and `geode diff` PR regression gates
 - [Manifest JSON Schema](schemas/geode.schema.json) — Draft 2020-12 schema for `geode.yml` validation and editor autocomplete
 - [Changelog](CHANGELOG.md) — release history and unreleased changes
