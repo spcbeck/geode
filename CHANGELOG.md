@@ -4,6 +4,9 @@ All notable changes to `geode` are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+* **GLB texture sync stat cache (`Targets::Godot4GlbSync`):** Added a 2-second racy-mtime guard before trusting `(mtime_ms, size)` stat cache shortcuts so back-to-back same-size overwrites within a coarse filesystem mtime tick (e.g., Linux `HZ=250`) are always detected.
+
 ## [0.10.0-rc.2] - 2026-12-10
 
 ### Added

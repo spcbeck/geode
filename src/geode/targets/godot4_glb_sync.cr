@@ -113,6 +113,7 @@ module Geode
       LOD_REGEX           = /_lod\d+\.glb\z/i
       LOD_PREFIX_REGEX    = /\Alod\d+_/i
       RES_IMAGE_REF_REGEX = /"res:\/\/([^"]+\.(?:png|webp|jpg|jpeg|ktx2))"/i
+      STAT_CACHE_GRACE    = 2.seconds
 
       private struct PerGlbResult
         getter glb_path : String
@@ -304,7 +305,7 @@ module Geode
         cache_hit = false
 
         if ce = cached_entry
-          if ce.mtime_ms == glb_mtime_ms && ce.size == glb_size
+          if ce.mtime_ms == glb_mtime_ms && ce.size == glb_size && (Time.utc - glb_mtime) >= STAT_CACHE_GRACE
             cached_images = ce.images
             cache_hit = true
           else
@@ -452,7 +453,7 @@ module Geode
         size = info.size.to_i64
 
         if c = cached
-          if c.mtime_ms == mtime_ms && c.size == size
+          if c.mtime_ms == mtime_ms && c.size == size && (Time.utc - info.modification_time) >= STAT_CACHE_GRACE
             return {c.sha256, nil}
           end
         end
