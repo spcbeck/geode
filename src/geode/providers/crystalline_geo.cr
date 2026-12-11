@@ -15,6 +15,9 @@ module Geode
         "variation_pattern",
         "emit_uv2",
         "uv2_margin",
+        "emit_physics",
+        "physics_shape",
+        "physics_mass",
         "params",
       }
 
@@ -27,6 +30,7 @@ module Geode
         "require_uvs",
         "check_degenerate_tris",
         "check_non_manifold",
+        "require_physics_collider",
         "deep",
         "strict",
       }
@@ -143,6 +147,16 @@ module Geode
           next unless File.file?(path)
           report = Facet.inspect(path)
 
+          meta_map = {
+            "kind"      => entry.recipe.kind,
+            "seed"      => entry.seed.to_s,
+            "meshes"    => report.meshes.to_s,
+            "materials" => report.materials.to_s,
+          }
+          meta_map["physics_rigid_bodies"] = report.physics_rigid_bodies.to_s if report.physics_rigid_bodies > 0
+          meta_map["physics_colliders"] = report.physics_colliders.to_s if report.physics_colliders > 0
+          meta_map["implicit_shapes"] = report.implicit_shapes.to_s if report.implicit_shapes > 0
+
           records << Core::AssetRecord.new(
             path: path,
             logical_path: ctx.logical_path(path),
@@ -154,12 +168,7 @@ module Geode
             triangles: report.triangles,
             draw_calls: report.draw_calls,
             format: report.format,
-            meta: {
-              "kind"      => entry.recipe.kind,
-              "seed"      => entry.seed.to_s,
-              "meshes"    => report.meshes.to_s,
-              "materials" => report.materials.to_s,
-            }
+            meta: meta_map
           )
         end
 
@@ -203,6 +212,15 @@ module Geode
         if uv2_margin_opt && (uv2_margin_opt < 0.0 || uv2_margin_opt >= 0.25)
           raise ConfigError.new("Pipeline '#{pipeline.name}' options.uv2_margin must be in [0.0, 0.25) (got #{uv2_margin_opt})")
         end
+        emit_physics_opt = pipeline.option_bool("emit_physics")
+        physics_shape_opt = pipeline.option_string("physics_shape").try(&.downcase)
+        if physics_shape_opt && !Crystalline::Recipe::VALID_PHYSICS_SHAPES.includes?(physics_shape_opt)
+          raise ConfigError.new("Pipeline '#{pipeline.name}' options.physics_shape must be auto, box, sphere, or capsule (got '#{physics_shape_opt}')")
+        end
+        physics_mass_opt = pipeline.option_float("physics_mass")
+        if physics_mass_opt && (physics_mass_opt <= 0.0 || !physics_mass_opt.finite?)
+          raise ConfigError.new("Pipeline '#{pipeline.name}' options.physics_mass must be > 0.0 (got #{physics_mass_opt})")
+        end
 
         unit_out_abs = File.expand_path(unit_out_dir)
         width = variations >= 100 ? 3 : 2
@@ -216,7 +234,10 @@ module Geode
             param_overrides: param_overrides,
             variations_override: 1,
             emit_uv2_override: emit_uv2_opt,
-            uv2_margin_override: uv2_margin_opt
+            uv2_margin_override: uv2_margin_opt,
+            emit_physics_override: emit_physics_opt,
+            physics_shape_override: physics_shape_opt,
+            physics_mass_override: physics_mass_opt
           )
           filename = if variations == 1
                        "#{stem}.glb"
@@ -283,7 +304,8 @@ module Geode
           require_normals: pipeline.budget_bool("require_normals") == true,
           require_uvs: pipeline.budget_string("require_uvs"),
           check_degenerate_tris: pipeline.budget_bool("check_degenerate_tris") == true,
-          check_non_manifold: pipeline.budget_bool("check_non_manifold") == true
+          check_non_manifold: pipeline.budget_bool("check_non_manifold") == true,
+          require_physics_collider: pipeline.budget_bool("require_physics_collider") == true
         )
       end
 

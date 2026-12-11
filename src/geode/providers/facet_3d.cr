@@ -65,6 +65,7 @@ module Geode
         "lod_skip_materials",
         "lod_protect_prefixes",
         "lod_output_dir",
+        "lod_remesh_resolution",
         "externalize_images",
         "replace_images",
         "collider",
@@ -115,6 +116,9 @@ module Geode
         "max_texel_density",
         "check_non_manifold",
         "include_metrics",
+        "max_splats",
+        "forbid_uncompressed_splats",
+        "require_physics_collider",
       }
 
       def known_option_keys : Set(String)?
@@ -201,8 +205,7 @@ module Geode
         bake_opts = build_bake_options(unit.pipeline, unit.output_dir, opt_opts, ctx)
         ext_opts = build_externalize_images_options(unit.pipeline, ctx)
         replacements = resolve_replace_images(unit.pipeline, ctx)
-        collider_mode = unit.pipeline.option_string("collider").try(&.strip).try(&.downcase)
-        collider_mode = nil if collider_mode.try(&.empty?)
+        collider_opts = build_collider_options(unit.pipeline)
 
         artifacts = [] of Core::Artifact
         warnings = [] of Core::Diagnostic
@@ -217,10 +220,10 @@ module Geode
             Facet::Transforms::Optimize.apply(base_doc, build_pre_bake_optimize_options(prep_opts))
             bake_rep = Facet::Transforms::Bake.apply(base_doc, b_opts, output_path: out_path, input_label: input_path, input_bytes: input_bytes)
             append_bake_sidecar_artifacts(artifacts, bake_rep, unit.pipeline.name, ctx)
-            apply_pre_optimize_transforms!(base_doc, [] of Facet::Transforms::ImageReplacement, collider_mode)
+            apply_pre_optimize_transforms!(base_doc, [] of Facet::Transforms::ImageReplacement, collider_opts)
             Facet::Transforms::Optimize.apply(base_doc, build_post_bake_prep_optimize_options(prep_opts))
           else
-            apply_pre_optimize_transforms!(base_doc, replacements, collider_mode)
+            apply_pre_optimize_transforms!(base_doc, replacements, collider_opts)
             # Prepare geometry/scene transforms without texture encoding, quantization, or meshopt compression
             # so both LOD0 and simplified LOD tiers branch from full-precision float geometry & raw textures.
             Facet::Transforms::Optimize.apply(base_doc, prep_opts)
@@ -270,7 +273,7 @@ module Geode
           Facet::Transforms::Optimize.apply(doc, build_pre_bake_optimize_options(opt_opts))
           bake_rep = Facet::Transforms::Bake.apply(doc, b_opts, output_path: out_path, input_label: input_path, input_bytes: input_bytes)
           append_bake_sidecar_artifacts(artifacts, bake_rep, unit.pipeline.name, ctx)
-          apply_pre_optimize_transforms!(doc, [] of Facet::Transforms::ImageReplacement, collider_mode)
+          apply_pre_optimize_transforms!(doc, [] of Facet::Transforms::ImageReplacement, collider_opts)
           Facet::Transforms::Optimize.apply(doc, build_post_bake_full_optimize_options(opt_opts))
           if ext = ext_opts
             ext_report = Facet::Transforms::ExternalizeImages.apply(doc, out_path, ext, input_label: input_path)
@@ -280,9 +283,9 @@ module Geode
             Facet::Packer.save_document(doc, out_path)
           end
           append_output_artifacts(artifacts, out_path, unit.pipeline.name, ctx, kind: "mesh")
-        elsif !replacements.empty? || collider_mode || !ext_opts.nil?
+        elsif !replacements.empty? || collider_opts || !ext_opts.nil?
           doc = Facet.load(input_path, strict: true)
-          apply_pre_optimize_transforms!(doc, replacements, collider_mode)
+          apply_pre_optimize_transforms!(doc, replacements, collider_opts)
           Facet::Transforms::Optimize.apply(doc, opt_opts)
           if ext = ext_opts
             ext_report = Facet::Transforms::ExternalizeImages.apply(doc, out_path, ext, input_label: input_path)
@@ -350,6 +353,14 @@ module Geode
           emb_image_bytes = report.image_summaries.sum(&.byte_size)
           glb_logical = ctx.logical_path(path)
 
+          record_meta = {
+            "meshes"               => report.meshes.to_s,
+            "materials"            => report.materials.to_s,
+            "images"               => report.images.to_s,
+            "embedded_image_bytes" => emb_image_bytes.to_s,
+          }
+          append_phase3_meta(record_meta, report)
+
           records << Core::AssetRecord.new(
             path: path,
             logical_path: glb_logical,
@@ -361,12 +372,7 @@ module Geode
             triangles: report.triangles,
             draw_calls: report.draw_calls,
             format: report.format,
-            meta: {
-              "meshes"               => report.meshes.to_s,
-              "materials"            => report.materials.to_s,
-              "images"               => report.images.to_s,
-              "embedded_image_bytes" => emb_image_bytes.to_s,
-            }
+            meta: record_meta
           )
 
           if is_godot4 && File.extname(path).downcase == ".glb"
@@ -523,6 +529,7 @@ module Geode
           normalize_scale_to: pipeline.option_float("normalize_scale_to"),
           quantize: pick_bool(pipeline.option_bool("quantize"), false),
           compress: pick_bool(pipeline.option_bool("compress"), false),
+          lod_remesh_resolution: pipeline.option_int("lod_remesh_resolution"),
           jobs: 1
         )
 
@@ -835,7 +842,8 @@ module Geode
           skip_materials: lod_opts.skip_materials,
           protect_prefixes: lod_opts.protect_prefixes,
           output_dir: lod_opts.output_dir,
-          jobs: 1
+          jobs: 1,
+          remesh_resolution: lod_opts.remesh_resolution
         )
       end
 
@@ -903,7 +911,8 @@ module Geode
           skip_materials: skip_mats,
           protect_prefixes: protect_prefs,
           output_dir: resolved_lod_out,
-          jobs: 1
+          jobs: 1,
+          remesh_resolution: opt_opts.lod_remesh_resolution
         )
 
         return explicit_opts if imported.empty?
@@ -937,6 +946,7 @@ module Geode
           when "simplify_skip_materials"   then set << "skip_materials"
           when "simplify_protect_prefixes" then set << "protect_prefixes"
           when "lod_output_dir"            then set << "lod_output_dir"
+          when "lod_remesh_resolution"     then set << "remesh_resolution"
           when "preserve_prefixes", "preserve_globs", "preserve_markers", "preserve_materials", "merge_identical_anims"
             set << k
           else
@@ -988,7 +998,10 @@ module Geode
           min_texel_density: pipeline.budget_float("min_texel_density"),
           max_texel_density: pipeline.budget_float("max_texel_density"),
           check_non_manifold: pipeline.budget_bool("check_non_manifold") == true,
-          include_metrics: pipeline.budget_bool("include_metrics") == true
+          include_metrics: pipeline.budget_bool("include_metrics") == true,
+          max_splats: parse_optional_count(pipeline.budgets["max_splats"]?),
+          forbid_uncompressed_splats: pipeline.budget_bool("forbid_uncompressed_splats") == true,
+          require_physics_collider: pipeline.budget_bool("require_physics_collider") == true
         )
 
         imported = ctx.manifest.imported_facet_budgets
@@ -1188,16 +1201,77 @@ module Geode
         File.expand_path(raw, ctx.base_dir)
       end
 
+      private def build_collider_options(pipeline : Manifest::PipelineEntry) : Facet::Transforms::ColliderOptions?
+        val = pipeline.options["collider"]?
+        return unless val
+
+        case raw = val.raw
+        when Nil
+          nil
+        when String
+          mode = raw.strip.downcase
+          return if mode.empty?
+          Facet::Transforms::ColliderOptions.new(mode: mode, embed: true)
+        when Hash
+          mode = (raw["mode"]?.try(&.raw.try(&.to_s)) || "convex").strip.downcase
+          ratio = raw["ratio"]?.try { |item| item.as_f? || item.as_i?.try(&.to_f64) } || 0.15
+          error = raw["error"]?.try { |item| item.as_f? || item.as_i?.try(&.to_f64) } || 0.05
+          embed = raw["embed"]?.try(&.as_bool?)
+          embed_val = embed.nil? ? true : embed
+          name = raw["name"]?.try(&.raw.try(&.to_s))
+          max_verts = raw["max_verts"]?.try(&.as_i?) || 64
+          resolution = raw["resolution"]?.try(&.as_i?) || 32
+          shell = raw["shell"]?.try(&.as_bool?) == true
+          solve = raw["solve"]?.try(&.as_bool?) == true
+          khr_physics = raw["khr_physics"]?.try(&.as_bool?) == true
+          physics_mass = if mass_any = raw["mass"]?
+                           if mass_any.raw.nil?
+                             nil
+                           else
+                             parsed_mass = mass_any.as_f? || mass_any.as_i?.try(&.to_f64)
+                             if parsed_mass.nil? || parsed_mass <= 0.0 || !parsed_mass.finite?
+                               raise ConfigError.new("Pipeline '#{pipeline.name}' options.collider.mass must be a positive finite number")
+                             end
+                             parsed_mass
+                           end
+                         end
+          Facet::Transforms::ColliderOptions.new(
+            mode: mode,
+            ratio: ratio,
+            error: error,
+            embed: embed_val,
+            name: name,
+            max_verts: max_verts,
+            resolution: resolution,
+            shell: shell,
+            solve: solve,
+            khr_physics: khr_physics,
+            physics_mass: physics_mass
+          )
+        else
+          raise ConfigError.new("Pipeline '#{pipeline.name}' options.collider must be a mode string or collider config object")
+        end
+      end
+
+      private def append_phase3_meta(meta : Hash(String, String), report : Facet::Inspector::Report) : Nil
+        meta["splats"] = report.splats.to_s if report.splats > 0
+        meta["splat_primitives"] = report.splat_primitives.to_s if report.splat_primitives > 0
+        meta["compressed_splat_primitives"] = report.compressed_splat_primitives.to_s if report.compressed_splat_primitives > 0
+        meta["physics_rigid_bodies"] = report.physics_rigid_bodies.to_s if report.physics_rigid_bodies > 0
+        meta["physics_colliders"] = report.physics_colliders.to_s if report.physics_colliders > 0
+        meta["implicit_shapes"] = report.implicit_shapes.to_s if report.implicit_shapes > 0
+      end
+
       private def apply_pre_optimize_transforms!(
         doc : Facet::Document,
         replacements : Array(Facet::Transforms::ImageReplacement),
-        collider_mode : String?,
+        collider_opts : Facet::Transforms::ColliderOptions?,
       ) : Nil
         unless replacements.empty?
           Facet::Transforms::ReplaceImage.apply(doc, Facet::Transforms::ReplaceImageOptions.new(replacements))
         end
-        if mode = collider_mode
-          Facet::Transforms::Collider.apply(doc, Facet::Transforms::ColliderOptions.new(mode: mode, embed: true))
+        if opts = collider_opts
+          Facet::Transforms::Collider.apply(doc, opts)
         end
       end
 

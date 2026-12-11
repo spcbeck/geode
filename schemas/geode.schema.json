@@ -232,6 +232,19 @@
         "sync_wav_loop_markers": { "type": ["boolean", "null"] }
       }
     },
+    "godotBakeShadersConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": ["boolean", "null"] },
+        "export_preset": { "type": ["string", "null"] },
+        "output_path": { "type": ["string", "null"] },
+        "mode": { "type": ["string", "null"], "enum": ["pack", "release", "debug", null] },
+        "godot_bin": { "type": ["string", "null"] },
+        "use_xvfb": { "type": ["boolean", "null"] },
+        "strict": { "type": ["boolean", "null"] }
+      }
+    },
     "godotConfig": {
       "type": "object",
       "additionalProperties": false,
@@ -247,6 +260,9 @@
         },
         "audio_import_rules": {
           "oneOf": [{ "$ref": "#/$defs/godotAudioImportRules" }, { "type": "null" }]
+        },
+        "bake_shaders": {
+          "oneOf": [{ "$ref": "#/$defs/godotBakeShadersConfig" }, { "type": "null" }]
         }
       }
     },
@@ -630,6 +646,7 @@
         "lod_skip_materials": { "type": "array", "items": { "type": "string" } },
         "lod_protect_prefixes": { "type": "array", "items": { "type": "string" } },
         "lod_output_dir": { "type": ["string", "null"] },
+        "lod_remesh_resolution": { "type": ["integer", "null"], "minimum": 4, "maximum": 256 },
         "externalize_images": {
           "oneOf": [
             { "type": "boolean" },
@@ -653,7 +670,28 @@
           "type": "object",
           "additionalProperties": { "type": "string" }
         },
-        "collider": { "type": "string", "enum": ["convex", "trimesh", "box"] },
+        "collider": {
+          "oneOf": [
+            { "type": "string", "enum": ["convex", "trimesh", "box", "voxel", "sphere", "capsule"] },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "mode": { "type": "string", "enum": ["convex", "trimesh", "box", "voxel", "sphere", "capsule"] },
+                "ratio": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+                "error": { "type": "number", "minimum": 0 },
+                "embed": { "type": "boolean" },
+                "name": { "type": ["string", "null"] },
+                "max_verts": { "type": "integer", "minimum": 4 },
+                "resolution": { "type": "integer", "minimum": 4, "maximum": 256 },
+                "shell": { "type": "boolean" },
+                "solve": { "type": "boolean" },
+                "khr_physics": { "type": "boolean" },
+                "mass": { "type": ["number", "null"], "exclusiveMinimum": 0 }
+              }
+            }
+          ]
+        },
         "bake_maps": {
           "oneOf": [
             { "type": "array", "items": { "type": "string" } },
@@ -720,7 +758,10 @@
         "min_texel_density": { "type": ["number", "null"] },
         "max_texel_density": { "type": ["number", "null"] },
         "check_non_manifold": { "type": "boolean" },
-        "include_metrics": { "type": "boolean" }
+        "include_metrics": { "type": "boolean" },
+        "max_splats": { "$ref": "#/$defs/countValue" },
+        "forbid_uncompressed_splats": { "type": "boolean" },
+        "require_physics_collider": { "type": "boolean" }
       }
     },
     "crystallineGeoOptions": {
@@ -734,6 +775,9 @@
         "variation_pattern": { "type": "string" },
         "emit_uv2": { "type": "boolean" },
         "uv2_margin": { "type": "number", "minimum": 0, "exclusiveMaximum": 0.25 },
+        "emit_physics": { "type": "boolean" },
+        "physics_shape": { "type": "string", "enum": ["auto", "box", "sphere", "capsule"] },
+        "physics_mass": { "type": ["number", "null"], "exclusiveMinimum": 0 },
         "params": { "type": ["object", "null"] }
       }
     },
@@ -749,6 +793,7 @@
         "require_uvs": { "type": ["string", "null"] },
         "check_degenerate_tris": { "type": "boolean" },
         "check_non_manifold": { "type": "boolean" },
+        "require_physics_collider": { "type": "boolean" },
         "deep": { "type": "boolean" },
         "strict": { "type": "boolean" }
       }
@@ -775,7 +820,15 @@
         "mips": { "type": "boolean" },
         "pixel_format": { "type": "string", "enum": ["rgba8", "rgba8_srgb", "rgba16f", "rgba32f"] },
         "supercompression": { "type": "string", "enum": ["none", "zlib"] },
-        "ktx2_mode": { "type": "string", "enum": ["auto", "uastc", "etc1s"] },
+        "ktx2_mode": {
+          "type": "string",
+          "enum": [
+            "auto", "uastc", "etc1s",
+            "xuastc", "xuastc_4x4", "xuastc_5x4", "xuastc_5x5", "xuastc_6x5", "xuastc_6x6",
+            "xuastc_8x5", "xuastc_8x6", "xuastc_10x5", "xuastc_10x6", "xuastc_8x8",
+            "xuastc_10x8", "xuastc_10x10", "xuastc_12x10", "xuastc_12x12"
+          ]
+        },
         "bit_depth": { "type": "integer", "enum": [8, 16] },
         "lossless": { "type": ["boolean", "null"] },
         "include_unmatched": { "type": "boolean" }
@@ -794,11 +847,25 @@
         "quality": { "type": "integer" },
         "pixel_format": { "type": "string", "enum": ["rgba8", "rgba8_srgb", "rgba16f", "rgba32f"] },
         "supercompression": { "type": "string", "enum": ["none", "zlib"] },
+        "ktx2_mode": {
+          "type": "string",
+          "enum": [
+            "auto", "uastc", "etc1s",
+            "xuastc", "xuastc_4x4", "xuastc_5x4", "xuastc_5x5", "xuastc_6x5", "xuastc_6x6",
+            "xuastc_8x5", "xuastc_8x6", "xuastc_10x5", "xuastc_10x6", "xuastc_8x8",
+            "xuastc_10x8", "xuastc_10x10", "xuastc_12x10", "xuastc_12x12",
+            "uastc_hdr", "uastc_hdr_4x4", "uastc_hdr_6x6", "uastc_hdr_6x6i"
+          ]
+        },
+        "no_rdo": { "type": "boolean" },
         "width": { "type": ["integer", "null"] },
         "height": { "type": ["integer", "null"] },
         "color_space": { "type": "string", "enum": ["srgb", "linear", "hdr"] },
         "bit_depth": { "type": "integer", "enum": [8, 16] },
-        "lossless": { "type": ["boolean", "null"] }
+        "lossless": { "type": ["boolean", "null"] },
+        "cicp": { "type": "string" },
+        "max_cll": { "type": "number", "minimum": 0 },
+        "max_fall": { "type": "number", "minimum": 0 }
       }
     },
     "lusterBudgets": {
@@ -1389,6 +1456,8 @@
       "additionalProperties": false,
       "properties": {
         "format": { "type": "string", "enum": ["hdr", "ktx2"] },
+        "ktx2_mode": { "type": "string", "enum": ["uastc_hdr", "uastc_hdr_4x4", "uastc_hdr_6x6", "uastc_hdr_6x6i"] },
+        "ktx2_quality": { "type": "integer", "minimum": 1, "maximum": 100 },
         "emit_brdf_lut": { "type": "boolean" },
         "emit_gdshaderinc": { "type": "boolean" },
         "include_output_dir": { "type": "string" },
@@ -1409,7 +1478,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "profile": { "type": "string", "enum": ["desktop", "mobile"] },
+        "profile": { "type": "string", "enum": ["desktop", "mobile", "hdr"] },
         "max_instance_uniforms": { "type": "integer", "minimum": 0 },
         "warn_instance_uniforms": { "type": "integer", "minimum": 0 },
         "max_uniforms": { "type": "integer", "minimum": 0 },
@@ -1421,6 +1490,9 @@
         "max_discards": { "type": "integer", "minimum": 0 },
         "warn_discard_on_mobile": { "type": "boolean" },
         "warn_screen_texture_on_mobile": { "type": "boolean" },
+        "warn_depth_texture_on_mobile": { "type": "boolean" },
+        "check_stencil": { "type": "boolean" },
+        "check_hdr_output": { "type": "boolean" },
         "forbid_runtime_baked_branch": { "type": "boolean" },
         "forbid_duplicate_helpers": { "type": "boolean" },
         "validate_godot": { "type": "boolean" },
