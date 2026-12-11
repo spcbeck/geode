@@ -13,16 +13,16 @@ Geode includes seventeen built-in providers covering 3D/glTF, procedural 3D geom
 ### `options`
 * **Output & geometry:** `output_ext`, `dedup`, `weld`, `weld_tolerance`, `reorder`, `prune`, `strip_default_extensions`, `tangents`, `quantize`, `compress`
 * **Node joining & preservation:** `join`, `join_keep_nodes`, `join_keep_largest_name`, `preserve_prefixes`, `preserve_nodes`, `preserve_globs`, `preserve_markers`, `preserve_materials`
-* **Mesh simplification & LODs:** `simplify_ratio`, `simplify_error`, `simplify_lock_border`, `lod_tiers`, `lod_error`, `lod_lock_border`, `lod_join`, `lod_preserve_prefixes`, `lod_preserve_globs`, `lod_preserve_markers`, `lod_preserve_materials`, `lod_merge_identical_anims`
+* **Mesh simplification & LODs:** `simplify_ratio`, `simplify_error`, `simplify_lock_border`, `simplify_protect_prefixes`, `simplify_skip_materials`, `emit_lods`, `lod_output_dir`, `lod_tiers`, `lod_error`, `lod_lock_border`, `lod_join`, `lod_preserve_prefixes`, `lod_preserve_globs`, `lod_preserve_markers`, `lod_preserve_materials`, `lod_protect_prefixes`, `lod_skip_materials`, `lod_merge_identical_anims`
 * **Animation:** `merge_identical_anims`, `anim_resample`, `anim_tolerance`
 * **Normalization & colliders:** `normalize`, `normalize_center`, `normalize_ground`, `normalize_scale_to`, `collider`
 * **Surface baking (`facet bake`):** `bake_maps` (`ao`, `curvature`, `thickness`, `bent_normal`, `all`), `bake_size`, `bake_samples`, `bake_bias`, `bake_distance`, `bake_bleed`, `bake_pack_orm`, `bake_format`, `bake_uv_set`, `bake_normal_space`, `bake_embed`, `bake_output_dir`, `bake_curvature_strength`, `bake_ao_strength`
-* **Embedded textures:** `max_texture_size`, `color_max_size`, `normal_max_size`, `orm_max_size`, `emissive_max_size`, `format`, `quality`, `filter`, `pow2`, `lossless`, `lossless_data`, `ktx2_mode`, `renormalize_normals`, `replace_images`
+* **Embedded textures:** `max_texture_size`, `color_max_size`, `normal_max_size`, `orm_max_size`, `emissive_max_size`, `format`, `quality`, `filter`, `pow2`, `lossless`, `lossless_data`, `ktx2_mode`, `renormalize_normals`, `replace_images`, `externalize_images`
 
 ### `budgets`
-* **Geometry & draw calls:** `max_triangles`, `min_triangles`, `max_draw_calls`, `max_file_size`, `check_degenerate_tris`, `check_non_manifold`, `strict`, `deep`
+* **Geometry & draw calls:** `max_triangles`, `min_triangles`, `max_draw_calls`, `max_file_size`, `check_degenerate_tris`, `check_non_manifold`, `include_metrics`, `strict`, `deep`
 * **Textures & UVs:** `max_texture_size`, `require_pow2`, `require_normals`, `require_uvs`, `check_uv_bounds`, `min_uv_utilization`, `max_uv_overlap`, `min_texel_density`, `max_texel_density`, `check_textures`, `check_normal_maps`, `min_texture_std`
-* **Hierarchy, scale & animations:** `require_nodes`, `require_animations`, `no_anim_overlaps`, `forbid_node_prefixes`, `require_node_prefixes`, `target_length`, `length_axis`, `length_tol`
+* **Hierarchy, scale & animations:** `require_nodes`, `require_animations`, `no_anim_overlaps`, `check_animation_overlaps`, `forbid_node_prefixes`, `require_node_prefixes`, `target_length`, `length_axis`, `length_tol`
 
 ---
 
@@ -46,10 +46,10 @@ Geode includes seventeen built-in providers covering 3D/glTF, procedural 3D geom
 * **Godot 4 `.import` audit:** Checked by `Luster::Godot::ImportAuditor` (`godot4.normal_invert_y`, `godot4.normal_map_disabled`, `godot4.uncompressed_vram`, `godot4.missing_mipmaps`).
 
 ### `options`
-`recursive`, `format`, `filter`, `normal_convention`, `max_size`, `quality`, `bleed`, `bleed_radius`, `emit_material`, `strict`, `mips`, `pixel_format`, `supercompression`, `bit_depth`
+`recursive`, `format`, `filter`, `normal_convention`, `max_size`, `color_max_size`, `normal_max_size`, `orm_max_size`, `emissive_max_size`, `data_max_size`, `quality`, `bleed`, `bleed_radius`, `emit_material`, `include_unmatched`, `strict`, `mips`, `pixel_format`, `supercompression`, `ktx2_mode`, `bit_depth`, `lossless`
 
 ### `budgets`
-`vram_format`, `max_vram`, `max_size`, `require_pot`, `strict`
+`vram_format`, `max_vram`, `max_size`, `min_size`, `color_max_size`, `normal_max_size`, `orm_max_size`, `emissive_max_size`, `data_max_size`, `max_file_size`, `require_pot`, `check_normal_maps`, `check_orm`, `check_pbr_channels`, `min_channel_std`, `forbid_unused_alpha`, `include_unmatched`, `strict`
 
 ---
 
@@ -59,10 +59,10 @@ Geode includes seventeen built-in providers covering 3D/glTF, procedural 3D geom
 * **Outputs:** Cubemap/equirect GPU containers (`.ktx2`, `.dds`) or unfolded cross layouts (`cross`, `hcross`, `vcross`, `strip`).
 
 ### `options`
-`format`, `exposure`, `tonemap`, `to`, `face_size`, `mips`, `quality`, `pixel_format`, `supercompression`, `width`, `height`, `color_space`, `bit_depth`
+`format`, `exposure`, `tonemap`, `to`, `face_size`, `mips`, `quality`, `pixel_format`, `supercompression`, `width`, `height`, `color_space`, `bit_depth`, `lossless`
 
 ### `budgets`
-`vram_format`, `max_vram`, `max_size`, `require_pot`, `strict`
+`vram_format`, `max_vram`, `max_size`, `min_size`, `color_max_size`, `normal_max_size`, `orm_max_size`, `emissive_max_size`, `data_max_size`, `max_file_size`, `require_pot`, `check_normal_maps`, `check_orm`, `check_pbr_channels`, `min_channel_std`, `forbid_unused_alpha`, `include_unmatched`, `strict`
 
 ---
 
@@ -75,11 +75,11 @@ Geode includes seventeen built-in providers covering 3D/glTF, procedural 3D geom
 * **Godot 4 `.import` handling:** Enforced by `Chime::Godot::ImportEnforcer` (syncs loop state, `smpl`/`LOOPSTART` offsets, large WAV compression mode, and disables double-processing) and audited by `Chime::Godot::ImportAuditor`.
 
 ### `options`
-* **Encoding & format:** `format`, `formats`, `quality`, `bit_depth`, `mono`, `channels`, `auto_mono`, `sample_rate`, `dither`, `preserve_loop_markers`, `verify_encoded`
-* **DSP & normalization:** `highpass_hz`, `remove_dc`, `trim_silence`, `trim_threshold_db`, `trim_pad_ms`, `trim_fade_ms`, `fade_in_ms`, `fade_out_ms`, `loop_crossfade_ms`, `auto_loop_crossfade_ms`, `target_lufs`, `target_peak_db`, `ceiling_db`, `no_limiter`, `true_peak_limit`, `auto_headroom`
+* **Encoding & format:** `format`, `formats`, `quality`, `bitrate`, `preset`, `bit_depth`, `mono`, `channels`, `auto_mono`, `sample_rate`, `dither`, `preserve_loop_markers`, `verify_encoded`
+* **DSP & normalization:** `highpass_hz`, `lowpass_hz`, `eq`, `remove_dc`, `trim_silence`, `trim_threshold_db`, `trim_pad_ms`, `trim_fade_ms`, `fade_in_ms`, `fade_out_ms`, `loop_crossfade_ms`, `auto_loop_crossfade_ms`, `loop_preroll_ms`, `target_lufs`, `target_peak_db`, `ceiling_db`, `no_limiter`, `true_peak_limit`, `auto_headroom`, `compress`, `compress_mode`, `pitch_semitones`
 
 ### `budgets`
-`max_duration`, `min_duration`, `max_file_size`, `max_ram`, `sample_rate`, `channels`, `require_mono`, `max_peak_db`, `max_true_peak_dbtp`, `min_lufs`, `max_lufs`, `min_rms_db`, `max_rms_db`, `forbid_clipping`, `max_dc_offset`, `max_leading_silence_ms`, `max_trailing_silence_ms`, `forbid_fake_stereo`, `min_stereo_correlation`, `max_loop_seam_db`, `max_lra_lu`, `strict`
+`max_duration`, `min_duration`, `max_file_size`, `max_ram`, `sample_rate`, `channels`, `require_mono`, `max_peak_db`, `max_true_peak_dbtp`, `min_lufs`, `max_lufs`, `min_rms_db`, `max_rms_db`, `forbid_clipping`, `max_dc_offset`, `max_leading_silence_ms`, `max_trailing_silence_ms`, `forbid_fake_stereo`, `min_stereo_correlation`, `max_loop_seam_db`, `max_lra_lu`, `loop_globs`, `non_loop_globs`, `strict`
 
 ---
 
@@ -89,10 +89,10 @@ Geode includes seventeen built-in providers covering 3D/glTF, procedural 3D geom
 * **Outputs:** `<prefix>.tres` Godot 4 `AudioStreamRandomizer` resources grouping variation sets (`*_01`, `*_02`, …).
 
 ### `options`
-`playback_mode`, `random_pitch`, `random_volume_offset_db`, `streams_weight`, `min_group_size`
+`playback_mode`, `random_pitch`, `random_volume_offset_db`, `streams_weight`, `weights`, `min_group_size`, `group_suffix_regex`, `output_suffix`, `preserve_subdirs`
 
 ### `budgets`
-None.
+`min_streams`, `max_streams`, `strict`
 
 ---
 
@@ -103,10 +103,10 @@ None.
 * **Godot 4 `.import` handling:** Output directories automatically receive `2d_ui` import rules (`compress/mode=0`, `mipmaps/generate=false`, `compress/normal_map=0`) and are audited by `Strata::Godot::ImportAuditor` instead of `Luster`.
 
 ### `options`
-`format`, `quality`, `max_size`, `width`, `height`, `scale`, `filter`, `fit_mode`, `trim`, `alpha_threshold`, `bleed`, `bleed_radius`, `pot`, `pot_mode`, `margin`, `premultiply_alpha`, `sharpen_amount`, `sharpen_radius`, `sharpen_threshold`, `vignette`, `vignette_softness`, `corner_radius`, `outline_width`, `outline_color`, `outline_expand`, `shadow_offset_x`, `shadow_offset_y`, `shadow_blur`, `shadow_color`, `shadow_expand`, `quantize_colors`, `dither`, `frame`, `layers`, `exclude_layers`, `include_hidden`
+`format`, `quality`, `lossless`, `max_size`, `width`, `height`, `scale`, `filter`, `fit_mode`, `trim`, `alpha_threshold`, `bleed`, `bleed_radius`, `pot`, `pot_mode`, `margin`, `premultiply_alpha`, `strip_opaque_alpha`, `overlay_path`, `overlay_fit`, `sharpen_amount`, `sharpen_radius`, `sharpen_threshold`, `vignette`, `vignette_softness`, `corner_radius`, `outline_width`, `outline_color`, `outline_expand`, `shadow_offset_x`, `shadow_offset_y`, `shadow_blur`, `shadow_color`, `shadow_expand`, `quantize_colors`, `dither`, `frame`, `layers`, `exclude_layers`, `include_hidden`
 
 ### `budgets`
-`max_width`, `max_height`, `min_width`, `min_height`, `max_size`, `max_file_size`, `max_ram`, `require_pot`, `require_even_dimensions`, `max_transparent_ratio`, `max_wasted_margin_ratio`, `forbid_unused_alpha`, `forbid_fully_transparent`, `forbid_semitransparent`, `require_lossless`, `strict`
+`max_width`, `max_height`, `min_width`, `min_height`, `exact_size`, `exact_width`, `exact_height`, `aspect_ratio`, `aspect_tol`, `aspect_ratio_tolerance`, `max_size`, `max_file_size`, `max_ram`, `require_pot`, `require_even_dimensions`, `max_transparent_ratio`, `max_wasted_margin_ratio`, `forbid_unused_alpha`, `forbid_fully_transparent`, `forbid_semitransparent`, `require_lossless`, `strict`
 
 ---
 
@@ -117,10 +117,10 @@ None.
 * **Godot 4 `.import` handling:** Automatically assigned `2d_ui` rules and audited by `Strata::Godot::ImportAuditor`.
 
 ### `options`
-`name`, `format`, `max_width`, `max_height`, `padding`, `extrude`, `trim`, `alpha_threshold`, `bleed`, `bleed_radius`, `pot`, `quality`, `quantize_colors`, `dither`, `companion_suffixes`, `emit_json`, `emit_godot_atlas`, `emit_godot_sprite_frames`, `emit_godot_canvas_texture`, `emit_godot_polygon_mesh`, `polygon_max_vertices`, `godot_filter_clip`, `anim_config`, `nine_slice_config`, `preserve_subdirs`, `group_by_dir`, `heuristic`, `compact`, `deduplicate`, `allow_rotation`, `clean_stale`, `debug_overlay`, `fps`, `tile_width`, `tile_height`, `columns`, `rows`, `sheet_margin`, `sheet_spacing`, `sheet_prefix`, `skip_empty`, `layers`, `exclude_layers`, `include_hidden`, `extract_slices`
+`name`, `format`, `lossless`, `max_width`, `max_height`, `padding`, `extrude`, `trim`, `alpha_threshold`, `bleed`, `bleed_radius`, `pot`, `quality`, `quantize_colors`, `dither`, `companion_suffixes`, `emit_json`, `emit_godot_atlas`, `emit_godot_sprite_frames`, `emit_godot_canvas_texture`, `emit_godot_polygon_mesh`, `polygon_max_vertices`, `godot_filter_clip`, `emit_anchor_metrics`, `anchor_alpha_threshold`, `anchor_min_row_pixels`, `emit_caster_mask`, `caster_alpha_threshold`, `pivots`, `user_data`, `anim_config`, `nine_slice_config`, `preserve_subdirs`, `group_by_dir`, `heuristic`, `compact`, `deduplicate`, `allow_rotation`, `clean_stale`, `debug_overlay`, `fps`, `tile_width`, `tile_height`, `columns`, `rows`, `sheet_margin`, `sheet_spacing`, `sheet_prefix`, `skip_empty`, `layers`, `exclude_layers`, `include_hidden`, `extract_slices`
 
 ### `budgets`
-`max_width`, `max_height`, `min_width`, `min_height`, `max_size`, `max_file_size`, `max_ram`, `require_pot`, `require_even_dimensions`, `require_lossless`, `forbid_fully_transparent`, `max_pages`, `min_fill_ratio`, `strict`
+`max_width`, `max_height`, `min_width`, `min_height`, `exact_size`, `exact_width`, `exact_height`, `aspect_ratio`, `aspect_tol`, `aspect_ratio_tolerance`, `max_size`, `max_file_size`, `max_ram`, `require_pot`, `require_even_dimensions`, `require_lossless`, `forbid_unused_alpha`, `forbid_fully_transparent`, `max_pages`, `min_fill_ratio`, `strict`
 
 ---
 
@@ -131,10 +131,10 @@ None.
 * **Godot 4 `.import` handling:** Automatically assigned `2d_ui` rules and audited by `Strata::Godot::ImportAuditor` with `is_atlas: true`.
 
 ### `options`
-`name`, `mode`, `format`, `quality`, `quantize_colors`, `dither`, `tile_width`, `tile_height`, `columns`, `rows`, `sheet_margin`, `sheet_spacing`, `preserve_layout`, `skip_empty`, `extrude`, `padding`, `bleed`, `bleed_radius`, `alpha_threshold`, `pot`, `emit_json`, `emit_godot_tileset`, `emit_godot_atlas_source`, `merge_existing`, `prune_removed_tiles`, `debug_overlay`, `tileset_index`, `tileset_name`, `layers`, `exclude_layers`, `include_hidden`
+`name`, `mode`, `format`, `lossless`, `quality`, `quantize_colors`, `dither`, `tile_width`, `tile_height`, `columns`, `rows`, `sheet_margin`, `sheet_spacing`, `preserve_layout`, `skip_empty`, `extrude`, `padding`, `bleed`, `bleed_radius`, `alpha_threshold`, `pot`, `emit_json`, `emit_godot_tileset`, `emit_godot_atlas_source`, `merge_existing`, `prune_removed_tiles`, `debug_overlay`, `tileset_index`, `tileset_name`, `layers`, `exclude_layers`, `include_hidden`
 
 ### `budgets`
-`max_width`, `max_height`, `min_width`, `min_height`, `max_size`, `max_file_size`, `max_ram`, `require_pot`, `require_even_dimensions`, `require_lossless`, `forbid_fully_transparent`, `strict`
+`max_width`, `max_height`, `min_width`, `min_height`, `exact_size`, `exact_width`, `exact_height`, `aspect_ratio`, `aspect_tol`, `aspect_ratio_tolerance`, `max_size`, `max_file_size`, `max_ram`, `require_pot`, `require_even_dimensions`, `require_lossless`, `forbid_unused_alpha`, `forbid_fully_transparent`, `strict`
 
 ---
 
@@ -146,10 +146,10 @@ None.
 * **Godot 4 `.import` handling:** Outputs under `res_root` automatically receive `2d_ui` import rules (`compress/mode=0`, `mipmaps/generate=false`, `compress/normal_map=0`) and are audited by `Strata::Godot::ImportAuditor`; `cache://` staging outputs are skipped from `res://` import rules and `inspect` VRAM totals.
 
 ### `options`
-`backend`, `width`, `height`, `scale`, `dpi`, `format`, `quality`, `trim`, `alpha_threshold`, `bleed`, `bleed_radius`, `pot`, `pot_mode`, `margin`, `premultiply_alpha`, `sharpen_amount`, `sharpen_radius`, `sharpen_threshold`, `vignette`, `vignette_softness`, `corner_radius`, `outline_width`, `outline_color`, `outline_expand`, `shadow_offset_x`, `shadow_offset_y`, `shadow_blur`, `shadow_color`, `shadow_expand`, `quantize_colors`, `dither`
+`backend`, `width`, `height`, `scale`, `dpi`, `format`, `lossless`, `quality`, `trim`, `alpha_threshold`, `bleed`, `bleed_radius`, `pot`, `pot_mode`, `margin`, `premultiply_alpha`, `strip_opaque_alpha`, `overlay_path`, `overlay_fit`, `sharpen_amount`, `sharpen_radius`, `sharpen_threshold`, `vignette`, `vignette_softness`, `corner_radius`, `outline_width`, `outline_color`, `outline_expand`, `shadow_offset_x`, `shadow_offset_y`, `shadow_blur`, `shadow_color`, `shadow_expand`, `quantize_colors`, `dither`
 
 ### `budgets`
-`max_width`, `max_height`, `min_width`, `min_height`, `max_size`, `max_file_size`, `max_ram`, `require_pot`, `require_even_dimensions`, `max_transparent_ratio`, `max_wasted_margin_ratio`, `forbid_unused_alpha`, `forbid_fully_transparent`, `forbid_semitransparent`, `require_lossless`, `strict`
+`max_width`, `max_height`, `min_width`, `min_height`, `exact_size`, `exact_width`, `exact_height`, `aspect_ratio`, `aspect_tol`, `aspect_ratio_tolerance`, `max_size`, `max_file_size`, `max_ram`, `require_pot`, `require_even_dimensions`, `max_transparent_ratio`, `max_wasted_margin_ratio`, `forbid_unused_alpha`, `forbid_fully_transparent`, `forbid_semitransparent`, `require_lossless`, `strict`
 
 ### Space-Game HUD 2-Wave Example (`strata.svg` -> `strata.atlas`)
 
@@ -308,3 +308,10 @@ web:
   * `web.large_uncompressed_wav`: Warns on uncompressed `.wav` files exceeding `max_wav_duration_sec` or `max_wav_bytes`.
   * `web.stale_cooked_file`: When `check_stale_files: true`, warns on unreferenced or stale cooked files in output directories.
 * **Transfer telemetry:** `geode inspect` and `geode diff` report `gzip_bytes` / `total_gzip_bytes` / `gzip_delta` when `target: web` is active.
+
+---
+
+## 10. `target: generic` & `target: godot4`
+
+* **`target: generic`:** Engine-agnostic filesystem target with no `.import` enforcement, manifest emission, or engine-specific sidecar audits. Useful for custom engines, standalone asset packs, or raw build artifacts.
+* **`target: godot4` (default):** Enables `.import` enforcement, GLB extracted texture syncing, `audit-unused`, and semantic import audits. See the [Manifest Reference](manifest.md#godot-4-configuration-godot) for full `godot:` configuration details.

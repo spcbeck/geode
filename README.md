@@ -32,7 +32,7 @@ The standalone binary is placed at `bin/geode`. Compiling with `-Dexecution_cont
 
 ### Local Co-Development (`shard.override.yml`)
 
-When developing `geode`, `facet`, `luster`, `chime`, and `strata` side-by-side locally, use the `Makefile` targets (which automatically apply `SHARDS_OVERRIDE=shard.override.yml` when `shard.override.yml` is present so symlinks in `lib/` are preserved):
+When developing `geode`, `facet`, `crystalline`, `luster`, `chime`, `strata`, and `prism` side-by-side locally, use the `Makefile` targets (which automatically apply `SHARDS_OVERRIDE=shard.override.yml` when `shard.override.yml` is present so symlinks in `lib/` are preserved):
 
 ```sh
 # Link ../facet, ../crystalline, ../luster, ../chime, ../strata, and ../prism into lib/
@@ -100,9 +100,11 @@ geode init --source-root ./assets_src --res-root ./game
 # Preview DAG execution waves without cooking
 geode build --profile dev --dry-run
 
-# Build release profile in parallel (or target a pipeline + its upstream dependencies)
+# Build release profile in parallel (or target a pipeline/tag + its upstream dependencies)
 geode build --profile release --jobs 8
 geode build --only hero_ships --include-deps --verbose
+geode build --tag ships --include-deps
+geode build --profile release --output-root ./dist_stage --cow
 geode build --keep-going --quiet
 
 # Run all per-asset, aggregate VRAM/disk, duplicate, and Godot .import checks
@@ -116,11 +118,16 @@ geode diff --git-ref main --max-vram-delta 10MB --max-triangles-delta 25k --fail
 # Watch for source changes (pruning stale outputs on delete, clean summary on Ctrl-C)
 geode watch --profile dev --debounce-ms 250 --clean-stale
 
-# Enforce Godot 4 .import rules and prune orphaned .godot/imported/ files
+# Enforce Godot 4 .import rules, prune orphaned .godot/imported/ files, and audit unused GLB textures
 geode imports --prune-orphans
+geode audit-unused --prune --dry-run
 
-# Clean stale cooked outputs after removing source assets
-geode clean --stale
+# Clean stale cooked outputs and cache:// staging dirs after removing source assets
+geode clean --stale --staging
+
+# Verify runtime, companion shards, external tools, and generate shell completions
+geode doctor --strict
+geode completions zsh > _geode
 ```
 
 ## Manifest (`geode.yml`)
@@ -139,7 +146,6 @@ profiles:
     pipelines:
       "*":
         options:
-          compress: false
           lod_tiers: null
     godot:
       prune_orphans: false
@@ -147,8 +153,11 @@ profiles:
     pipelines:
       "*":
         options:
-          compress: true
           strict: true
+    providers:
+      facet.3d:
+        options:
+          format: webp
     godot:
       enforce_imports_on_build: true
       prune_orphans: true
@@ -190,7 +199,7 @@ pipelines:
       weld: true
       tangents: true
       quantize: true
-      compress: true
+      format: webp # Use compress: true (EXT_meshopt_compression) only for non-Godot targets such as target: web
       lod_tiers: "0.5@1024,0.2@512"
     budgets:
       deep: true
@@ -294,8 +303,9 @@ puts "Cooked #{report.cooked_units}, cached #{report.cached_units}"
 
 ## Documentation
 
+- [Manifest Reference](docs/manifest.md) — templates, tags/groups, profile override precedence, hooks, project/tag budgets, Godot/Web config, legacy imports, and CoW staging
 - [Provider Reference](docs/providers.md) — options, budgets, and Godot 4 `.import` rules for all 17 built-in providers
 - [CI Asset-Gating Guide](docs/ci-guide.md) — GitHub Actions workflow, `.geode-cache/` caching, and `geode diff` PR regression gates
 - [Manifest JSON Schema](schemas/geode.schema.json) — Draft 2020-12 schema for `geode.yml` validation and editor autocomplete
 - [Changelog](CHANGELOG.md) — release history and unreleased changes
-- [Roadmap](docs/roadmap.md) — planned sibling tools (`crystalline` procedural 3D generator) and per-package feature additions
+- [Roadmap](docs/roadmap.md) — completed Phase 1–2 milestones and upcoming Phase 3–4 plans (remote cache, voxelized occlusion, cage baking, engine targets)

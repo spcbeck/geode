@@ -52,9 +52,12 @@ jobs:
 
       - name: Install Geode
         run: |
-          curl -fsSL https://github.com/spcbeck/geode/releases/download/v0.3.0/geode-linux-x86_64.tar.gz -o geode.tar.gz
+          curl -fsSL https://github.com/spcbeck/geode/releases/download/v0.10.0-rc.3/geode-linux-x86_64.tar.gz -o geode.tar.gz
           tar -xzf geode.tar.gz
           sudo install -m 0755 geode-linux-x86_64/geode /usr/local/bin/geode
+
+      - name: Preflight runtime & manifest check
+        run: geode doctor --profile release --strict --json
 
       - name: Restore .geode-cache
         uses: actions/cache@v4
