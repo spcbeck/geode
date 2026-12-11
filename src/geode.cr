@@ -101,4 +101,31 @@ module Geode
     registry.register(Providers::ExecCLI.new)
     registry
   end
+
+  # Wires `Facet::NativeImage` C/libwebp fast paths into `Luster` codecs in-process.
+  def self.register_native_codecs! : Nil
+    Luster::Codec.native_rgba8_decoder = ->(bytes : Bytes) do
+      if dec = Facet::NativeImage.decode_rgba(bytes)
+        {dec.pixels, dec.width, dec.height}
+      end
+    end
+
+    if Facet::NativeImage.has_libwebp?
+      Luster::Codec::WebP.native_encoder = ->(rgba : Bytes, w : Int32, h : Int32, quality : Int32, lossless : Bool) do
+        Facet::NativeImage.encode_webp(
+          Facet::NativeImage::DecodedRGBA.new(rgba, w, h),
+          quality: quality,
+          lossless: lossless
+        )
+      end
+
+      Luster::Codec::WebP.native_decoder = ->(bytes : Bytes) do
+        if dec = Facet::NativeImage.decode_rgba(bytes)
+          {dec.pixels, dec.width, dec.height}
+        end
+      end
+    end
+  end
 end
+
+Geode.register_native_codecs!

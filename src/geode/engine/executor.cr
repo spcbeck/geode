@@ -189,6 +189,7 @@ module Geode
         unless ctx.staged_output?
           cache.record_outputs(unit_outputs, pipeline_hashes)
         end
+        cache.flush_stat_cache
         target_report = target.post_build(ctx, all_artifacts)
         warnings.concat(target_report.diagnostics)
 
@@ -377,7 +378,9 @@ module Geode
           Providers::Helpers.run_shell_hooks(unit.pipeline.pre_hooks, vars, "pre_hook(#{unit.id})")
         end
 
-        outcome = provider.cook(unit, ctx)
+        outcome = Luster::Parallel.with_max_workers(ctx.unit_jobs(unit)) do
+          provider.cook(unit, ctx)
+        end
 
         unless unit.pipeline.post_hooks.empty?
           Providers::Helpers.run_shell_hooks(unit.pipeline.post_hooks, vars, "post_hook(#{unit.id})")

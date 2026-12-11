@@ -1,6 +1,6 @@
 SHARDS_ENV := $(if $(wildcard shard.override.yml),SHARDS_OVERRIDE=shard.override.yml,)
 
-.PHONY: dev-install build build-dev test watch watch-release check-updates sync sync-local install-hooks uninstall-hooks
+.PHONY: dev-install build build-dev test watch watch-release check-updates sync sync-local install-hooks uninstall-hooks bench bench-small
 
 dev-install:
 	@if [ ! -f shard.override.yml ] && [ -f shard.override.yml.example ]; then \
@@ -37,3 +37,9 @@ install-hooks:
 
 uninstall-hooks:
 	./scripts/install_sibling_hooks.sh --uninstall
+
+bench:
+	crystal run --release benchmarks/run.cr -- --scale medium
+
+bench-small:
+	crystal run --release benchmarks/run.cr -- --scale small --warmup 1 --runs 3

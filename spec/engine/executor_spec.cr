@@ -346,4 +346,79 @@ describe Geode::Engine::Executor do
       wide_units.each { |unit| ctx.unit_jobs(unit).should eq(1) }
     end
   end
+
+  it "incrementally re-cooks only affected downstream units for direct cache:// dependencies while preserving opaque depends_on invalidation" do
+    with_temp_dir do |dir|
+      raw_dir = File.join(dir, "raw")
+      s1_src = File.join(raw_dir, "s1")
+      opaque_src = File.join(raw_dir, "opaque")
+      FileUtils.mkdir_p(s1_src)
+      FileUtils.mkdir_p(opaque_src)
+
+      3.times { |i| File.write(File.join(s1_src, "item_#{i}.txt"), "v1-#{i}") }
+      File.write(File.join(opaque_src, "dep.txt"), "opaque-input")
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: generic
+        source_root: ./raw
+        res_root: ./dist
+        cache_dir: ./.geode-cache
+        pipelines:
+          - name: stage1
+            provider: exec
+            source: s1
+            output: cache://stage1
+            match: ["**/*.txt"]
+            options:
+              output_ext: ".s1"
+              cook_cmd: "cp {input} {output}"
+          - name: stage2
+            provider: exec
+            depends_on: [stage1]
+            source: cache://stage1
+            output: stage2
+            match: ["**/*.s1"]
+            options:
+              output_ext: ".s2"
+              cook_cmd: "cp {input} {output}"
+          - name: opaque_down
+            provider: exec
+            depends_on: [stage1]
+            source: opaque
+            output: opaque_out
+            match: ["**/*.txt"]
+            options:
+              output_ext: ".out"
+              cook_cmd: "cp {input} {output}"
+        YAML
+
+      registry = Geode.default_registry
+      cfg = Geode.load_manifest(manifest_path)
+      target = Geode::Targets.resolve(cfg.target)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path, jobs: 4)
+      cache = Geode::Engine::CacheStore.new(ctx.cache_dir)
+
+      # Cold build cooks all 7 units (3 stage1 + 3 stage2 + 1 opaque_down).
+      plan1 = Geode::Engine::Planner.plan(ctx, registry, defer_dependent_waves: true)
+      rep1 = Geode::Engine::Executor.run(plan1, ctx, registry, target, cache)
+      rep1.total_units.should eq(7)
+      rep1.cooked_units.should eq(7)
+      rep1.cached_units.should eq(0)
+
+      # Mutate 1 of 3 stage1 inputs: stage1 cooks 1, stage2 cooks 1 (per-file!), opaque_down cooks 1 (opaque!).
+      future = Time.utc + 5.seconds
+      mut_path = File.join(s1_src, "item_0.txt")
+      File.write(mut_path, "v2-0-modified")
+      File.utime(future, future, mut_path)
+
+      plan2 = Geode::Engine::Planner.plan(ctx, registry, defer_dependent_waves: true)
+      rep2 = Geode::Engine::Executor.run(plan2, ctx, registry, target, cache)
+      rep2.total_units.should eq(7)
+      rep2.cooked_units.should eq(3)
+      rep2.cached_units.should eq(4)
+      File.read(File.join(dir, "dist", "stage2", "item_0.s2")).should eq("v2-0-modified")
+    end
+  end
 end

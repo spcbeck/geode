@@ -6,3 +6,5 @@
 .geode-cache/
 /shard.override.yml
 /shard.lock
+/benchmarks/corpus/
+/benchmarks/results/

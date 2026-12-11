@@ -3,8 +3,51 @@ require "file_utils"
 require "json"
 require "random/secure"
 
+{% if flag?(:darwin) %}
+  private lib LibGeodeClone
+    fun clonefile(src : LibC::Char*, dst : LibC::Char*, flags : UInt32) : Int32
+  end
+{% elsif flag?(:linux) %}
+  private lib LibGeodeClone
+    FICLONE = 0x40049409_u64
+    fun ioctl(fd : Int32, request : LibC::ULong, ...) : Int32
+  end
+{% end %}
+
 module Geode
   module Engine
+    # Cached stat fingerprint (`mtime_ns`, `size`, `sha256`) for fast warm-build validation.
+    struct StatEntry
+      include JSON::Serializable
+
+      getter mtime_ns : Int64
+      getter size : Int64
+      getter sha256 : String
+
+      def initialize(
+        @mtime_ns : Int64,
+        @size : Int64,
+        @sha256 : String,
+      )
+      end
+    end
+
+    # Persistent stat-cache index stored under `.geode-cache/stat_cache.json`.
+    struct StatCacheFile
+      include JSON::Serializable
+
+      property version : Int32 = 1
+      property saved_at_ns : Int64 = 0_i64
+      property entries : Hash(String, StatEntry) = {} of String => StatEntry
+
+      def initialize(
+        @version : Int32 = 1,
+        @saved_at_ns : Int64 = 0_i64,
+        @entries : Hash(String, StatEntry) = {} of String => StatEntry,
+      )
+      end
+    end
+
     # Cached metadata record for a cooked `WorkUnit`.
     struct CacheEntry
       include JSON::Serializable
@@ -65,7 +108,17 @@ module Geode
     class CacheStore
       getter cache_dir : String
 
+      @stat_mutex = Mutex.new
+      @stat_loaded = false
+      @stat_dirty = false
+      @stat_saved_at_ns = 0_i64
+      @stat_entries = {} of String => StatEntry
+
       def initialize(@cache_dir : String)
+      end
+
+      def stat_cache_path : String
+        File.join(@cache_dir, "stat_cache.json")
       end
 
       def self.hash_file(path : String) : String
@@ -79,6 +132,65 @@ module Geode
           end
         end
         digest.final.hexstring
+      end
+
+      def hash_file(path : String) : String
+        expanded = File.expand_path(path)
+        info = File.info?(expanded)
+        raise ProviderError.new("Input file not found for hashing: #{path}") unless info && info.file?
+
+        mtime_ns = info.modification_time.to_unix_ns.to_i64
+        fsize = info.size
+
+        cached_sha : String? = nil
+        @stat_mutex.synchronize do
+          ensure_stat_loaded_locked
+          if entry = @stat_entries[expanded]?
+            if stat_entry_trustworthy?(entry, mtime_ns, fsize)
+              cached_sha = entry.sha256
+            end
+          end
+        end
+        return cached_sha if cached_sha
+
+        sha = self.class.hash_file(expanded)
+        @stat_mutex.synchronize do
+          ensure_stat_loaded_locked
+          @stat_entries[expanded] = StatEntry.new(mtime_ns: mtime_ns, size: fsize, sha256: sha)
+          @stat_dirty = true
+        end
+        sha
+      end
+
+      def record_stat(path : String, sha256 : String) : Nil
+        expanded = File.expand_path(path)
+        info = File.info?(expanded)
+        return unless info && info.file?
+
+        mtime_ns = info.modification_time.to_unix_ns.to_i64
+        fsize = info.size
+        @stat_mutex.synchronize do
+          ensure_stat_loaded_locked
+          @stat_entries[expanded] = StatEntry.new(mtime_ns: mtime_ns, size: fsize, sha256: sha256)
+          @stat_dirty = true
+        end
+      end
+
+      def flush_stat_cache : Nil
+        payload_bytes : Bytes? = nil
+        now_ns = 0_i64
+        @stat_mutex.synchronize do
+          return unless @stat_dirty
+          now_ns = Time.utc.to_unix_ns.to_i64
+          payload = StatCacheFile.new(version: 1, saved_at_ns: now_ns, entries: @stat_entries.dup)
+          payload_bytes = payload.to_json.to_slice
+          @stat_saved_at_ns = now_ns
+          @stat_dirty = false
+        end
+
+        if bytes = payload_bytes
+          atomic_write(stat_cache_path, bytes)
+        end
       end
 
       def compute_key(
@@ -100,12 +212,16 @@ module Geode
           {portable_path(input_path, ctx.source_root, ctx.base_dir), input_path}
         end
         portable_inputs.sort_by!(&.[0]).each do |(rel_in, abs_in)|
-          digest.update("in:#{rel_in}=#{self.class.hash_file(abs_in)}|")
+          digest.update("in:#{rel_in}=#{hash_file(abs_in)}|")
         end
 
         unit.depends_on_pipelines.uniq.sort!.each do |dep_name|
-          dep_hash = upstream_hashes[dep_name]? || ""
-          digest.update("dep:#{dep_name}=#{dep_hash}|")
+          if direct_file_dependency?(unit, dep_name, ctx)
+            digest.update("dep_direct:#{dep_name}|")
+          else
+            dep_hash = upstream_hashes[dep_name]? || ""
+            digest.update("dep:#{dep_name}=#{dep_hash}|")
+          end
         end
 
         digest.final.hexstring
@@ -121,10 +237,11 @@ module Geode
         restored = [] of Core::Artifact
         entry.artifacts.each do |artifact|
           dest = resolve_artifact_dest(artifact, ctx)
-          unless File.file?(dest) && self.class.hash_file(dest) == artifact.sha256
+          unless File.file?(dest) && hash_file(dest) == artifact.sha256
             blob = blob_path(artifact.sha256)
             return unless File.file?(blob)
             atomic_copy(blob, dest)
+            record_stat(dest, artifact.sha256)
           end
 
           restored << Core::Artifact.new(
@@ -148,6 +265,7 @@ module Geode
           next unless File.file?(artifact.path)
           blob = blob_path(artifact.sha256)
           atomic_copy(artifact.path, blob) unless File.file?(blob)
+          record_stat(artifact.path, artifact.sha256)
         end
 
         entry = CacheEntry.new(key: key, unit_id: unit_id, artifacts: artifacts)
@@ -363,6 +481,21 @@ module Geode
             bytes_freed += File.size(glb_sync_cache).to_i64
             File.delete(glb_sync_cache) unless dry_run
           end
+
+          stat_path = stat_cache_path
+          if File.file?(stat_path)
+            bytes_freed += File.size(stat_path).to_i64
+            File.delete(stat_path) unless dry_run
+          end
+
+          unless dry_run
+            @stat_mutex.synchronize do
+              @stat_entries.clear
+              @stat_dirty = false
+              @stat_saved_at_ns = 0_i64
+              @stat_loaded = true
+            end
+          end
         end
 
         if clean_staging
@@ -484,17 +617,84 @@ module Geode
         end
       end
 
+      private def direct_file_dependency?(
+        unit : Core::WorkUnit,
+        dep_name : String,
+        ctx : Core::BuildContext,
+      ) : Bool
+        return false if unit.inputs.empty?
+
+        dep_pipeline = ctx.manifest.pipelines.find { |pipe| pipe.name == dep_name }
+        return false unless dep_pipeline
+
+        dep_out_dir = File.expand_path(ctx.resolve_output(dep_pipeline.output))
+        dep_prefix = dep_out_dir + File::SEPARATOR
+        unit_src_dir = File.expand_path(ctx.resolve_pipeline_source(unit.pipeline))
+        return false unless unit_src_dir == dep_out_dir || unit_src_dir.starts_with?(dep_prefix)
+
+        unit.inputs.all? do |inp|
+          exp = File.expand_path(inp)
+          exp == dep_out_dir || exp.starts_with?(dep_prefix)
+        end
+      end
+
+      private def ensure_stat_loaded_locked : Nil
+        return if @stat_loaded
+        @stat_loaded = true
+        path = stat_cache_path
+        return unless File.file?(path)
+
+        loaded = StatCacheFile.from_json(File.read(path))
+        if loaded.version == 1
+          @stat_entries = loaded.entries
+          @stat_saved_at_ns = loaded.saved_at_ns
+        end
+      rescue
+        @stat_entries = {} of String => StatEntry
+        @stat_saved_at_ns = 0_i64
+      end
+
+      private def stat_entry_trustworthy?(entry : StatEntry, mtime_ns : Int64, fsize : Int64) : Bool
+        return false unless entry.size == fsize && entry.mtime_ns == mtime_ns
+
+        now_ns = Time.utc.to_unix_ns.to_i64
+        if (mtime_ns % 1_000_000_000_i64) == 0
+          mtime_ns < now_ns - 2_000_000_000_i64
+        else
+          mtime_ns < now_ns - 5_000_000_i64 || (@stat_saved_at_ns > 0_i64 && mtime_ns < @stat_saved_at_ns)
+        end
+      end
+
       private def atomic_copy(src : String, dest : String) : Nil
         dir = File.dirname(dest)
         Providers::Helpers.ensure_dir(dir)
         tmp = "#{dest}.tmp.#{Random::Secure.hex(6)}"
         begin
-          File.copy(src, tmp)
+          unless cow_copy_file(src, tmp)
+            File.delete?(tmp)
+            File.copy(src, tmp)
+          end
           File.rename(tmp, dest)
         rescue ex
           File.delete?(tmp)
           raise ex
         end
+      end
+
+      private def cow_copy_file(src : String, dst : String) : Bool
+        {% if flag?(:darwin) %}
+          LibGeodeClone.clonefile(src, dst, 0_u32) == 0
+        {% elsif flag?(:linux) %}
+          File.open(src, "rb") do |src_io|
+            File.open(dst, "wb") do |dst_io|
+              return LibGeodeClone.ioctl(dst_io.fd, LibGeodeClone::FICLONE, src_io.fd) == 0
+            end
+          end
+        {% else %}
+          false
+        {% end %}
+      rescue
+        false
       end
     end
   end

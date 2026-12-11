@@ -20,7 +20,7 @@ dependencies:
     version: ~> 0.6.0
   luster:
     github: spcbeck/luster
-    version: ~> 0.8.1
+    version: ~> 0.10.0
   chime:
     github: spcbeck/chime
     version: ~> 0.6.2

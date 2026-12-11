@@ -181,4 +181,58 @@ describe Geode::Engine::CacheStore do
       tracked_after.should_not contain(File.expand_path(out_b))
     end
   end
+
+  it "persists stat_cache.json, invalidates on mutation, removes it on clean, and isolates CoW blobs" do
+    with_temp_dir do |dir|
+      cache_dir = File.join(dir, ".geode-cache")
+      cache = Geode::Engine::CacheStore.new(cache_dir)
+      src_file = File.join(dir, "raw.txt")
+      out_file = File.join(dir, "out", "cooked.txt")
+      FileUtils.mkdir_p(File.dirname(out_file))
+      File.write(src_file, "alpha-payload")
+      File.write(out_file, "cooked-payload")
+
+      h1 = cache.hash_file(src_file)
+      h1.should eq(Geode::Engine::CacheStore.hash_file(src_file))
+      cache.flush_stat_cache
+      File.file?(cache.stat_cache_path).should be_true
+
+      # Reload into a fresh CacheStore instance and verify stat-cache lookup and mutation invalidation.
+      cache2 = Geode::Engine::CacheStore.new(cache_dir)
+      cache2.hash_file(src_file).should eq(h1)
+
+      future = Time.utc + 5.seconds
+      File.write(src_file, "beta-payload-changed")
+      File.utime(future, future, src_file)
+      h2 = cache2.hash_file(src_file)
+      h2.should_not eq(h1)
+      h2.should eq(Geode::Engine::CacheStore.hash_file(src_file))
+
+      # CoW blob isolation: mutating restored output must not corrupt the cached blob.
+      out_sha = Geode::Engine::CacheStore.hash_file(out_file)
+      art = Geode::Core::Artifact.new(
+        path: out_file,
+        logical_path: "out/cooked.txt",
+        provider: "exec",
+        pipeline: "p",
+        sha256: out_sha,
+        byte_size: File.size(out_file).to_i64
+      )
+      cache2.store("cowkey123", "p:cooked", [art])
+      File.delete(out_file)
+      cache2.restore_if_valid("cowkey123").should_not be_nil
+      File.write(out_file, "tampered-output")
+      File.utime(future + 2.seconds, future + 2.seconds, out_file)
+
+      # Re-restoring after tampering (or deletion) must still yield the original blob content.
+      cache2.restore_if_valid("cowkey123").should_not be_nil
+      File.read(out_file).should eq("cooked-payload")
+
+      cache2.flush_stat_cache
+      File.file?(cache2.stat_cache_path).should be_true
+      cleaned = cache2.clean(clean_cache: true, clean_stale: false, active_outputs: Set(String).new)
+      cleaned.cache_entries_removed.should be >= 1
+      File.file?(cache2.stat_cache_path).should be_false
+    end
+  end
 end
