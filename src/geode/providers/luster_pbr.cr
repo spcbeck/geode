@@ -170,7 +170,11 @@ module Geode
 
         cooked_image_outputs(unit).each do |path|
           info = ctx.inspect_image(path)
-          vram = Luster::VramEstimate.from_dimensions(info.width, info.height, info.has_alpha?, info.face_count)
+          vram = Luster::VramEstimate.from_image_info(info)
+          meta = {} of String => String
+          if cicp = info.cicp
+            meta["cicp"] = cicp.label
+          end
           records << Core::AssetRecord.new(
             path: path,
             logical_path: ctx.logical_path(path),
@@ -182,7 +186,8 @@ module Geode
             width: info.width,
             height: info.height,
             mip_levels: info.mip_levels,
-            format: info.format.label
+            format: info.format.label,
+            meta: meta
           )
         end
 

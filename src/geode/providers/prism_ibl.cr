@@ -9,6 +9,8 @@ module Geode
 
       KNOWN_OPTIONS = Set{
         "format",
+        "ktx2_mode",
+        "ktx2_quality",
         "emit_brdf_lut",
         "emit_gdshaderinc",
         "include_output_dir",
@@ -158,8 +160,7 @@ module Geode
         tex_entries.each do |(path, has_mips)|
           next unless File.file?(path)
           info = ctx.inspect_image(path)
-          base_vram = info.width.to_i64 * info.height.to_i64 * 8_i64
-          total_vram += has_mips ? (base_vram * 4_i64) // 3_i64 : base_vram
+          total_vram += estimate_ibl_vram(info, has_mips)
 
           if limit_sz = max_size
             if info.width > limit_sz || info.height > limit_sz
@@ -194,8 +195,8 @@ module Geode
         ].each do |(role, path, has_mips)|
           next unless File.file?(path)
           info = ctx.inspect_image(path)
-          base_vram = info.width.to_i64 * info.height.to_i64 * 8_i64
-          vram = has_mips ? (base_vram * 4_i64) // 3_i64 : base_vram
+          vram = estimate_ibl_vram(info, has_mips)
+          fmt_label = info.gpu_format || "rgba16f"
           records << Core::AssetRecord.new(
             path: path,
             logical_path: ctx.logical_path(path),
@@ -207,7 +208,7 @@ module Geode
             width: info.width,
             height: info.height,
             mip_levels: has_mips ? info.mip_levels : 1,
-            format: "rgba16f",
+            format: fmt_label,
             meta: {"role" => role, "file_format" => info.format.label}
           )
         end
@@ -257,6 +258,8 @@ module Geode
       ) : Prism::IBL::Recipe
         base = Prism::IBL::Recipe.load_file(recipe_path)
         fmt = pipeline.option_string("format").try { |str| Luster::Format.parse(str) } || base.format
+        ktx2_mode = pipeline.option_string("ktx2_mode").try { |str| Luster::Ktx2Mode.parse(str) } || base.ktx2_mode
+        ktx2_quality = pipeline.option_int("ktx2_quality") || base.ktx2_quality
         emit_brdf_opt = pipeline.option_bool("emit_brdf_lut")
         emit_inc_opt = pipeline.option_bool("emit_gdshaderinc")
         emit_imp_opt = pipeline.option_bool("emit_godot_import")
@@ -277,6 +280,8 @@ module Geode
           brdf_size: base.brdf_size,
           brdf_samples: base.brdf_samples,
           format: fmt,
+          ktx2_mode: ktx2_mode,
+          ktx2_quality: ktx2_quality,
           emit_brdf_lut: emit_brdf_opt.nil? ? base.emit_brdf_lut? : emit_brdf_opt,
           emit_gdshaderinc: emit_inc_opt.nil? ? base.emit_gdshaderinc? : emit_inc_opt,
           emit_godot_import: emit_imp_opt.nil? ? (base.emit_godot_import? || default_imp) : emit_imp_opt,
@@ -314,6 +319,14 @@ module Geode
         cand_recipe = File.expand_path(src, recipe_dir)
         return cand_recipe if File.file?(cand_recipe)
         File.expand_path(src, ctx.source_root)
+      end
+
+      private def estimate_ibl_vram(info : Luster::ImageInfo, has_mips : Bool) : Int64
+        if info.gpu_format.try(&.starts_with?("BASIS_UASTC_HDR"))
+          return Luster::VramEstimate.from_image_info(info).astc_4x4_bytes
+        end
+        base_vram = info.width.to_i64 * info.height.to_i64 * 8_i64
+        has_mips ? (base_vram * 4_i64) // 3_i64 : base_vram
       end
 
       private def diag(pipeline : String, path : String, rule : String, message : String, strict : Bool) : Core::Diagnostic
