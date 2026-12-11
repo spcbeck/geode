@@ -72,13 +72,10 @@ jobs:
       - name: Install shards & build native extensions
         run: shards install
 
-      - name: Run spec suite (default)
+      - name: Run spec suite
         run: crystal spec
-
-      - name: Run spec suite (-Dexecution_context)
-        run: crystal spec -Dexecution_context
 
       - name: Build release binary
         run: |
-          shards build --release -Dexecution_context
+          shards build --release
           ./bin/geode --version

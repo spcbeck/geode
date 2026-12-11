@@ -1,10 +1,12 @@
+require "wait_group"
+
 module Geode
   module Engine
     # Bounded multi-core worker pool helper for parallel asset cooking, checking, and inspection.
     module Parallel
-      {% if flag?(:execution_context) %}
+      {% unless flag?(:without_mt) %}
         @@pool : Fiber::ExecutionContext::Parallel? = nil
-        @@pool_mutex = Mutex.new
+        @@pool_mutex = Sync::Mutex.new
 
         def self.acquire_pool(worker_count : Int32) : Fiber::ExecutionContext::Parallel
           @@pool_mutex.synchronize do
@@ -20,19 +22,19 @@ module Geode
         end
       {% end %}
 
-      # Maps `items` across up to `jobs` parallel workers when compiled with `-Dexecution_context`.
+      # Maps `items` across up to `jobs` parallel workers (`-Dwithout_mt` disables multi-threading).
       def self.map(items : Array(T), jobs : Int32, &block : T -> U) : Array(U) forall T, U
         return [] of U if items.empty?
 
         worker_count = Math.max(1, Math.min(jobs, items.size))
 
-        {% if flag?(:execution_context) %}
+        {% unless flag?(:without_mt) %}
           if worker_count > 1
             results = Array(U?).new(items.size, nil)
             errors = Array(Exception?).new(items.size, nil)
             pool = acquire_pool(worker_count)
             next_idx = Atomic(Int32).new(0)
-            done = Channel(Nil).new(worker_count)
+            wg = WaitGroup.new(worker_count)
 
             worker_count.times do
               pool.spawn do
@@ -47,12 +49,12 @@ module Geode
                     end
                   end
                 ensure
-                  done.send(nil)
+                  wg.done
                 end
               end
             end
 
-            worker_count.times { done.receive }
+            wg.wait
             errors.each { |err| raise err if err }
             return results.map(&.as(U))
           end

@@ -10,7 +10,7 @@ targets:
   geode:
     main: src/geode/cli_main.cr
 
-crystal: ">= 1.14.0"
+crystal: ">= 1.22.0"
 
 license: MIT
 
@@ -23,7 +23,7 @@ dependencies:
     version: ~> 0.10.0
   chime:
     github: spcbeck/chime
-    version: ~> 0.6.2
+    version: ~> 0.7.0
   strata:
     github: spcbeck/strata
     version: ~> 0.6.2

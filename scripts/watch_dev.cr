@@ -59,7 +59,6 @@ end
 def run_build(geode_root : String, release : Bool, override_exists : Bool) : Int32
   args = ["build"]
   args << "--release" if release
-  args << "-Dexecution_context"
 
   env = override_exists ? {"SHARDS_OVERRIDE" => "shard.override.yml"} : nil
   started = Time.utc
@@ -111,7 +110,6 @@ build_cmd = String.build do |io|
   io << "SHARDS_OVERRIDE=shard.override.yml " if override_exists
   io << "shards build"
   io << " --release" if release
-  io << " -Dexecution_context"
 end
 
 puts "[geode-watch] Build command: #{build_cmd}"

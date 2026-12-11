@@ -9,9 +9,9 @@ module Geode
     # Shared file-matching, template expansion, hook execution, and fingerprint helpers for providers.
     module Helpers
       SKIP_DIRS = Set{".git", ".godot", ".geode-cache", "node_modules", ".shards"}
-      @@dir_mutex = Mutex.new
+      @@dir_mutex = Sync::Mutex.new
 
-      # Thread-safe directory creation under `-Dexecution_context`.
+      # Thread-safe directory creation under parallel execution.
       def self.ensure_dir(path : String) : Nil
         return if path.empty? || path == "." || Dir.exists?(path)
         @@dir_mutex.synchronize do

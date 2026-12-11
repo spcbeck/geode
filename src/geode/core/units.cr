@@ -56,7 +56,7 @@ module Geode
       end
 
       @@glob_cache = Hash(String, Regex).new
-      @@glob_mutex = Mutex.new
+      @@glob_mutex = Sync::Mutex.new
 
       # Matches a glob pattern (`*`, `**`, `?`) against a path using `/` separators.
       def self.glob_match?(pattern : String, path : String) : Bool

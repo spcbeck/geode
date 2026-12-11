@@ -54,9 +54,9 @@ if [ "\${GEODE_NO_REBUILD:-0}" != "1" ]; then
     (
       cd "$GEODE_ROOT" || exit 1
       if [ -f "shard.override.yml" ]; then
-        SHARDS_OVERRIDE=shard.override.yml shards build --release -Dexecution_context
+        SHARDS_OVERRIDE=shard.override.yml shards build --release
       else
-        shards build --release -Dexecution_context
+        shards build --release
       fi
     ) >"\$LOG_FILE" 2>&1
     rc=\$?

@@ -69,7 +69,7 @@ module Geode
         strict : Bool = false,
       ) : DoctorReport
         checks = [] of DoctorCheck
-        exec_ctx = {% if flag?(:execution_context) %}true{% else %}false{% end %}
+        exec_ctx = {% if flag?(:without_mt) %}false{% else %}true{% end %}
         registry = Geode.default_registry
 
         shards = {
@@ -86,15 +86,15 @@ module Geode
             name: "runtime.execution_context",
             category: "runtime",
             status: "ok",
-            detail: "Built with -Dexecution_context (#{Geode.default_jobs} logical CPU worker(s) default)"
+            detail: "Multi-threaded execution contexts active (#{Geode.default_jobs} logical CPU worker(s) default)"
           )
         else
           DoctorCheck.new(
             name: "runtime.execution_context",
             category: "runtime",
             status: "warn",
-            detail: "Built without -Dexecution_context (parallel worker pools fall back to single-threaded execution)",
-            hint: "Rebuild with -Dexecution_context for multi-threaded execution"
+            detail: "Built with -Dwithout_mt (parallel worker pools fall back to single-threaded execution)",
+            hint: "Rebuild without -Dwithout_mt for multi-threaded execution"
           )
         end
 

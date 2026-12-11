@@ -87,8 +87,8 @@ jobs:
         if: steps.sync.outputs.changed == 'true' && steps.pr_state.outputs.skip != 'true'
         run: |
           shards install
-          crystal spec -Dexecution_context
-          shards build --release -Dexecution_context
+          crystal spec
+          shards build --release
           ./bin/geode --version
 
       - name: Commit and push bump branch

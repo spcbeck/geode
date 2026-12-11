@@ -19,6 +19,8 @@ jobs:
         include:
           - os: ubuntu-latest
             artifact: geode-linux-x86_64
+          - os: ubuntu-24.04-arm
+            artifact: geode-linux-arm64
           - os: macos-latest
             artifact: geode-macos-arm64
 
@@ -45,7 +47,7 @@ jobs:
       - name: Install shards & build release binary
         run: |
           shards install
-          shards build --release -Dexecution_context
+          shards build --release
           ./bin/geode --version
 
       - name: Package release archive

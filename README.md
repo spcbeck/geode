@@ -18,17 +18,17 @@ brew install --build-from-source ./packaging/homebrew/geode.rb
 
 ### Prerequisites (Build from source)
 
-- Crystal `>= 1.14.0` and a C/C++ toolchain + `cmake` (`facet` builds native extensions via `ext/build_all.sh` during `shards install`)
+- Crystal `>= 1.22.0` and a C/C++ toolchain + `cmake` (`facet` builds native extensions via `ext/build_all.sh` during `shards install`)
 - `libogg`, `libvorbis`, `libmpg123`, `libmp3lame`, and `libwebp` development libraries (`chime` links against native Vorbis/Ogg, `libmpg123`, and `libmp3lame` for audio; pass `-Dwithout_mpg123` or `-Dwithout_lame` to build without them)
 
 ### Build from source
 
 ```sh
 shards install
-shards build --release -Dexecution_context
+shards build --release
 ```
 
-The standalone binary is placed at `bin/geode`. Compiling with `-Dexecution_context` enables multi-core Crystal parallel execution across independent work units.
+The standalone binary is placed at `bin/geode`. Multi-core Crystal parallel execution (`Fiber::ExecutionContext::Parallel`) is enabled by default across independent work units.
 
 ### Local Co-Development (`shard.override.yml`)
 
@@ -60,7 +60,7 @@ make sync-local
 
 ### Automated Subpackage Bumps (GitHub Actions)
 
-[`.github/workflows/update-subpackages.yml`](.github/workflows/update-subpackages.yml) checks for new `spcbeck/*` subpackage tags daily (and can be triggered manually via `workflow_dispatch` or immediately on release via `repository_dispatch` with event type `subpackage-released`), verifies `shards install`, `crystal spec -Dexecution_context`, and `shards build --release -Dexecution_context`, and opens/updates a PR on `chore/bump-subpackages`.
+[`.github/workflows/update-subpackages.yml`](.github/workflows/update-subpackages.yml) checks for new `spcbeck/*` subpackage tags daily (and can be triggered manually via `workflow_dispatch` or immediately on release via `repository_dispatch` with event type `subpackage-released`), verifies `shards install`, `crystal spec`, and `shards build --release`, and opens/updates a PR on `chore/bump-subpackages`.
 
 - In GitHub repository settings (**Settings → Actions → General → Workflow permissions**), enable **Allow GitHub Actions to create and approve pull requests**.
 - Optional: to trigger `geode` immediately when a subpackage cuts a release, add a step to the subpackage's `release.yml` using a PAT/App token stored in `GEODE_DISPATCH_TOKEN`:
@@ -88,7 +88,7 @@ make sync-local
 | `geode imports` | Enforce, audit (`--check`), or prune orphaned `.godot/imported/` files in Godot 4 (supports `--profile`) |
 | `geode audit-unused` | Detect or prune unreferenced extracted GLB textures in Godot 4 projects |
 | `geode clean` | Clear `.geode-cache/`, `cache://` staging dirs (`--staging`), `--output-root`, and/or stale cooked outputs (`--stale`, `--profile`) |
-| `geode doctor` | Verify runtime (`-Dexecution_context`, default `-j`), companion shard versions, native/CLI tools, and manifest health |
+| `geode doctor` | Verify runtime (multi-threaded execution context, default `-j`), companion shard versions, native/CLI tools, and manifest health |
 | `geode completions` | Generate `bash`, `zsh`, or `fish` shell completion scripts |
 
 Exit codes: `0` on success, `1` on config/planning/provider/execution/CLI usage error, `2` on budget, `--strict`, or hygiene check violation. When `--json` is passed on a failing invocation, `geode` writes a structured JSON error envelope (`{"passed": false, "error": ..., "kind": ..., "exit_code": ...}`) to `stdout`.

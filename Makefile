@@ -9,13 +9,13 @@ dev-install:
 	SHARDS_OVERRIDE=shard.override.yml shards install
 
 build:
-	$(SHARDS_ENV) shards build --release -Dexecution_context
+	$(SHARDS_ENV) shards build --release
 
 build-dev:
-	$(SHARDS_ENV) shards build -Dexecution_context
+	$(SHARDS_ENV) shards build
 
 test:
-	$(SHARDS_ENV) crystal spec -Dexecution_context
+	$(SHARDS_ENV) crystal spec
 
 watch:
 	crystal run scripts/watch_dev.cr

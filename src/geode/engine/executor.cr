@@ -1,6 +1,7 @@
 require "digest/sha256"
 require "file_utils"
 require "json"
+require "wait_group"
 
 module Geode
   module Engine
@@ -84,7 +85,7 @@ module Geode
         total_units_executed = 0
         cooked_count = 0
         cached_count = 0
-        log_mutex = Mutex.new
+        log_mutex = Sync::Mutex.new
         verbose = ctx.verbosity.verbose? && !progress_io.nil?
 
         plan.waves.each do |wave|
@@ -194,8 +195,9 @@ module Geode
         warnings.concat(target_report.diagnostics)
 
         elapsed = (Time.instant - started).total_milliseconds
+        bake_error = target_report.diagnostics.any? { |diag| diag.rule.starts_with?("godot4.bake_shaders.") && diag.error? }
         strict_diag_fail = ctx.strict? && warnings.any? { |diag| diag.error? || diag.warning? }
-        passed = all_failures.empty? && !strict_diag_fail
+        passed = all_failures.empty? && !bake_error && !strict_diag_fail
         BuildReport.new(
           profile: ctx.profile,
           target: target.name,
@@ -221,7 +223,7 @@ module Geode
         cache : CacheStore,
         upstream_hashes : Hash(String, String),
         progress_io : IO?,
-        log_mutex : Mutex,
+        log_mutex : Sync::Mutex,
         verbose : Bool,
       ) : Array(UnitSlotResult)
         results = Array(UnitSlotResult?).new(units.size, nil)
@@ -266,19 +268,19 @@ module Geode
         cache : CacheStore,
         upstream_hashes : Hash(String, String),
         progress_io : IO?,
-        log_mutex : Mutex,
+        log_mutex : Sync::Mutex,
         verbose : Bool,
       ) : Nil
         worker_count = Math.max(1, Math.min(max_workers, batch.size))
         inner_jobs = Math.max(1, max_workers // worker_count)
         batch.each { |(_, unit)| ctx.set_unit_jobs(unit.id, inner_jobs) }
 
-        {% if flag?(:execution_context) %}
+        {% unless flag?(:without_mt) %}
           if worker_count > 1
             batch.map { |(_, unit)| unit.output_dir }.uniq.each { |dir| Providers::Helpers.ensure_dir(dir) }
             pool = Parallel.acquire_pool(worker_count)
             next_idx = Atomic(Int32).new(0)
-            done = Channel(Nil).new(worker_count)
+            wg = WaitGroup.new(worker_count)
 
             worker_count.times do
               pool.spawn do
@@ -290,12 +292,12 @@ module Geode
                     results[orig_idx] = execute_unit_slot(unit, ctx, registry, cache, upstream_hashes, progress_io, log_mutex, verbose)
                   end
                 ensure
-                  done.send(nil)
+                  wg.done
                 end
               end
             end
 
-            worker_count.times { done.receive }
+            wg.wait
             unless ctx.keep_going?
               results.each do |slot|
                 if slot && (err = slot[1])
@@ -323,7 +325,7 @@ module Geode
         cache : CacheStore,
         upstream_hashes : Hash(String, String),
         progress_io : IO?,
-        log_mutex : Mutex,
+        log_mutex : Sync::Mutex,
         verbose : Bool,
       ) : UnitSlotResult
         outcome = execute_unit(unit, ctx, registry, cache, upstream_hashes)
@@ -433,7 +435,7 @@ module Geode
         end
       end
 
-      private def self.log_progress(io : IO?, mutex : Mutex, message : String) : Nil
+      private def self.log_progress(io : IO?, mutex : Sync::Mutex, message : String) : Nil
         return unless out_io = io
         mutex.synchronize do
           out_io.puts(message)

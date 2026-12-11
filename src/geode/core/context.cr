@@ -28,7 +28,7 @@ module Geode
       getter? cow_staged : Bool
       getter verbosity : Verbosity
       getter cooked_shared_normals : Set(String)
-      getter shared_normal_mutex : Mutex
+      getter shared_normal_mutex : Sync::Mutex
 
       def initialize(
         @manifest : Manifest::Config,
@@ -52,12 +52,12 @@ module Geode
         @res_root = output_root ? File.expand_path(output_root) : @origin_res_root
         @cache_dir = File.expand_path(@manifest.cache_dir, @base_dir)
         @cooked_shared_normals = Set(String).new
-        @shared_normal_mutex = Mutex.new
+        @shared_normal_mutex = Sync::Mutex.new
         @image_info_cache = Hash(String, {Int128, Int64, Luster::ImageInfo}).new
         @audio_info_cache = Hash(String, {Int128, Int64, Chime::AudioInfo}).new
-        @inspection_mutex = Mutex.new
+        @inspection_mutex = Sync::Mutex.new
         @unit_jobs = Hash(String, Int32).new
-        @unit_jobs_mutex = Mutex.new
+        @unit_jobs_mutex = Sync::Mutex.new
       end
 
       def inspect_image(path : String) : Luster::ImageInfo

@@ -108,7 +108,7 @@ module Geode
     class CacheStore
       getter cache_dir : String
 
-      @stat_mutex = Mutex.new
+      @stat_mutex = Sync::Mutex.new
       @stat_loaded = false
       @stat_dirty = false
       @stat_saved_at_ns = 0_i64
