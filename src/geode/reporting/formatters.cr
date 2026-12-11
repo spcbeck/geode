@@ -141,6 +141,24 @@ module Geode
           io.puts "  [unused] #{item.logical_path} (#{format_bytes(item.disk_bytes + item.imported_bytes)}, parent: #{item.parent_glb})"
         end
       end
+
+      def self.doctor_text(io : IO, report : DoctorReport) : Nil
+        status = report.passed? ? "PASSED" : "FAILED"
+        io.puts "Geode doctor #{status} (geode #{report.geode_version}, crystal #{report.crystal_version})"
+        io.puts "  execution_context: #{report.execution_context?} (default -j: #{report.default_jobs})"
+        if mpath = report.manifest_path
+          io.puts "  manifest:          #{mpath}"
+        end
+        shard_list = report.shards.keys.sort!.map { |name| "#{name}=#{report.shards[name]}" }.join(", ")
+        io.puts "  shards:            #{shard_list}"
+        io.puts "  checks:"
+        report.checks.each do |chk|
+          io.puts "    [#{chk.status.upcase}] #{chk.name}: #{chk.detail}"
+          if hint = chk.hint
+            io.puts "      hint: #{hint}"
+          end
+        end
+      end
     end
   end
 end

@@ -35,7 +35,7 @@ module Geode
         @manifest_path : String,
         @profile : String? = nil,
         @only : Set(String)? = nil,
-        @jobs : Int32 = 4,
+        @jobs : Int32 = Geode.default_jobs,
         @force : Bool = false,
         @dry_run : Bool = false,
         @strict : Bool = false,

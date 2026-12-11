@@ -7,12 +7,14 @@ module Geode
       getter manifest_path : String
       getter source_root : String
       getter res_root : String?
+      getter target : String?
       getter? force : Bool
 
       def initialize(
         @manifest_path : String = "geode.yml",
         @source_root : String = "./assets_src",
         @res_root : String? = nil,
+        @target : String? = nil,
         @force : Bool = false,
       )
       end
@@ -28,6 +30,7 @@ module Geode
       getter res_root : String
       getter? detected_godot : Bool
       getter detected_imports : Array(String)
+      getter detected_pipelines : Array(String) = [] of String
 
       def initialize(
         @manifest_path : String,
@@ -36,29 +39,61 @@ module Geode
         @res_root : String,
         @detected_godot : Bool,
         @detected_imports : Array(String),
+        @detected_pipelines : Array(String) = [] of String,
       )
       end
     end
 
-    # Scaffolds a starter `geode.yml` with auto-detection for Godot 4 and legacy tool configs.
+    # Scaffolds a starter `geode.yml` with auto-detection for target, source folders, and legacy tool configs.
     module Initializer
+      alias DetectedDirs = NamedTuple(
+        audio: String?,
+        sprite: String?,
+        atlas: String?,
+        tileset: String?,
+        svg: String?,
+        sky: String?,
+        geo: String?,
+        shader: String?,
+        lut: String?,
+        bake: String?,
+        atmo: String?,
+        ibl: String?,
+        vol: String?,
+      )
+
       def self.run(options : InitOptions = InitOptions.new) : InitReport
         dest = File.expand_path(options.manifest_path)
         if File.exists?(dest) && !options.force?
           raise ConfigError.new("Manifest already exists at '#{dest}' (pass --force to overwrite)")
         end
 
+        target_name = if raw_target = options.target
+                        Targets.resolve(raw_target).name
+                      else
+                        "godot4"
+                      end
+
         base_dir = File.dirname(dest)
         source_root_abs = File.expand_path(options.source_root, base_dir)
-        res_root, detected_godot = detect_res_root(base_dir, options.res_root)
+        res_root, detected_godot = detect_res_root(base_dir, options.res_root, target_name)
         detected_imports = [] of String
 
-        audio_source = Dir.exists?(File.join(source_root_abs, "audio")) ? "audio" : nil
-        sprite_source = if Dir.exists?(File.join(source_root_abs, "ui"))
-                          "ui"
-                        elsif Dir.exists?(File.join(source_root_abs, "sprites"))
-                          "sprites"
-                        end
+        dirs : DetectedDirs = {
+          audio:   first_existing_dir(source_root_abs, ["audio"]),
+          sprite:  first_existing_dir(source_root_abs, ["ui", "sprites"]),
+          atlas:   first_existing_dir(source_root_abs, ["atlases"]),
+          tileset: first_existing_dir(source_root_abs, ["tilesets", "tiles"]),
+          svg:     first_existing_dir(source_root_abs, ["svg", "icons"]),
+          sky:     first_existing_dir(source_root_abs, ["skyboxes", "sky", "hdri"]),
+          geo:     first_existing_dir(source_root_abs, ["geo", "crystalline"]),
+          shader:  first_existing_dir(source_root_abs, ["shaders"]),
+          lut:     first_existing_dir(source_root_abs, ["luts"]),
+          bake:    first_existing_dir(source_root_abs, ["procedural"]),
+          atmo:    first_existing_dir(source_root_abs, ["atmo"]),
+          ibl:     first_existing_dir(source_root_abs, ["ibl"]),
+          vol:     first_existing_dir(source_root_abs, ["vol"]),
+        }
 
         luster_manifest = File.file?(File.join(base_dir, "luster.yml")) ? "./luster.yml" : nil
         detected_imports << luster_manifest if luster_manifest
@@ -76,10 +111,19 @@ module Geode
                        end
         detected_imports << facet_budget if facet_budget
 
-        godot_import_cfg = File.file?(File.join(base_dir, "godot_imports.json")) ? "./godot_imports.json" : nil
+        godot_import_cfg = if target_name == "godot4" && File.file?(File.join(base_dir, "godot_imports.json"))
+                             "./godot_imports.json"
+                           end
         detected_imports << godot_import_cfg if godot_import_cfg
 
+        detected_pipelines = collect_detected_pipelines(
+          luster_manifest: luster_manifest,
+          chime_manifest: chime_manifest,
+          dirs: dirs
+        )
+
         yaml_content = render_manifest(
+          target_name: target_name,
           source_root: options.source_root,
           res_root: res_root,
           luster_manifest: luster_manifest,
@@ -87,8 +131,7 @@ module Geode
           facet_pipeline: facet_pipeline,
           facet_budget: facet_budget,
           godot_import_cfg: godot_import_cfg,
-          audio_source: audio_source,
-          sprite_source: sprite_source
+          dirs: dirs
         )
 
         Providers::Helpers.ensure_dir(base_dir)
@@ -96,18 +139,55 @@ module Geode
 
         InitReport.new(
           manifest_path: dest,
-          target: "godot4",
+          target: target_name,
           source_root: options.source_root,
           res_root: res_root,
           detected_godot: detected_godot,
-          detected_imports: detected_imports
+          detected_imports: detected_imports,
+          detected_pipelines: detected_pipelines
         )
       end
 
-      private def self.detect_res_root(base_dir : String, explicit : String?) : {String, Bool}
+      private def self.first_existing_dir(base : String, candidates : Array(String)) : String?
+        candidates.each do |rel|
+          return rel if Dir.exists?(File.join(base, rel))
+        end
+        nil
+      end
+
+      private def self.collect_detected_pipelines(
+        luster_manifest : String?,
+        chime_manifest : String?,
+        dirs : DetectedDirs,
+      ) : Array(String)
+        providers = [] of String
+        providers << "luster.pbr" unless luster_manifest
+        providers << "crystalline.geo" if dirs[:geo]
+        providers << "facet.3d"
+        providers << "luster.sky" if dirs[:sky]
+        providers << "strata.sprite" if dirs[:sprite]
+        providers << "strata.atlas" if dirs[:atlas]
+        providers << "strata.tileset" if dirs[:tileset]
+        providers << "strata.svg" if dirs[:svg]
+        providers << "chime.audio" if dirs[:audio] && chime_manifest.nil?
+        providers << "prism.shader" if dirs[:shader]
+        providers << "prism.lut" if dirs[:lut]
+        providers << "prism.bake" if dirs[:bake]
+        providers << "prism.atmo" if dirs[:atmo]
+        providers << "prism.ibl" if dirs[:ibl]
+        providers << "prism.vol" if dirs[:vol]
+        providers.uniq!
+        providers
+      end
+
+      private def self.detect_res_root(base_dir : String, explicit : String?, target_name : String) : {String, Bool}
         if exp = explicit
-          has_proj = File.file?(File.join(File.expand_path(exp, base_dir), "project.godot"))
+          has_proj = target_name == "godot4" && File.file?(File.join(File.expand_path(exp, base_dir), "project.godot"))
           return {exp, has_proj}
+        end
+
+        unless target_name == "godot4"
+          return {"./dist", false}
         end
 
         candidates = [
@@ -123,6 +203,7 @@ module Geode
       end
 
       private def self.render_manifest(
+        target_name : String,
         source_root : String,
         res_root : String,
         luster_manifest : String?,
@@ -130,12 +211,16 @@ module Geode
         facet_pipeline : String?,
         facet_budget : String?,
         godot_import_cfg : String?,
-        audio_source : String? = nil,
-        sprite_source : String? = nil,
+        dirs : DetectedDirs,
       ) : String
+        is_godot = target_name == "godot4"
+        is_web = target_name == "web"
+        audio_source = dirs[:audio]
+        sprite_source = dirs[:sprite]
+
         String.build do |io|
           io.puts "version: 1"
-          io.puts "target: godot4"
+          io.puts "target: #{target_name}"
           io.puts "source_root: #{source_root}"
           io.puts "res_root: #{res_root}"
           io.puts "cache_dir: .geode-cache"
@@ -170,22 +255,37 @@ module Geode
                     options:
                       compress: false
                       lod_tiers: null
-                godot:
-                  prune_orphans: false
+            YAML
+
+          if is_godot
+            io.puts <<-YAML
+                  godot:
+                    prune_orphans: false
+              YAML
+          end
+
+          io.puts <<-YAML
               release:
                 pipelines:
                   "*":
                     options:
                       strict: true
-                godot:
-                  enforce_imports_on_build: true
-                  prune_orphans: true
-                  strict_imports: true
-
-            pipelines:
             YAML
 
+          if is_godot
+            io.puts <<-YAML
+                  godot:
+                    enforce_imports_on_build: true
+                    prune_orphans: true
+                    strict_imports: true
+              YAML
+          end
+
+          io.puts ""
+          io.puts "pipelines:"
+
           unless luster_manifest
+            tex_format = is_web ? "webp" : "png"
             io.puts <<-YAML
                 - name: textures
                   provider: luster.pbr
@@ -193,11 +293,24 @@ module Geode
                   output: assets/textures
                   options:
                     max_size: 2048
-                    format: png
-                    emit_material: true
+                    format: #{tex_format}
+              YAML
+            io.puts "      emit_material: true" if is_godot
+            io.puts <<-YAML
                   budgets:
                     max_size: 2048
                     require_pot: true
+              YAML
+          end
+
+          if geo_src = dirs[:geo]
+            io.puts <<-YAML
+                - name: procedural_geo
+                  provider: crystalline.geo
+                  source: #{geo_src}
+                  output: assets/models_geo
+                  options:
+                    emit_uv2: true
               YAML
           end
 
@@ -220,6 +333,19 @@ module Geode
                   max_draw_calls: 20
                   require_pow2: true
             YAML
+
+          if sky_src = dirs[:sky]
+            sky_format = is_web ? "png" : "ktx2"
+            io.puts <<-YAML
+                - name: skyboxes
+                  provider: luster.sky
+                  source: #{sky_src}
+                  output: assets/skyboxes
+                  options:
+                    format: #{sky_format}
+                    face_size: 512
+              YAML
+          end
 
           if src = sprite_source
             io.puts <<-YAML
@@ -249,16 +375,53 @@ module Geode
               YAML
           end
 
-          io.puts <<-YAML
-              # - name: sprite_atlas
-              #   provider: strata.atlas
-              #   source: sprites
-              #   output: assets/atlases
-              #   options:
-              #     name: atlas
-              #     pot: true
-              #     emit_godot_atlas: true
-            YAML
+          if atlas_src = dirs[:atlas]
+            io.puts <<-YAML
+                - name: sprite_atlas
+                  provider: strata.atlas
+                  source: #{atlas_src}
+                  output: assets/atlases
+                  options:
+                    name: atlas
+                    pot: true
+              YAML
+            io.puts "      emit_godot_atlas: true" if is_godot
+          else
+            io.puts <<-YAML
+                # - name: sprite_atlas
+                #   provider: strata.atlas
+                #   source: sprites
+                #   output: assets/atlases
+                #   options:
+                #     name: atlas
+                #     pot: true
+              YAML
+            io.puts "  #     emit_godot_atlas: true" if is_godot
+          end
+
+          if ts_src = dirs[:tileset]
+            io.puts <<-YAML
+                - name: tilesets
+                  provider: strata.tileset
+                  source: #{ts_src}
+                  output: assets/tilesets
+                  options:
+                    name: tileset
+                    format: png
+              YAML
+          end
+
+          if svg_src = dirs[:svg]
+            io.puts <<-YAML
+                - name: svg_icons
+                  provider: strata.svg
+                  source: #{svg_src}
+                  output: assets/svg
+                  options:
+                    format: png
+                    scale: 2.0
+              YAML
+          end
 
           unless chime_manifest
             if src = audio_source
@@ -290,23 +453,106 @@ module Geode
             end
           end
 
+          if sh_src = dirs[:shader]
+            io.puts <<-YAML
+                - name: shaders
+                  provider: prism.shader
+                  source: #{sh_src}
+                  output: assets/shaders
+                  options:
+                    strip_dead_helpers: true
+              YAML
+          end
+
+          if lut_src = dirs[:lut]
+            io.puts <<-YAML
+                - name: luts
+                  provider: prism.lut
+                  source: #{lut_src}
+                  output: assets/luts
+                  options:
+                    format: png
+              YAML
+          end
+
+          if bake_src = dirs[:bake]
+            io.puts <<-YAML
+                - name: procedural_textures
+                  provider: prism.bake
+                  source: #{bake_src}
+                  output: assets/procedural
+                  options:
+                    format: png
+              YAML
+          end
+
+          if atmo_src = dirs[:atmo]
+            io.puts <<-YAML
+                - name: atmosphere
+                  provider: prism.atmo
+                  source: #{atmo_src}
+                  output: assets/atmo
+                  options:
+                    format: hdr
+              YAML
+          end
+
+          if ibl_src = dirs[:ibl]
+            io.puts <<-YAML
+                - name: ibl
+                  provider: prism.ibl
+                  source: #{ibl_src}
+                  output: assets/ibl
+                  options:
+                    format: hdr
+              YAML
+          end
+
+          if vol_src = dirs[:vol]
+            io.puts <<-YAML
+                - name: volumetric_fog
+                  provider: prism.vol
+                  source: #{vol_src}
+                  output: assets/vol
+                  options:
+                    format: png
+              YAML
+          end
+
+          vram_fmt = is_web ? "etc2" : "bc7"
+          max_vram = is_web ? "128MB" : "256MB"
+          max_disk = is_web ? "256MB" : "512MB"
+
           io.puts <<-YAML
 
             budgets:
-              vram_format: bc7
-              max_total_vram: "256MB"
-              max_total_disk: "512MB"
+              vram_format: #{vram_fmt}
+              max_total_vram: "#{max_vram}"
+              max_total_disk: "#{max_disk}"
               forbid_duplicates: true
-              forbid_orphan_imports: true
-
-            godot:
-              enforce_imports_on_build: true
-              prune_orphans: false
-              strict_imports: false
             YAML
 
-          if gcfg = godot_import_cfg
-            io.puts "  import_config: #{gcfg}"
+          if is_godot
+            io.puts "  forbid_orphan_imports: true"
+            io.puts <<-YAML
+
+              godot:
+                enforce_imports_on_build: true
+                prune_orphans: false
+                strict_imports: false
+              YAML
+
+            if gcfg = godot_import_cfg
+              io.puts "  import_config: #{gcfg}"
+            end
+          elsif is_web
+            io.puts <<-YAML
+
+              web:
+                emit_manifest: asset-manifest.json
+                content_hash_filenames: true
+                check_stale_files: true
+              YAML
           end
         end
       end

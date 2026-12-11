@@ -37,6 +37,7 @@ module Geode
       getter warnings : Array(Core::Diagnostic)
       getter target_report : Targets::TargetBuildReport
       getter duration_ms : Float64
+      getter? passed : Bool = true
       @[JSON::Field(emit_null: false)]
       getter output_root : String? = nil
       getter? cow_staged : Bool = false
@@ -55,6 +56,7 @@ module Geode
         @failures : Array(UnitFailure) = [] of UnitFailure,
         @output_root : String? = nil,
         @cow_staged : Bool = false,
+        @passed : Bool = true,
       )
       end
     end
@@ -191,6 +193,8 @@ module Geode
         warnings.concat(target_report.diagnostics)
 
         elapsed = (Time.instant - started).total_milliseconds
+        strict_diag_fail = ctx.strict? && warnings.any? { |diag| diag.error? || diag.warning? }
+        passed = all_failures.empty? && !strict_diag_fail
         BuildReport.new(
           profile: ctx.profile,
           target: target.name,
@@ -204,7 +208,8 @@ module Geode
           target_report: target_report,
           duration_ms: elapsed,
           output_root: ctx.staged_output? ? ctx.res_root : nil,
-          cow_staged: ctx.cow_staged?
+          cow_staged: ctx.cow_staged?,
+          passed: passed
         )
       end
 

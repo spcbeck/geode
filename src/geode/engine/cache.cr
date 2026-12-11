@@ -46,6 +46,7 @@ module Geode
       getter cache_entries_removed : Int32
       getter blobs_removed : Int32
       getter stale_files_removed : Array(String)
+      getter staging_files_removed : Array(String) = [] of String
       getter bytes_freed : Int64
       getter? dry_run : Bool
 
@@ -53,6 +54,7 @@ module Geode
         @cache_entries_removed : Int32 = 0,
         @blobs_removed : Int32 = 0,
         @stale_files_removed : Array(String) = [] of String,
+        @staging_files_removed : Array(String) = [] of String,
         @bytes_freed : Int64 = 0_i64,
         @dry_run : Bool = false,
       )
@@ -286,9 +288,31 @@ module Geode
         end
       end
 
-      def find_stale_outputs(active_outputs : Set(String)) : Array(String)
+      def self.remap_path(path : String, origin_root : String?, output_root : String?) : String
+        exp_path = File.expand_path(path)
+        return exp_path unless origin_root && output_root
+
+        exp_orig = File.expand_path(origin_root).rstrip('/')
+        exp_out = File.expand_path(output_root)
+        return exp_out if exp_path == exp_orig
+
+        if exp_path.starts_with?("#{exp_orig}/")
+          rel = exp_path[(exp_orig.size + 1)..]
+          return File.expand_path(rel, exp_out)
+        end
+
+        exp_path
+      end
+
+      def find_stale_outputs(
+        active_outputs : Set(String),
+        remap_origin_root : String? = nil,
+        remap_output_root : String? = nil,
+      ) : Array(String)
         ledger = load_ledger
         ledger.tracked_files
+          .map { |path| self.class.remap_path(path, remap_origin_root, remap_output_root) }
+          .uniq!
           .reject { |path| active_outputs.includes?(path) }
           .select { |path| File.file?(path) }
           .sort!
@@ -300,10 +324,15 @@ module Geode
         active_outputs : Set(String),
         dry_run : Bool = false,
         remove_godot_imports : Bool = false,
+        clean_staging : Bool = false,
+        staging_dirs : Array(String) = [] of String,
+        remap_origin_root : String? = nil,
+        remap_output_root : String? = nil,
       ) : CleanReport
         entries_removed = 0
         blobs_removed = 0
         stale_removed = [] of String
+        staging_removed = [] of String
         bytes_freed = 0_i64
 
         if clean_cache
@@ -336,8 +365,39 @@ module Geode
           end
         end
 
+        if clean_staging
+          seen_staging = Set(String).new
+          staging_dirs.each do |raw_dir|
+            exp_dir = File.expand_path(raw_dir)
+            next if File.symlink?(exp_dir) || !Dir.exists?(exp_dir)
+
+            subdirs = [] of String
+            collect_staging_entries(exp_dir, subdirs) do |path|
+              next if seen_staging.includes?(path)
+              seen_staging << path
+              bytes_freed += File.size(path).to_i64 if File.file?(path)
+              File.delete(path) unless dry_run
+              staging_removed << path
+            end
+
+            unless dry_run
+              subdirs.sort_by!(&.size).reverse!.each do |sub|
+                Dir.delete(sub) if Dir.exists?(sub) && Dir.empty?(sub)
+              end
+              if exp_dir != File.expand_path(@cache_dir) && Dir.exists?(exp_dir) && Dir.empty?(exp_dir)
+                Dir.delete(exp_dir)
+              end
+            end
+          end
+          staging_removed.sort!
+        end
+
         if clean_stale
-          stale = find_stale_outputs(active_outputs)
+          stale = find_stale_outputs(
+            active_outputs,
+            remap_origin_root: remap_origin_root,
+            remap_output_root: remap_output_root
+          )
           stale_set = Set(String).new(stale)
           stale.each do |path|
             bytes_freed += File.size(path).to_i64 if File.file?(path)
@@ -355,7 +415,7 @@ module Geode
             end
           end
 
-          unless dry_run || stale.empty?
+          if !dry_run && !stale.empty? && remap_output_root.nil?
             ledger = load_ledger
             ledger.tracked_files.reject! { |path| stale_set.includes?(path) || !File.file?(path) }
             ledger.units.keys.each do |unit_id|
@@ -375,6 +435,7 @@ module Geode
           cache_entries_removed: entries_removed,
           blobs_removed: blobs_removed,
           stale_files_removed: stale_removed,
+          staging_files_removed: staging_removed,
           bytes_freed: bytes_freed,
           dry_run: dry_run
         )

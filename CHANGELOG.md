@@ -4,8 +4,18 @@ All notable changes to `geode` are documented in this file.
 
 ## [Unreleased]
 
+## [0.10.0-rc.3] - 2026-12-10
+
+### Added
+* **`geode doctor` (`Reporting::Doctor`):** Added diagnostic command verifying `-Dexecution_context`, default `-j` worker count, companion shard versions, native codec capabilities, external tools (`rsvg-convert`, `cwebp`, `lame`, `ffmpeg`, `flac`, `godot`, `git`), and manifest/project health (`--profile`, `--strict`, `--json`).
+* **`geode completions` (`CLI::Completions`):** Added `bash`, `zsh`, and `fish` completion script generator covering all 11 commands and options.
+* **1.0.0 CLI / JSON / Exit-Code Contract:** Added `--strict` (exit `2` on warnings/errors) to `geode build`, `passed` boolean to `Engine::BuildReport` and `Engine::WatchReport`, structured JSON error envelopes (`ErrorEnvelope`) when `--json` is passed on failing invocations, and `System.cpu_count` default worker count (`Geode.default_jobs`) across commands.
+* **`geode init` & `geode clean` Upgrades:** Added `--target <godot4|web|generic>` and multi-provider folder detection (`crystalline.geo`, `luster.sky`, `strata.*`, `prism.*`) to `geode init`, plus `--staging`, `--output-root`, and protected-path safety guards to `geode clean` and `CacheStore#clean`.
+* **Packaging & Docs:** Updated `packaging/homebrew/geode.rb` (dependencies, `completions`, and test block), `README.md`, and `docs/ci-guide.md`.
+
 ### Fixed
 * **GLB texture sync stat cache (`Targets::Godot4GlbSync`):** Added a 2-second racy-mtime guard before trusting `(mtime_ms, size)` stat cache shortcuts so back-to-back same-size overwrites within a coarse filesystem mtime tick (e.g., Linux `HZ=250`) are always detected.
+* **Ecosystem CI & Dependencies:** Pinned Ameba `v1.7.0` with binary caching and stripped transient Microsoft apt sources on Ubuntu runners across all 7 ecosystem repositories; updated `chime` (`~> 0.6.2`) and `crystalline` (`~> 0.2.1`) constraints.
 
 ## [0.10.0-rc.2] - 2026-12-10
 

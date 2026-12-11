@@ -26,12 +26,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.local/bin/ameba
-          key: ameba-${{ runner.os }}-${{ steps.crystal-ver.outputs.version }}
+          key: ameba-v1.7.0-${{ runner.os }}-${{ steps.crystal-ver.outputs.version }}
 
       - name: Build Ameba
         if: steps.ameba-cache.outputs.cache-hit != 'true'
         run: |
-          git clone --depth 1 https://github.com/crystal-ameba/ameba.git /tmp/ameba
+          git clone --depth 1 --branch v1.7.0 https://github.com/crystal-ameba/ameba.git /tmp/ameba
           cd /tmp/ameba
           shards install
           shards build --release
@@ -55,6 +55,7 @@ jobs:
       - name: Install native dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update
           sudo apt-get install -y build-essential cmake pkg-config libogg-dev libvorbis-dev libmpg123-dev libmp3lame-dev libwebp-dev librsvg2-bin
 

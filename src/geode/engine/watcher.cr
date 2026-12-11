@@ -35,6 +35,7 @@ module Geode
       getter cooked_units : Int32
       getter cached_units : Int32
       getter failures : Int32
+      getter? passed : Bool = true
       getter? stopped_by_signal : Bool = false
       getter stale_files_removed : Int32 = 0
 
@@ -44,6 +45,7 @@ module Geode
         @cooked_units : Int32 = 0,
         @cached_units : Int32 = 0,
         @failures : Int32 = 0,
+        @passed : Bool = true,
         @stopped_by_signal : Bool = false,
         @stale_files_removed : Int32 = 0,
       )
@@ -73,7 +75,7 @@ module Geode
         manifest_path : String,
         profile : String? = nil,
         only : Set(String)? = nil,
-        jobs : Int32 = 4,
+        jobs : Int32 = Geode.default_jobs,
         options : WatchOptions = WatchOptions.new,
         registry : Providers::Registry = Geode.default_registry,
         stdout : IO = STDOUT,
@@ -241,6 +243,7 @@ module Geode
             cooked_units: cooked_units,
             cached_units: cached_units,
             failures: failures,
+            passed: failures == 0,
             stopped_by_signal: signal_triggered.get,
             stale_files_removed: stale_files_removed
           )

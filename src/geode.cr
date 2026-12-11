@@ -61,11 +61,18 @@ require "./geode/reporting/unused_auditor"
 require "./geode/reporting/checker"
 require "./geode/reporting/diff"
 require "./geode/reporting/formatters"
+require "./geode/reporting/doctor"
+require "./geode/cli_completions"
 require "./geode/cli"
 
 # Unified Crystal asset pipeline orchestrator for `facet`, `crystalline`, `luster`, `chime`, `strata`, `prism`, and `exec` tools.
 module Geode
-  VERSION = "0.10.0-rc.2"
+  VERSION = "0.10.0-rc.3"
+
+  # Returns the default parallel worker count derived from host CPU cores.
+  def self.default_jobs : Int32
+    Math.max(1, System.cpu_count.to_i32)
+  end
 
   # Loads, composes, and validates a `geode.yml` manifest.
   def self.load_manifest(path : String = "geode.yml", profile : String? = nil) : Manifest::Config

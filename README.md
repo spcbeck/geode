@@ -19,7 +19,7 @@ brew install --build-from-source ./packaging/homebrew/geode.rb
 ### Prerequisites (Build from source)
 
 - Crystal `>= 1.14.0` and a C/C++ toolchain + `cmake` (`facet` builds native extensions via `ext/build_all.sh` during `shards install`)
-- `libogg`, `libvorbis`, and `libmpg123` development libraries (`chime` links against native Vorbis/Ogg for `.ogg` and `libmpg123` for `.mp3` decoding; pass `-Dwithout_mpg123` to build without `libmpg123`)
+- `libogg`, `libvorbis`, `libmpg123`, `libmp3lame`, and `libwebp` development libraries (`chime` links against native Vorbis/Ogg, `libmpg123`, and `libmp3lame` for audio; pass `-Dwithout_mpg123` or `-Dwithout_lame` to build without them)
 
 ### Build from source
 
@@ -79,16 +79,19 @@ make sync-local
 
 | Command | Purpose |
 | :--- | :--- |
-| `geode init` | Scaffold a starter `geode.yml` (auto-detecting `project.godot` and legacy configs) |
-| `geode build` | Plan DAG waves and cook pipelines incrementally via `.geode-cache/` (supports `--keep-going`, `--verbose`/`--quiet`, `--include-deps`) |
-| `geode check` | Validate per-pipeline budgets, aggregate VRAM/disk/audio limits, duplicates, and Godot `.import` rules |
+| `geode init` | Scaffold a starter `geode.yml` (auto-detecting `godot4`/`web`/`generic` targets, source folders, and legacy configs) |
+| `geode build` | Plan DAG waves and cook pipelines incrementally via `.geode-cache/` (defaults `-j` to host CPU count; supports `--strict`, `--keep-going`, `--verbose`/`--quiet`, `--include-deps`) |
+| `geode check` | Validate per-pipeline budgets, aggregate VRAM/disk/audio limits, duplicates, and target hygiene rules |
 | `geode inspect` | Summarize cooked asset metrics across all pipelines and optionally write a JSON snapshot |
 | `geode diff` | Compare current cooked state against a saved snapshot file or `--git-ref` (supports `--max-*-delta` / `--fail-on-added` CI gates) |
 | `geode watch` | Watch `source_root` and `geode.yml` and incrementally re-cook affected pipelines (supports `--clean-stale`, `--settle-ms`, Ctrl-C summary) |
 | `geode imports` | Enforce, audit (`--check`), or prune orphaned `.godot/imported/` files in Godot 4 (supports `--profile`) |
-| `geode clean` | Clear `.geode-cache/` entries/blobs and/or remove stale cooked outputs (`--stale`, `--profile`) |
+| `geode audit-unused` | Detect or prune unreferenced extracted GLB textures in Godot 4 projects |
+| `geode clean` | Clear `.geode-cache/`, `cache://` staging dirs (`--staging`), `--output-root`, and/or stale cooked outputs (`--stale`, `--profile`) |
+| `geode doctor` | Verify runtime (`-Dexecution_context`, default `-j`), companion shard versions, native/CLI tools, and manifest health |
+| `geode completions` | Generate `bash`, `zsh`, or `fish` shell completion scripts |
 
-Exit codes: `0` on success, `1` on config/planning/execution error, `2` on budget or hygiene check violation.
+Exit codes: `0` on success, `1` on config/planning/provider/execution/CLI usage error, `2` on budget, `--strict`, or hygiene check violation. When `--json` is passed on a failing invocation, `geode` writes a structured JSON error envelope (`{"passed": false, "error": ..., "kind": ..., "exit_code": ...}`) to `stdout`.
 
 ```sh
 # Scaffold a starter manifest
@@ -291,7 +294,7 @@ puts "Cooked #{report.cooked_units}, cached #{report.cached_units}"
 
 ## Documentation
 
-- [Provider Reference](docs/providers.md) — options, budgets, and Godot 4 `.import` rules for all 13 built-in providers
+- [Provider Reference](docs/providers.md) — options, budgets, and Godot 4 `.import` rules for all 17 built-in providers
 - [CI Asset-Gating Guide](docs/ci-guide.md) — GitHub Actions workflow, `.geode-cache/` caching, and `geode diff` PR regression gates
 - [Manifest JSON Schema](schemas/geode.schema.json) — Draft 2020-12 schema for `geode.yml` validation and editor autocomplete
 - [Changelog](CHANGELOG.md) — release history and unreleased changes

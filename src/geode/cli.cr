@@ -4,10 +4,32 @@ require "option_parser"
 module Geode
   # Command-line interface and command router for `geode`.
   module CLI
-    COMMANDS = %w[init build check inspect diff watch imports audit-unused clean]
+    COMMANDS = %w[init build check inspect diff watch imports audit-unused clean doctor completions]
+
+    # Structured JSON error response emitted when `--json` is passed on a failing invocation.
+    struct ErrorEnvelope
+      include JSON::Serializable
+
+      getter? passed : Bool = false
+      getter error : String
+      getter kind : String
+      getter exit_code : Int32
+      @[JSON::Field(emit_null: false)]
+      getter command : String? = nil
+
+      def initialize(
+        @error : String,
+        @kind : String,
+        @exit_code : Int32,
+        @command : String? = nil,
+        @passed : Bool = false,
+      )
+      end
+    end
 
     def self.run(args : Array(String), stdout : IO = STDOUT, stderr : IO = STDERR) : Int32
       manifest_path = "geode.yml"
+      manifest_explicit = false
       remaining = [] of String
       i = 0
 
@@ -31,9 +53,11 @@ module Geode
           i += 1
           raise OptionParser::MissingOption.new(arg) if i >= args.size
           manifest_path = args[i]
+          manifest_explicit = true
         else
           if arg.starts_with?("--manifest=")
             manifest_path = arg.split("=", 2)[1]
+            manifest_explicit = true
           else
             remaining << arg
           end
@@ -48,6 +72,7 @@ module Geode
 
       cmd = remaining[0]
       cmd_args = remaining[1..]
+      json_requested = args.includes?("--json")
 
       case cmd
       when "init"         then handle_init(cmd_args, manifest_path, stdout, stderr)
@@ -59,16 +84,55 @@ module Geode
       when "imports"      then handle_imports(cmd_args, manifest_path, stdout, stderr)
       when "audit-unused" then handle_audit_unused(cmd_args, manifest_path, stdout, stderr)
       when "clean"        then handle_clean(cmd_args, manifest_path, stdout, stderr)
+      when "doctor"       then handle_doctor(cmd_args, manifest_path, manifest_explicit, stdout, stderr)
+      when "completions"  then handle_completions(cmd_args, stdout, stderr)
       else
-        stderr.puts "Unknown command '#{cmd}'. Run 'geode --help' for usage."
-        1
+        emit_error(
+          stdout,
+          stderr,
+          json_requested,
+          "Unknown command '#{cmd}'. Run 'geode --help' for usage.",
+          "unknown_command",
+          1,
+          cmd,
+          prefix: ""
+        )
       end
     rescue ex : CheckFailedError
-      stderr.puts "Check failed: #{ex.message}"
-      2
-    rescue ex : ConfigError | PlanError | ProviderError | OptionParser::Exception | File::Error
-      stderr.puts "Error: #{ex.message}"
-      1
+      emit_error(stdout, stderr, args.includes?("--json"), ex.message || "Check failed", "check_failed", 2, cmd, prefix: "Check failed: ")
+    rescue ex : OptionParser::Exception
+      emit_error(stdout, stderr, args.includes?("--json"), ex.message || "Invalid CLI arguments", "cli_usage", 1, cmd)
+    rescue ex : ConfigError
+      emit_error(stdout, stderr, args.includes?("--json"), ex.message || "Configuration error", "config_error", 1, cmd)
+    rescue ex : PlanError
+      emit_error(stdout, stderr, args.includes?("--json"), ex.message || "Planning error", "plan_error", 1, cmd)
+    rescue ex : ProviderError
+      emit_error(stdout, stderr, args.includes?("--json"), ex.message || "Provider error", "provider_error", 1, cmd)
+    rescue ex : File::Error
+      emit_error(stdout, stderr, args.includes?("--json"), ex.message || "I/O error", "io_error", 1, cmd)
+    end
+
+    private def self.emit_error(
+      stdout : IO,
+      stderr : IO,
+      json_requested : Bool,
+      message : String,
+      kind : String,
+      exit_code : Int32,
+      command : String?,
+      prefix : String = "Error: ",
+    ) : Int32
+      if json_requested
+        stdout.puts ErrorEnvelope.new(
+          error: message,
+          kind: kind,
+          exit_code: exit_code,
+          command: command
+        ).to_pretty_json
+      else
+        stderr.puts prefix.empty? ? message : "#{prefix}#{message}"
+      end
+      exit_code
     end
 
     private def self.print_root_help(io : IO) : Nil
@@ -84,15 +148,17 @@ module Geode
           -h, --help            Show this help message
 
         Commands:
-          init      Scaffold a starter geode.yml
-          build     Plan and cook pipelines (incremental via .geode-cache/)
-          check     Validate per-asset, aggregate VRAM/disk, duplicate, and target budgets
-          inspect   Summarize cooked asset metrics across all pipelines
-          diff      Compare current cooked state against a saved snapshot or git ref
+          init          Scaffold a starter geode.yml
+          build         Plan and cook pipelines (incremental via .geode-cache/)
+          check         Validate per-asset, aggregate VRAM/disk, duplicate, and target budgets
+          inspect       Summarize cooked asset metrics across all pipelines
+          diff          Compare current cooked state against a saved snapshot or git ref
           watch         Watch source_root and geode.yml for incremental re-cooking
           imports       Enforce, check, or prune Godot 4 .import and .godot/imported/ files
           audit-unused  Detect or prune unreferenced extracted GLB textures in Godot 4 projects
-          clean         Clear .geode-cache/ and/or prune stale cooked outputs
+          clean         Clear .geode-cache/, staging dirs, and/or stale cooked outputs
+          doctor        Verify runtime, companion shards, external tools, and manifest health
+          completions   Generate bash, zsh, or fish shell completions
 
         Run 'geode <command> --help' for command-specific options.
         HELP
@@ -101,6 +167,7 @@ module Geode
     private def self.handle_init(args : Array(String), manifest_path : String, stdout : IO, stderr : IO) : Int32
       source_root = "./assets_src"
       res_root : String? = nil
+      target : String? = nil
       force = false
       json_output = false
       help_requested = false
@@ -108,7 +175,8 @@ module Geode
       parser = OptionParser.new do |opts|
         opts.banner = "Usage: geode init [options]"
         opts.on("--source-root PATH", "Raw source assets directory") { |v| source_root = v }
-        opts.on("--res-root PATH", "Target Godot 4 res:// root") { |v| res_root = v }
+        opts.on("--res-root PATH", "Target root directory (Godot 4 res:// or output dist)") { |v| res_root = v }
+        opts.on("--target NAME", "Target engine/runtime (godot4, web, generic; default: godot4)") { |v| target = v }
         opts.on("--force", "Overwrite existing geode.yml") { force = true }
         opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
         opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
@@ -121,6 +189,7 @@ module Geode
           manifest_path: manifest_path,
           source_root: source_root,
           res_root: res_root,
+          target: target,
           force: force
         )
       )
@@ -132,6 +201,9 @@ module Geode
         stdout.puts "  target:      #{report.target} (project.godot detected: #{report.detected_godot?})"
         stdout.puts "  source_root: #{report.source_root}"
         stdout.puts "  res_root:    #{report.res_root}"
+        unless report.detected_pipelines.empty?
+          stdout.puts "  pipelines:   #{report.detected_pipelines.join(", ")}"
+        end
         unless report.detected_imports.empty?
           stdout.puts "  imports:     #{report.detected_imports.join(", ")}"
         end
@@ -149,9 +221,10 @@ module Geode
       force = false
       dry_run = false
       keep_going = false
+      strict = false
       verbose = false
       quiet = false
-      jobs = 4
+      jobs = Geode.default_jobs
       json_output = false
       help_requested = false
 
@@ -167,9 +240,10 @@ module Geode
         opts.on("--force", "Bypass cache and re-cook all matching assets") { force = true }
         opts.on("--dry-run", "Resolve manifest and print DAG plan without executing") { dry_run = true }
         opts.on("--keep-going", "Continue cooking independent units after a failure") { keep_going = true }
+        opts.on("--strict", "Fail build (exit 2) when diagnostics include warnings or errors") { strict = true }
         opts.on("--verbose", "Print per-wave and per-unit build progress") { verbose = true }
         opts.on("-q", "--quiet", "Suppress normal build output") { quiet = true }
-        opts.on("-j N", "--jobs N", "Parallel worker count") { |v| jobs = parse_jobs(v) }
+        opts.on("-j N", "--jobs N", "Parallel worker count (default: CPU count)") { |v| jobs = parse_jobs(v) }
         opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
         opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
       end
@@ -207,6 +281,7 @@ module Geode
         jobs: jobs,
         force: force,
         dry_run: dry_run,
+        strict: strict,
         keep_going: keep_going,
         verbosity: verbosity,
         output_root: output_root,
@@ -243,7 +318,9 @@ module Geode
           stderr.puts "[failed] #{fail.unit_id}: #{fail.message}"
         end
       end
-      report.failed_units > 0 ? 1 : 0
+      return 1 if report.failed_units > 0
+      return 2 unless report.passed?
+      0
     end
 
     private def self.handle_check(args : Array(String), manifest_path : String, stdout : IO, stderr : IO) : Int32
@@ -253,7 +330,7 @@ module Geode
       include_deps = false
       output_root : String? = nil
       strict = false
-      jobs = 4
+      jobs = Geode.default_jobs
       json_output = false
       help_requested = false
 
@@ -266,7 +343,7 @@ module Geode
         opts.on("--include-deps", "Also include transitive depends_on pipelines for --only/--tag") { include_deps = true }
         opts.on("--output-root PATH", "Check cooked outputs under an alternate target root directory") { |v| output_root = v }
         opts.on("--strict", "Treat warnings as errors") { strict = true }
-        opts.on("-j N", "--jobs N", "Parallel worker count") { |v| jobs = parse_jobs(v) }
+        opts.on("-j N", "--jobs N", "Parallel worker count (default: CPU count)") { |v| jobs = parse_jobs(v) }
         opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
         opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
       end
@@ -306,7 +383,7 @@ module Geode
       include_deps = false
       output_root : String? = nil
       snapshot_out : String? = nil
-      jobs = 4
+      jobs = Geode.default_jobs
       json_output = false
       help_requested = false
 
@@ -319,7 +396,7 @@ module Geode
         opts.on("--include-deps", "Also include transitive depends_on pipelines for --only/--tag") { include_deps = true }
         opts.on("--output-root PATH", "Inspect cooked outputs under an alternate target root directory") { |v| output_root = v }
         opts.on("--snapshot PATH", "Write JSON snapshot to PATH") { |v| snapshot_out = v }
-        opts.on("-j N", "--jobs N", "Parallel worker count") { |v| jobs = parse_jobs(v) }
+        opts.on("-j N", "--jobs N", "Parallel worker count (default: CPU count)") { |v| jobs = parse_jobs(v) }
         opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
         opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
       end
@@ -367,7 +444,7 @@ module Geode
       max_draw_calls_delta : Int32? = nil
       max_audio_ram_delta : Int64? = nil
       fail_on_added = false
-      jobs = 4
+      jobs = Geode.default_jobs
       json_output = false
       help_requested = false
 
@@ -387,7 +464,7 @@ module Geode
         opts.on("--max-draw-calls-delta N", "Fail (exit 2) if draw call growth exceeds N") { |v| max_draw_calls_delta = parse_non_negative_int(v, "--max-draw-calls-delta") }
         opts.on("--max-audio-ram-delta SIZE", "Fail (exit 2) if audio RAM growth exceeds SIZE") { |v| max_audio_ram_delta = Core::Units.parse_bytes(v) }
         opts.on("--fail-on-added", "Fail (exit 2) if any new assets were added") { fail_on_added = true }
-        opts.on("-j N", "--jobs N", "Parallel worker count") { |v| jobs = parse_jobs(v) }
+        opts.on("-j N", "--jobs N", "Parallel worker count (default: CPU count)") { |v| jobs = parse_jobs(v) }
         opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
         opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
       end
@@ -464,7 +541,7 @@ module Geode
       clean_stale = false
       verbose = false
       quiet = false
-      jobs = 4
+      jobs = Geode.default_jobs
       json_output = false
       help_requested = false
 
@@ -483,7 +560,7 @@ module Geode
         opts.on("--clean-stale", "Prune stale cooked outputs when source files are deleted") { clean_stale = true }
         opts.on("--verbose", "Print per-wave and per-unit build progress") { verbose = true }
         opts.on("-q", "--quiet", "Suppress normal watch output") { quiet = true }
-        opts.on("-j N", "--jobs N", "Parallel worker count") { |v| jobs = parse_jobs(v) }
+        opts.on("-j N", "--jobs N", "Parallel worker count (default: CPU count)") { |v| jobs = parse_jobs(v) }
         opts.on("--json", "Emit machine-readable JSON summary on exit") { json_output = true }
         opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
       end
@@ -538,7 +615,7 @@ module Geode
       strict : Bool? = nil
       fail_unknown : Bool? = nil
       sync_glb_textures : Bool? = nil
-      jobs = 4
+      jobs = Geode.default_jobs
       json_output = false
       help_requested = false
 
@@ -557,7 +634,7 @@ module Geode
         opts.on("--fail-unknown", "Fail on .import files matching no rule") { fail_unknown = true }
         opts.on("--sync-glb-textures", "Sync stale GLB extracted textures from embedded GLB payloads") { sync_glb_textures = true }
         opts.on("--no-sync-glb-textures", "Skip GLB extracted-texture syncing") { sync_glb_textures = false }
-        opts.on("-j N", "--jobs N", "Parallel worker count") { |v| jobs = parse_jobs(v) }
+        opts.on("-j N", "--jobs N", "Parallel worker count (default: CPU count)") { |v| jobs = parse_jobs(v) }
         opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
         opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
       end
@@ -613,7 +690,7 @@ module Geode
       prune = false
       dry_run = false
       strict = false
-      jobs = 4
+      jobs = Geode.default_jobs
       json_output = false
       help_requested = false
 
@@ -628,7 +705,7 @@ module Geode
         opts.on("--prune", "Remove unreferenced extracted textures, their .import files, and orphan .godot/imported/ blobs") { prune = true }
         opts.on("--dry-run", "Preview files that would be pruned without deleting") { dry_run = true }
         opts.on("--strict", "Treat all unused findings as errors") { strict = true }
-        opts.on("-j N", "--jobs N", "Parallel worker count") { |v| jobs = parse_jobs(v) }
+        opts.on("-j N", "--jobs N", "Parallel worker count (default: CPU count)") { |v| jobs = parse_jobs(v) }
         opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
         opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
       end
@@ -675,7 +752,9 @@ module Geode
       profile : String? = nil
       clean_cache = false
       clean_stale = false
+      clean_staging = false
       clean_all = false
+      output_root : String? = nil
       dry_run = false
       json_output = false
       help_requested = false
@@ -685,7 +764,9 @@ module Geode
         opts.on("--profile NAME", "Build profile defined in geode.yml") { |v| profile = v }
         opts.on("--cache", "Remove .geode-cache/ entries") { clean_cache = true }
         opts.on("--stale", "Remove orphaned cooked outputs tracked by the ledger") { clean_stale = true }
-        opts.on("--all", "Remove both cache and stale cooked outputs") { clean_all = true }
+        opts.on("--staging", "Remove cache:// staging directories under cache_dir") { clean_staging = true }
+        opts.on("--all", "Remove cache, staging directories, and stale cooked outputs") { clean_all = true }
+        opts.on("--output-root PATH", "Clean a staged --output-root directory (or prune its stale files with --stale)") { |v| output_root = v }
         opts.on("--dry-run", "Preview files that would be removed") { dry_run = true }
         opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
         opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
@@ -693,16 +774,35 @@ module Geode
       parser.parse(args)
       return 0 if help_requested
 
+      explicit_staged_root = false
       if clean_all
         clean_cache = true
         clean_stale = true
-      elsif !clean_cache && !clean_stale
+        clean_staging = true
+        explicit_staged_root = !output_root.nil?
+      elsif output_root && !clean_cache && !clean_stale && !clean_staging
+        clean_staging = true
+        explicit_staged_root = true
+      elsif !clean_cache && !clean_stale && !clean_staging
         clean_cache = true
       end
 
       config = Geode.load_manifest(manifest_path, profile: profile)
-      ctx = Core::BuildContext.new(manifest: config, manifest_path: manifest_path, profile: profile, dry_run: dry_run)
+      ctx = Core::BuildContext.new(
+        manifest: config,
+        manifest_path: manifest_path,
+        profile: profile,
+        dry_run: dry_run,
+        output_root: output_root
+      )
+
+      if explicit_staged_root
+        assert_safe_staged_output_root!(ctx)
+      end
+
       cache = Engine::CacheStore.new(ctx.cache_dir)
+      remap_origin = output_root ? ctx.origin_res_root : nil
+      remap_output = output_root ? ctx.res_root : nil
 
       active_outputs = Set(String).new
       if clean_stale
@@ -722,7 +822,9 @@ module Geode
               prefix = "#{pipeline.name}:"
               ledger.units.each do |uid, rec_paths|
                 next unless uid.starts_with?(prefix)
-                rec_paths.each { |rec_path| active_outputs << File.expand_path(rec_path) }
+                rec_paths.each do |rec_path|
+                  active_outputs << Engine::CacheStore.remap_path(rec_path, remap_origin, remap_output)
+                end
               end
             end
           end
@@ -731,8 +833,26 @@ module Geode
         units.each do |unit|
           unit.expected_outputs.each { |path| active_outputs << File.expand_path(path) }
           if recorded = ledger.units[unit.id]?
-            recorded.each { |path| active_outputs << File.expand_path(path) }
+            recorded.each do |path|
+              active_outputs << Engine::CacheStore.remap_path(path, remap_origin, remap_output)
+            end
           end
+        end
+      end
+
+      staging_dirs = [] of String
+      if clean_staging
+        if explicit_staged_root
+          staging_dirs << ctx.res_root
+        end
+        if !output_root || clean_all
+          config.pipelines.each do |pipeline|
+            if pipeline.output.starts_with?("cache://")
+              staging_dirs << ctx.resolve_output(pipeline.output)
+            end
+          end
+          default_staging = File.join(ctx.cache_dir, "staging")
+          staging_dirs << default_staging if Dir.exists?(default_staging)
         end
       end
 
@@ -741,13 +861,90 @@ module Geode
         clean_stale: clean_stale,
         active_outputs: active_outputs,
         dry_run: dry_run,
-        remove_godot_imports: config.target == "godot4"
+        remove_godot_imports: config.target == "godot4",
+        clean_staging: clean_staging,
+        staging_dirs: staging_dirs,
+        remap_origin_root: remap_origin,
+        remap_output_root: remap_output
       )
       if json_output
         stdout.puts report.to_pretty_json
       else
         emit_clean_text(stdout, report)
       end
+      0
+    end
+
+    private def self.assert_safe_staged_output_root!(ctx : Core::BuildContext) : Nil
+      expanded_out = File.expand_path(ctx.res_root)
+      raise ConfigError.new("Refusing to clean filesystem root '/' as staged --output-root") if expanded_out == "/"
+
+      out_prefix = "#{expanded_out.rstrip('/')}/"
+      protected_paths = [
+        {"res_root", File.expand_path(ctx.origin_res_root)},
+        {"source_root", File.expand_path(ctx.source_root)},
+        {"manifest directory", File.expand_path(ctx.base_dir)},
+        {"cache_dir", File.expand_path(ctx.cache_dir)},
+      ]
+      protected_paths.each do |(label, target_path)|
+        if expanded_out == target_path || target_path.starts_with?(out_prefix)
+          raise ConfigError.new("Refusing to clean protected #{label} path '#{target_path}' via --output-root '#{expanded_out}'")
+        end
+      end
+    end
+
+    private def self.handle_doctor(
+      args : Array(String),
+      manifest_path : String,
+      manifest_explicit : Bool,
+      stdout : IO,
+      stderr : IO,
+    ) : Int32
+      profile : String? = nil
+      strict = false
+      json_output = false
+      help_requested = false
+
+      parser = OptionParser.new do |opts|
+        opts.banner = "Usage: geode doctor [options]"
+        opts.on("--profile NAME", "Build profile defined in geode.yml") { |v| profile = v }
+        opts.on("--strict", "Treat warnings as errors (exit 2)") { strict = true }
+        opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
+        opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
+      end
+      parser.parse(args)
+      return 0 if help_requested
+
+      report = Reporting::Doctor.run(
+        manifest_path: manifest_path,
+        manifest_explicit: manifest_explicit,
+        profile: profile,
+        strict: strict
+      )
+      if json_output
+        stdout.puts report.to_pretty_json
+      else
+        Reporting::Formatters.doctor_text(stdout, report)
+      end
+      report.passed? ? 0 : 2
+    end
+
+    private def self.handle_completions(args : Array(String), stdout : IO, stderr : IO) : Int32
+      help_requested = false
+
+      parser = OptionParser.new do |opts|
+        opts.banner = "Usage: geode completions <bash|zsh|fish>"
+        opts.on("--json", "Emit JSON error envelope on invalid arguments") { }
+        opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
+      end
+      parser.parse(args)
+      return 0 if help_requested
+
+      if args.size != 1
+        raise ConfigError.new("geode completions requires one shell argument: bash, zsh, or fish")
+      end
+
+      stdout.print Completions.generate(args[0])
       0
     end
 
@@ -917,7 +1114,13 @@ module Geode
     end
 
     private def self.emit_build_text(io : IO, report : Engine::BuildReport) : Nil
-      status = report.failed_units > 0 ? "complete with failures" : "complete"
+      status = if report.failed_units > 0
+                 "complete with failures"
+               elsif !report.passed?
+                 "failed strict checks"
+               else
+                 "complete"
+               end
       io.puts "Geode build #{status} (#{report.target}, profile=#{report.profile || "default"})"
       failed_str = report.failed_units > 0 ? ", #{report.failed_units} failed" : ""
       io.puts "  units:     #{report.total_units} total (#{report.cooked_units} cooked, #{report.cached_units} cached#{failed_str})"
@@ -945,6 +1148,9 @@ module Geode
       io.puts "  cache entries: #{report.cache_entries_removed}"
       io.puts "  blobs:         #{report.blobs_removed}"
       io.puts "  stale files:   #{report.stale_files_removed.size}"
+      unless report.staging_files_removed.empty?
+        io.puts "  staging files: #{report.staging_files_removed.size}"
+      end
       io.puts "  bytes freed:   #{report.bytes_freed}"
     end
   end

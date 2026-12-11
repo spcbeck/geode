@@ -1,5 +1,5 @@
 name: geode
-version: 0.10.0-rc.2
+version: 0.10.0-rc.3
 authors:
   - Sean Beck <spbeck@gmail.com>
 
@@ -23,7 +23,7 @@ dependencies:
     version: ~> 0.8.1
   chime:
     github: spcbeck/chime
-    version: ~> 0.6.1
+    version: ~> 0.6.2
   strata:
     github: spcbeck/strata
     version: ~> 0.6.2
@@ -32,4 +32,4 @@ dependencies:
     version: ~> 0.4.0
   crystalline:
     github: spcbeck/crystalline
-    version: ~> 0.2.0
+    version: ~> 0.2.1

@@ -2,13 +2,27 @@
 
 Geode is designed to run deterministically in CI pipelines to enforce asset budgets, validate Godot 4 `.import` hygiene, and prevent silent size/VRAM/triangle regressions on pull requests.
 
-## Exit Codes
+## Exit Codes & JSON Error Contract
 
 | Code | Meaning |
 | :--- | :--- |
 | `0` | Success (all checks/thresholds passed) |
-| `1` | Configuration, planning, provider, or execution error |
-| `2` | Budget, duplicate, `.import`, or `geode diff` threshold violation |
+| `1` | Configuration, planning, provider, I/O, or CLI usage error |
+| `2` | Budget, `--strict` warning/error, `.import`, or `geode diff` threshold violation |
+
+When `--json` is passed, `build`, `check`, `diff`, `watch`, `imports`, `audit-unused`, and `doctor` all include `"passed": true|false`. On any failure with `--json`, `geode` emits a machine-readable error envelope on `stdout`:
+
+```json
+{
+  "passed": false,
+  "error": "Manifest file not found: ...",
+  "kind": "config_error",
+  "exit_code": 1,
+  "command": "build"
+}
+```
+
+Use `geode doctor --strict --json` in CI preflight steps to verify `-Dexecution_context`, native codec capabilities, external tools, and manifest validity. By default, `-j`/`--jobs` scales to `System.cpu_count`.
 
 ---
 
