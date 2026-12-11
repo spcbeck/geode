@@ -5,9 +5,9 @@ module Geode
     # Built-in game audio cooker and validator backed in-process by the `chime` shard.
     class ChimeAudio < Provider
       {% unless flag?(:without_mpg123) %}
-        DEFAULT_GLOBS = ["**/*.wav", "**/*.wave", "**/*.ogg", "**/*.oga", "**/*.flac", "**/*.aiff", "**/*.aif", "**/*.aifc", "**/*.mp3"]
+        DEFAULT_GLOBS = ["**/*.wav", "**/*.wave", "**/*.ogg", "**/*.oga", "**/*.flac", "**/*.aiff", "**/*.aif", "**/*.aifc", "**/*.mp3", "**/*.qoa", "**/*.opus"]
       {% else %}
-        DEFAULT_GLOBS = ["**/*.wav", "**/*.wave", "**/*.ogg", "**/*.oga", "**/*.flac", "**/*.aiff", "**/*.aif", "**/*.aifc"]
+        DEFAULT_GLOBS = ["**/*.wav", "**/*.wave", "**/*.ogg", "**/*.oga", "**/*.flac", "**/*.aiff", "**/*.aif", "**/*.aifc", "**/*.qoa", "**/*.opus"]
       {% end %}
 
       KNOWN_OPTIONS = Set{
@@ -15,6 +15,7 @@ module Geode
         "formats",
         "quality",
         "bitrate",
+        "opus_profile",
         "bit_depth",
         "mono",
         "channels",
@@ -274,10 +275,17 @@ module Geode
                      (pipeline.options.has_key?("ceiling_db") && pipeline.options["ceiling_db"].raw.nil?)
         ceiling_db = no_limiter ? nil : (pipeline.option_float("ceiling_db") || -1.0)
 
+        opus_profile = if prof_str = pipeline.option_string("opus_profile")
+                         Chime::Codec::Opus::Profile.parse(prof_str)
+                       else
+                         Chime::Codec::Opus::Profile::Music
+                       end
+
         Chime::CookOptions.new(
           format: resolved_fmt,
           quality: quality,
           bitrate: pipeline.option_int("bitrate"),
+          opus_profile: opus_profile,
           bit_depth: bit_depth,
           sample_rate: pipeline.option_int("sample_rate"),
           channels: channels,

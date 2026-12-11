@@ -37,6 +37,7 @@ require "./geode/providers/luster_pbr"
 require "./geode/providers/luster_sky"
 require "./geode/providers/chime_audio"
 require "./geode/providers/chime_randomizer"
+require "./geode/providers/chime_interactive"
 require "./geode/providers/strata_helpers"
 require "./geode/providers/strata_sprite"
 require "./geode/providers/strata_atlas"
@@ -88,6 +89,7 @@ module Geode
     registry.register(Providers::LusterSky.new)
     registry.register(Providers::ChimeAudio.new)
     registry.register(Providers::ChimeRandomizer.new)
+    registry.register(Providers::ChimeInteractive.new)
     registry.register(Providers::StrataSprite.new)
     registry.register(Providers::StrataAtlas.new)
     registry.register(Providers::StrataTileSet.new)

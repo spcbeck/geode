@@ -331,7 +331,7 @@
         "extends": { "type": ["string", "null"] },
         "provider": {
           "type": ["string", "null"],
-          "enum": ["facet.3d", "crystalline.geo", "luster.pbr", "luster.sky", "chime.audio", "chime.randomizer", "strata.sprite", "strata.atlas", "strata.tileset", "strata.svg", "prism.bake", "prism.atmo", "prism.vol", "prism.lut", "prism.ibl", "prism.shader", "exec", null]
+          "enum": ["facet.3d", "crystalline.geo", "luster.pbr", "luster.sky", "chime.audio", "chime.randomizer", "chime.interactive", "strata.sprite", "strata.atlas", "strata.tileset", "strata.svg", "prism.bake", "prism.atmo", "prism.vol", "prism.lut", "prism.ibl", "prism.shader", "exec", null]
         },
         "source": { "type": ["string", "null"] },
         "output": { "type": ["string", "null"] },
@@ -386,7 +386,7 @@
         },
         "provider": {
           "type": "string",
-          "enum": ["facet.3d", "crystalline.geo", "luster.pbr", "luster.sky", "chime.audio", "chime.randomizer", "strata.sprite", "strata.atlas", "strata.tileset", "strata.svg", "prism.bake", "prism.atmo", "prism.vol", "prism.lut", "prism.ibl", "prism.shader", "exec"]
+          "enum": ["facet.3d", "crystalline.geo", "luster.pbr", "luster.sky", "chime.audio", "chime.randomizer", "chime.interactive", "strata.sprite", "strata.atlas", "strata.tileset", "strata.svg", "prism.bake", "prism.atmo", "prism.vol", "prism.lut", "prism.ibl", "prism.shader", "exec"]
         },
         "source": { "type": "string" },
         "output": { "type": "string" },
@@ -482,6 +482,15 @@
             "properties": {
               "options": { "$ref": "#/$defs/chimeRandomizerOptions" },
               "budgets": { "$ref": "#/$defs/chimeRandomizerBudgets" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "provider": { "const": "chime.interactive" } } },
+          "then": {
+            "properties": {
+              "options": { "$ref": "#/$defs/chimeInteractiveOptions" },
+              "budgets": { "$ref": "#/$defs/chimeInteractiveBudgets" }
             }
           }
         },
@@ -896,13 +905,14 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "format": { "type": "string" },
+        "format": { "type": "string", "enum": ["wav", "ogg", "aiff", "mp3", "opus"] },
         "formats": {
           "type": ["array", "null"],
-          "items": { "type": "string" }
+          "items": { "type": "string", "enum": ["wav", "ogg", "aiff", "mp3", "opus"] }
         },
         "quality": { "type": "number" },
-        "bitrate": { "type": ["integer", "null"], "minimum": 8, "maximum": 320 },
+        "bitrate": { "type": ["integer", "null"], "minimum": 6, "maximum": 510 },
+        "opus_profile": { "type": ["string", "null"], "enum": ["music", "voice", "lowdelay", null] },
         "bit_depth": { "type": "integer" },
         "mono": { "type": "boolean" },
         "channels": { "type": "integer" },
@@ -1025,6 +1035,23 @@
       "properties": {
         "min_streams": { "type": "integer", "minimum": 1 },
         "max_streams": { "type": "integer", "minimum": 1 },
+        "strict": { "type": "boolean" }
+      }
+    },
+    "chimeInteractiveOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "output_suffix": { "type": "string" }
+      }
+    },
+    "chimeInteractiveBudgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_clips": { "type": "integer", "minimum": 1 },
+        "max_clips": { "type": "integer", "minimum": 1 },
+        "require_transitions": { "type": "boolean" },
         "strict": { "type": "boolean" }
       }
     },
