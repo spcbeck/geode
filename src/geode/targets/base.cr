@@ -13,6 +13,9 @@ module Geode
       @[JSON::Field(emit_null: false)]
       getter manifest_path : String? = nil
       getter hashed_files_emitted : Int32 = 0
+      getter? shaders_baked : Bool = false
+      @[JSON::Field(emit_null: false)]
+      getter shader_bake_preset : String? = nil
       getter diagnostics : Array(Core::Diagnostic)
 
       def initialize(
@@ -23,6 +26,8 @@ module Geode
         @diagnostics : Array(Core::Diagnostic) = [] of Core::Diagnostic,
         @manifest_path : String? = nil,
         @hashed_files_emitted : Int32 = 0,
+        @shaders_baked : Bool = false,
+        @shader_bake_preset : String? = nil,
       )
       end
     end

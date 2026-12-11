@@ -2,6 +2,7 @@ require "chime"
 require "facet"
 require "json"
 require "luster"
+require "prism"
 require "strata"
 
 module Geode
@@ -96,6 +97,12 @@ module Geode
         do_sync = explicit_sync.nil? ? do_imports : (explicit_sync == true)
         scoped = scoped_paths_for_selected_pipelines(ctx)
 
+        imports_modified = 0
+        orphans_removed = 0
+        orphan_bytes_freed = 0_i64
+        glb_textures_synced = 0
+        diagnostics = [] of Core::Diagnostic
+
         if do_imports
           outcome = enforce_imports(
             ctx,
@@ -104,19 +111,12 @@ module Geode
             sync_glb_textures: do_sync,
             scoped_paths: scoped
           )
-          TargetBuildReport.new(
-            imports_modified: outcome.modified_files,
-            orphans_removed: outcome.orphans_removed,
-            orphan_bytes_freed: outcome.orphan_bytes_freed,
-            glb_textures_synced: outcome.glb_textures_synced,
-            diagnostics: outcome.diagnostics
-          )
-        elsif do_sync
-          return TargetBuildReport.new unless Dir.exists?(ctx.res_root)
-          if scoped && scoped.empty?
-            return TargetBuildReport.new
-          end
-          diagnostics = [] of Core::Diagnostic
+          imports_modified = outcome.modified_files
+          orphans_removed = outcome.orphans_removed
+          orphan_bytes_freed = outcome.orphan_bytes_freed
+          glb_textures_synced = outcome.glb_textures_synced
+          diagnostics.concat(outcome.diagnostics)
+        elsif do_sync && Dir.exists?(ctx.res_root) && !(scoped && scoped.empty?)
           strict = ctx.strict? || godot_cfg.try(&.strict_imports) == true
           sync_report = run_glb_texture_sync(
             ctx.res_root,
@@ -128,13 +128,127 @@ module Geode
             jobs: ctx.jobs,
             cache_dir: ctx.cache_dir
           )
-          TargetBuildReport.new(
-            glb_textures_synced: sync_report.synced,
-            diagnostics: diagnostics
-          )
-        else
-          TargetBuildReport.new
+          glb_textures_synced = sync_report.synced
         end
+
+        shaders_baked, shader_bake_preset = run_bake_shaders(ctx, godot_cfg.try(&.bake_shaders), diagnostics)
+
+        TargetBuildReport.new(
+          imports_modified: imports_modified,
+          orphans_removed: orphans_removed,
+          orphan_bytes_freed: orphan_bytes_freed,
+          glb_textures_synced: glb_textures_synced,
+          diagnostics: diagnostics,
+          shaders_baked: shaders_baked,
+          shader_bake_preset: shader_bake_preset
+        )
+      end
+
+      private def run_bake_shaders(
+        ctx : Core::BuildContext,
+        bake_cfg : Manifest::GodotBakeShadersConfig?,
+        diagnostics : Array(Core::Diagnostic),
+      ) : {Bool, String?}
+        return {false, nil} if bake_cfg.nil? || bake_cfg.enabled != true || ctx.dry_run?
+
+        strict_bake = ctx.strict? || (bake_cfg.strict == true)
+        sev = strict_bake ? Core::Severity::Error : Core::Severity::Warning
+
+        preset = bake_cfg.export_preset.try(&.strip)
+        if preset.nil? || preset.empty?
+          diagnostics << Core::Diagnostic.new(
+            severity: sev,
+            provider: "target.godot4",
+            pipeline: "*",
+            path: ctx.res_root,
+            rule: "godot4.bake_shaders.missing_preset",
+            message: "godot.bake_shaders is enabled without an export_preset name"
+          )
+          return {false, nil}
+        end
+
+        project_file = File.join(ctx.res_root, "project.godot")
+        presets_file = File.join(ctx.res_root, "export_presets.cfg")
+        unless File.file?(project_file) && File.file?(presets_file)
+          diagnostics << Core::Diagnostic.new(
+            severity: sev,
+            provider: "target.godot4",
+            pipeline: "*",
+            path: presets_file,
+            rule: "godot4.bake_shaders.missing_export_presets",
+            message: "godot.bake_shaders requires both project.godot and export_presets.cfg in '#{ctx.res_root}'"
+          )
+          return {false, nil}
+        end
+
+        mode = (bake_cfg.mode || "pack").strip.downcase
+        export_flag = case mode
+                      when "pack"    then "--export-pack"
+                      when "release" then "--export-release"
+                      when "debug"   then "--export-debug"
+                      else
+                        raise ConfigError.new("Unsupported godot.bake_shaders.mode '#{mode}' (expected pack, release, or debug)")
+                      end
+
+        godot_bin = begin
+          Prism::Shader::GodotValidator.resolve_godot_bin(bake_cfg.godot_bin)
+        rescue ex : Prism::ValidationError
+          diagnostics << Core::Diagnostic.new(
+            severity: sev,
+            provider: "target.godot4",
+            pipeline: "*",
+            path: ctx.res_root,
+            rule: "godot4.bake_shaders.missing_godot",
+            message: ex.message || "Godot binary not found"
+          )
+          return {false, nil}
+        end
+
+        unless godot_bin
+          diagnostics << Core::Diagnostic.new(
+            severity: sev,
+            provider: "target.godot4",
+            pipeline: "*",
+            path: ctx.res_root,
+            rule: "godot4.bake_shaders.missing_godot",
+            message: "Godot executable not found for godot.bake_shaders (set godot.bake_shaders.godot_bin or GODOT_BIN)"
+          )
+          return {false, nil}
+        end
+
+        out_path = if raw_out = bake_cfg.output_path
+                     File.expand_path(raw_out, ctx.res_root)
+                   else
+                     safe_preset = preset.gsub(/[^A-Za-z0-9._-]/, "_")
+                     File.join(ctx.cache_dir, "shader_bake", "#{safe_preset}.pck")
+                   end
+        Providers::Helpers.ensure_dir(File.dirname(out_path))
+
+        # Godot 4.5+ Shader Baker requires a rendering backend and is skipped under --headless.
+        cmd_exe, cmd_args = if bake_cfg.use_xvfb == true
+                              {"xvfb-run", ["--auto-servernum", godot_bin, "--path", ctx.res_root, export_flag, preset, out_path]}
+                            else
+                              {godot_bin, ["--path", ctx.res_root, export_flag, preset, out_path]}
+                            end
+
+        out_io = IO::Memory.new
+        err_io = IO::Memory.new
+        status = Process.run(cmd_exe, cmd_args, output: out_io, error: err_io)
+        unless status.success?
+          detail = (err_io.to_s + "\n" + out_io.to_s).strip
+          detail = detail[0, 300] + "..." if detail.size > 300
+          diagnostics << Core::Diagnostic.new(
+            severity: sev,
+            provider: "target.godot4",
+            pipeline: "*",
+            path: out_path,
+            rule: "godot4.bake_shaders.failed",
+            message: "Godot shader bake export failed (exit #{status.exit_code}): #{detail}"
+          )
+          return {false, nil}
+        end
+
+        {true, preset}
       end
 
       def audit(ctx : Core::BuildContext, strict : Bool) : Array(Core::Diagnostic)

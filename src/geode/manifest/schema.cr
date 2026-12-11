@@ -491,6 +491,42 @@ module Geode
       end
     end
 
+    # Optional Godot 4.5+ release shader-baker export hook (`godot.bake_shaders`).
+    class GodotBakeShadersConfig
+      include YAML::Serializable
+
+      property enabled : Bool? = nil
+      property export_preset : String? = nil
+      property output_path : String? = nil
+      property mode : String? = nil
+      property godot_bin : String? = nil
+      property use_xvfb : Bool? = nil
+      property strict : Bool? = nil
+
+      def initialize(
+        @enabled : Bool? = nil,
+        @export_preset : String? = nil,
+        @output_path : String? = nil,
+        @mode : String? = nil,
+        @godot_bin : String? = nil,
+        @use_xvfb : Bool? = nil,
+        @strict : Bool? = nil,
+      )
+      end
+
+      def clone : GodotBakeShadersConfig
+        GodotBakeShadersConfig.new(
+          enabled: @enabled,
+          export_preset: @export_preset,
+          output_path: @output_path,
+          mode: @mode,
+          godot_bin: @godot_bin,
+          use_xvfb: @use_xvfb,
+          strict: @strict
+        )
+      end
+    end
+
     # Godot 4 target policy settings in `geode.yml`.
     class GodotConfig
       include YAML::Serializable
@@ -503,6 +539,7 @@ module Geode
       property import_config : String? = nil
       property import_rules : GodotImportRulesConfig? = nil
       property audio_import_rules : GodotAudioImportRulesConfig? = nil
+      property bake_shaders : GodotBakeShadersConfig? = nil
 
       def initialize(
         @enforce_imports_on_build : Bool? = nil,
@@ -513,6 +550,7 @@ module Geode
         @import_config : String? = nil,
         @import_rules : GodotImportRulesConfig? = nil,
         @audio_import_rules : GodotAudioImportRulesConfig? = nil,
+        @bake_shaders : GodotBakeShadersConfig? = nil,
       )
       end
 
@@ -525,7 +563,8 @@ module Geode
           sync_glb_textures: @sync_glb_textures,
           import_config: @import_config,
           import_rules: @import_rules.try(&.clone),
-          audio_import_rules: @audio_import_rules.try(&.clone)
+          audio_import_rules: @audio_import_rules.try(&.clone),
+          bake_shaders: @bake_shaders.try(&.clone)
         )
       end
     end

@@ -28,6 +28,9 @@ module Geode
         "max_discards",
         "warn_discard_on_mobile",
         "warn_screen_texture_on_mobile",
+        "warn_depth_texture_on_mobile",
+        "check_stencil",
+        "check_hdr_output",
         "forbid_runtime_baked_branch",
         "forbid_duplicate_helpers",
         "validate_godot",
@@ -169,7 +172,10 @@ module Geode
           "discards"                => m.discards.to_s,
           "uses_depth_texture"      => m.uses_depth_texture?.to_s,
           "uses_screen_texture"     => m.uses_screen_texture?.to_s,
+          "uses_stencil"            => m.uses_stencil?.to_s,
+          "uses_hdr_output_clamp"   => m.uses_hdr_output_clamp?.to_s,
         }
+        meta["stencil_modes"] = m.stencil_modes.join(",") unless m.stencil_modes.empty?
         meta["use_baked_flags"] = m.use_baked_flags.join(",") unless m.use_baked_flags.empty?
 
         [
@@ -212,6 +218,9 @@ module Geode
           max_discards: pipeline.budget_int("max_discards"),
           warn_discard_on_mobile: pipeline.budget_bool("warn_discard_on_mobile") == true || profile == "mobile",
           warn_screen_texture_on_mobile: pipeline.budget_bool("warn_screen_texture_on_mobile") == true || profile == "mobile",
+          warn_depth_texture_on_mobile: pipeline.budget_bool("warn_depth_texture_on_mobile") == true || profile == "mobile",
+          check_stencil: pipeline.budget_bool("check_stencil") != false,
+          check_hdr_output: pipeline.budget_bool("check_hdr_output") == true || profile == "hdr",
           forbid_runtime_baked_branch: pipeline.budget_bool("forbid_runtime_baked_branch") == true,
           forbid_duplicate_helpers: include_duplicate_helpers && (pipeline.budget_bool("forbid_duplicate_helpers") == true),
           strict: strict

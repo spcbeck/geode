@@ -17,11 +17,16 @@ module Geode
         "quality",
         "pixel_format",
         "supercompression",
+        "ktx2_mode",
+        "no_rdo",
         "width",
         "height",
         "color_space",
         "bit_depth",
         "lossless",
+        "cicp",
+        "max_cll",
+        "max_fall",
       }
 
       KNOWN_BUDGETS = LusterHelpers::LUSTER_BUDGETS
@@ -89,11 +94,17 @@ module Geode
         mips = p.option_bool("mips") == true
         fmt = Luster::Format.parse(p.option_string("format") || "ktx2")
         quality = p.option_int("quality") || 90
-        bit_depth = p.option_int("bit_depth") || 8
+        explicit_bit_depth = p.option_int("bit_depth")
         lossless = p.option_bool("lossless")
         pixel_fmt = p.option_string("pixel_format").try { |str| Luster::GPUPixelFormat.parse(str) }
         supercomp = Luster::Codec::KTX2::Supercompression.parse(p.option_string("supercompression") || "none")
+        ktx2_mode = p.option_string("ktx2_mode").try { |str| Luster::Ktx2Mode.parse(str) }
+        rdo = p.option_bool("no_rdo") != true
         requested_cs = p.option_string("color_space").try { |cs_str| Luster::ColorSpace.parse(cs_str) }
+        png_cicp = p.option_string("cicp").try { |str| Luster::Cicp.parse(str) }
+        max_cll = p.option_float("max_cll")
+        max_fall = p.option_float("max_fall")
+        bit_depth = explicit_bit_depth || (fmt.png? && png_cicp.try(&.hdr?) ? 16 : 8)
 
         info = ctx.inspect_image(input_path)
         cube_in : Luster::Cubemap? = nil
@@ -150,7 +161,16 @@ module Geode
                    raise ProviderError.new("Missing skybox image input for '#{unit.id}'")
                  end
           levels = mips ? Luster::Transforms::Mips.generate_cubemap(cube) : [cube.faces]
-          Luster.write_gpu_container(out_path, levels, format: fmt, pixel_format: pixel_fmt, supercompression: supercomp)
+          if fmt.ktx2? && (km = ktx2_mode)
+            unless km.hdr?
+              raise ProviderError.new("luster.sky cubemap BasisU KTX2 encoding requires uastc_hdr_4x4 or uastc_hdr_6x6i (got '#{km.label}')")
+            end
+            Luster.atomic_write(out_path) do |io|
+              Luster::Codec::BasisU.encode_ktx2_hdr(levels, io, mode: km, quality: quality, gen_mips: mips)
+            end
+          else
+            Luster.write_gpu_container(out_path, levels, format: fmt, pixel_format: pixel_fmt, supercompression: supercomp)
+          end
         when "cross", "hcross", "horizontal", "vcross", "vertical", "strip"
           cube = if existing_cube = cube_in
                    existing_cube
@@ -161,12 +181,7 @@ module Geode
                  end
           layout = Luster::Transforms::Sky::CrossLayout.parse(to_mode)
           cross_img = Luster::Transforms::Sky.cubemap_to_cross(cube, layout: layout)
-          if fmt.gpu_container?
-            levels = mips ? Luster::Transforms::Mips.generate(cross_img).map { |lvl| [lvl] } : [[cross_img]]
-            Luster.write_gpu_container(out_path, levels, format: fmt, pixel_format: pixel_fmt, supercompression: supercomp)
-          else
-            Luster.write(out_path, cross_img, format: fmt, quality: quality, bit_depth: bit_depth, lossless: lossless)
-          end
+          write_sky_2d(out_path, cross_img, fmt, mips, quality, bit_depth, lossless, pixel_fmt, supercomp, ktx2_mode, rdo, png_cicp, max_cll, max_fall)
         when "equirect"
           eq_img = if c = cube_in
                      Luster::Transforms::Sky.cubemap_to_equirect(c, width: out_width, height: out_height)
@@ -179,12 +194,7 @@ module Geode
                    else
                      raise ProviderError.new("Missing skybox image input for '#{unit.id}'")
                    end
-          if fmt.gpu_container?
-            levels = mips ? Luster::Transforms::Mips.generate(eq_img).map { |lvl| [lvl] } : [[eq_img]]
-            Luster.write_gpu_container(out_path, levels, format: fmt, pixel_format: pixel_fmt, supercompression: supercomp)
-          else
-            Luster.write(out_path, eq_img, format: fmt, quality: quality, bit_depth: bit_depth, lossless: lossless)
-          end
+          write_sky_2d(out_path, eq_img, fmt, mips, quality, bit_depth, lossless, pixel_fmt, supercomp, ktx2_mode, rdo, png_cicp, max_cll, max_fall)
         else
           raise ProviderError.new("Unsupported luster.sky target layout '#{to_mode}' (expected cubemap, cross, vcross, strip, or equirect)")
         end
@@ -229,16 +239,14 @@ module Geode
                    end
 
         info = ctx.inspect_image(out_path)
-        eff_mips = info.format.gpu_container? ? info.mip_levels : nil
-        eff_depth = (info.format.hdr? || info.gpu_format.try(&.ends_with?("FLOAT"))) ? info.bit_depth : 8
-        vram = Luster::VramEstimate.from_dimensions(
-          info.width,
-          info.height,
-          info.has_alpha?,
-          info.face_count,
-          mip_levels: eff_mips,
-          bit_depth: eff_depth
-        )
+        vram = Luster::VramEstimate.from_image_info(info)
+        meta = {"face_count" => info.face_count.to_s}
+        if cicp = info.cicp
+          meta["cicp"] = cicp.label
+        end
+        if clli = info.clli
+          meta["max_cll"] = clli.max_cll.round(1).to_s
+        end
         [
           Core::AssetRecord.new(
             path: out_path,
@@ -252,11 +260,80 @@ module Geode
             height: info.height,
             mip_levels: info.mip_levels,
             format: info.format.label,
-            meta: {"face_count" => info.face_count.to_s}
+            meta: meta
           ),
         ]
       rescue ex : Luster::Error
         raise ProviderError.new("luster.sky inspect failed for '#{unit.id}': #{ex.message}")
+      end
+
+      private def build_png_color_metadata(
+        img : Luster::Image,
+        fmt : Luster::Format,
+        cicp : Luster::Cicp?,
+        max_cll : Float64?,
+        max_fall : Float64?,
+      ) : Luster::PngColorMetadata?
+        return unless fmt.png?
+        return if cicp.nil? && max_cll.nil? && max_fall.nil?
+
+        mdcv = if cicp && cicp.hdr? && cicp.colour_primaries == 9_u8
+                 Luster::Mdcv.bt2020_1000
+               elsif cicp && cicp.hdr? && cicp.colour_primaries == 12_u8
+                 Luster::Mdcv.display_p3_1000
+               end
+
+        clli = if max_cll || max_fall
+                 auto = Luster::Clli.from_image(img)
+                 Luster::Clli.new(max_cll: max_cll || auto.max_cll, max_fall: max_fall || auto.max_fall)
+               elsif cicp && cicp.hdr?
+                 Luster::Clli.from_image(img)
+               end
+
+        Luster::PngColorMetadata.new(cicp: cicp, mdcv: mdcv, clli: clli)
+      end
+
+      private def write_sky_2d(
+        out_path : String,
+        img : Luster::Image,
+        fmt : Luster::Format,
+        mips : Bool,
+        quality : Int32,
+        bit_depth : Int32,
+        lossless : Bool?,
+        pixel_fmt : Luster::GPUPixelFormat?,
+        supercomp : Luster::Codec::KTX2::Supercompression,
+        ktx2_mode : Luster::Ktx2Mode?,
+        rdo : Bool,
+        png_cicp : Luster::Cicp? = nil,
+        max_cll : Float64? = nil,
+        max_fall : Float64? = nil,
+      ) : Nil
+        if fmt.ktx2? && (km = ktx2_mode)
+          if km.hdr?
+            levels = mips ? Luster::Transforms::Mips.generate(img).map { |lvl| [lvl] } : [[img]]
+            Luster.atomic_write(out_path) do |io|
+              Luster::Codec::BasisU.encode_ktx2_hdr(levels, io, mode: km, quality: quality, gen_mips: mips)
+            end
+          else
+            Luster.write_basisu_ktx2(
+              out_path,
+              img,
+              mode: km,
+              is_data: img.color_space.linear?,
+              quality: quality,
+              gen_mips: mips,
+              atomic: true,
+              rdo: rdo
+            )
+          end
+        elsif fmt.gpu_container?
+          levels = mips ? Luster::Transforms::Mips.generate(img).map { |lvl| [lvl] } : [[img]]
+          Luster.write_gpu_container(out_path, levels, format: fmt, pixel_format: pixel_fmt, supercompression: supercomp)
+        else
+          png_meta = build_png_color_metadata(img, fmt, png_cicp, max_cll, max_fall)
+          Luster.write(out_path, img, format: fmt, quality: quality, bit_depth: bit_depth, lossless: lossless, png_color_metadata: png_meta)
+        end
       end
     end
   end

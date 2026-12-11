@@ -125,6 +125,38 @@ module Geode
         end
       end
     end
+
+    if Facet::BasisU.available?
+      Luster::Codec::BasisU.in_process_ldr_encoder = ->(image : Luster::Image, mode : Luster::Ktx2Mode, is_data : Bool, _is_normal : Bool, quality : Int32, gen_mips : Bool, rdo : Bool) do
+        rgba = Bytes.new(Luster::Codec::Binary.checked_byte_size(image.width, image.height, 4))
+        Luster::Codec::Binary.encode_rgba8(image, rgba, !is_data)
+        decoded = Facet::NativeImage::DecodedRGBA.new(rgba, image.width, image.height)
+        Facet::BasisU.encode_ktx2(
+          decoded,
+          mode: mode.label,
+          is_data: is_data,
+          quality: quality,
+          gen_mips: gen_mips,
+          rdo: rdo,
+          threads: 4
+        )
+      end
+
+      Luster::Codec::BasisU.in_process_hdr_encoder = ->(mip_levels : Array(Array(Luster::Image)), mode : Luster::Ktx2Mode, quality : Int32, gen_mips : Bool) do
+        hdr_mips = mip_levels.map do |faces|
+          faces.map do |face|
+            Facet::BasisU::HdrImage.new(face.width, face.height, face.pixels)
+          end
+        end
+        Facet::BasisU.encode_ktx2_hdr(
+          hdr_mips,
+          mode: mode.label,
+          quality: quality,
+          gen_mips: gen_mips,
+          threads: 4
+        )
+      end
+    end
   end
 end
 

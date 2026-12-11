@@ -201,6 +201,23 @@ module Geode
             target.audio_import_rules = ov_audio.clone
           end
         end
+        if ov_bake = ov.bake_shaders
+          if cur_bake = target.bake_shaders
+            merge_godot_bake_shaders!(cur_bake, ov_bake)
+          else
+            target.bake_shaders = ov_bake.clone
+          end
+        end
+      end
+
+      private def self.merge_godot_bake_shaders!(target : GodotBakeShadersConfig, ov : GodotBakeShadersConfig) : Nil
+        target.enabled = ov.enabled unless ov.enabled.nil?
+        target.export_preset = ov.export_preset unless ov.export_preset.nil?
+        target.output_path = ov.output_path unless ov.output_path.nil?
+        target.mode = ov.mode unless ov.mode.nil?
+        target.godot_bin = ov.godot_bin unless ov.godot_bin.nil?
+        target.use_xvfb = ov.use_xvfb unless ov.use_xvfb.nil?
+        target.strict = ov.strict unless ov.strict.nil?
       end
 
       private def self.merge_godot_import_rules!(target : GodotImportRulesConfig, ov : GodotImportRulesConfig) : Nil
