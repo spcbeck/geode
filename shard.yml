@@ -17,7 +17,7 @@ license: MIT
 dependencies:
   facet:
     github: spcbeck/facet
-    version: ~> 0.7.0
+    version: ~> 0.7.1
   luster:
     github: spcbeck/luster
     version: ~> 0.11.0
