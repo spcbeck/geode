@@ -285,6 +285,22 @@ godot:
           process/normal_map_invert_y: "false"
 ```
 
+## Benchmarks & Ecosystem Comparison
+
+Measured on macOS (`Darwin 25.6.0 arm64`, Apple M5 10 cores, `-j 10`, `geode 0.10.0-rc.3`) across the `medium` corpus (500 orch files, 60 PBR PNGs, 100 UI sprites, 200 atlas sprites, 50 WAVs, 24 GLBs; 134.97 MB raw; median of 5 timed runs after 2 warmups):
+
+| Workload | `geode` | Competitor Baseline(s) | Result |
+| :--- | ---: | :--- | :--- |
+| **Audio (`chime.audio`: 50 WAV → -16 LUFS OGG)** | **291.2 ms** (`47.2 MB` RSS) | `make + ffmpeg` (`loudnorm` + OGG): 825.6 ms (`87.9 MB` RSS) | **2.8× faster**, **1.9× lower RSS** |
+| **PBR Textures (`luster.pbr`: resize + ORM + normal GL + bleed)** | **708.6 ms** (`36` cooked files) | `make + ImageMagick` (resize only, no ORM/bleed): 1.69 s | **2.4× faster** while performing full PBR packing |
+| **2D Sprites & Atlas (`strata.sprite` + `strata.atlas`)** | **449.1 ms** (`38.3 MB` RSS) | PixiJS `AssetPack` (WebP/PNG + 2048 atlas): 1.39 s (`249.4 MB` RSS) | **3.1× faster**, **6.5× lower RSS** |
+| **3D glTF Optimize + 2 LODs (`facet.3d`, 24 GLBs → 72 files)** | **67.8 ms** (`24.5 MB` RSS) | `make + gltfpack`: 71.0 ms · `make + gltf-transform` (opt only): 1.51 s | Matches C++ `gltfpack`; **22.3× faster** than `gltf-transform` |
+| **Full 5-Pipeline Multi-Domain Build (260 outputs)** | **1.09 s** (`-j 10` cold) · **29.9 ms** (warm) · **29.5 ms** (~1% dirty) | `geode -j 1` cold: 3.91 s | **3.59×** parallel scaling; sub-30 ms warm/incremental |
+| **2-Wave Generic `exec` DAG Overhead (500 files × 2 stages)** | **1.55 s** (cold) · **83.7 ms** (warm) | GNU `make`: 1.44 s / 74.6 ms · `ninja`: 877.8 ms / 21.4 ms | Subprocess `exec` overhead tracks `make`; `ninja` faster on raw shell DAGs |
+| **CI Validation & Diff Gates (260 cooked assets)** | **96.8 ms** (`check --strict`) · **26.2 ms** (`inspect`) · **25.8 ms** (`diff`) | — | Sub-100 ms budget, duplicate, `.import`, and PR diff gating |
+
+See [`benchmarks/README.md`](benchmarks/README.md) for full Tier 1–3 tables, output parity notes, the ecosystem comparison matrix, and reproduction instructions (`make bench`).
+
 ## Library Usage
 
 ```crystal
