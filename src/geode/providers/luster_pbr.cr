@@ -68,6 +68,9 @@ module Geode
             next if exclude_globs.any? { |pat| Core::Units.glob_match?(pat, set.name) }
           end
 
+          slot_rels = set.slots.values.map { |slot_path| Helpers.relative_posix(slot_path, source_dir) }
+          unit_pipeline = pipeline.resolve_overrides_for([set.name] + slot_rels)
+
           meta = {
             "set_name"          => set.name,
             "preserve_filename" => set.preserve_filename?.to_s,
@@ -81,11 +84,11 @@ module Geode
 
           Core::WorkUnit.new(
             id: "#{pipeline.name}:#{set.name}",
-            pipeline: pipeline,
+            pipeline: unit_pipeline,
             provider_name: name,
             inputs: set.slots.values.sort!,
             output_dir: out_dir,
-            depends_on_pipelines: pipeline.depends_on.dup,
+            depends_on_pipelines: unit_pipeline.depends_on.dup,
             meta: meta
           )
         end

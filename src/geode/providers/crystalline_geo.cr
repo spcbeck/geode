@@ -58,24 +58,25 @@ module Geode
 
       def discover(pipeline : Manifest::PipelineEntry, ctx : Core::BuildContext) : Array(Core::WorkUnit)
         source_path = ctx.resolve_pipeline_source(pipeline)
-        files = Helpers.collect_matching_files(source_path, DEFAULT_GLOBS, pipeline.match, pipeline.exclude)
+        files = Helpers.collect_matching_files(source_path, DEFAULT_GLOBS, pipeline.match, pipeline.exclude, path_filter: ctx.path_filter)
         out_base = ctx.resolve_output(pipeline.output)
 
         files.map do |input_path|
           rel_path = File.file?(source_path) ? File.basename(input_path) : Helpers.relative_posix(input_path, source_path)
+          unit_pipeline = pipeline.resolve_overrides_for(rel_path)
           rel_dir = File.dirname(rel_path)
           unit_out_dir = File.expand_path(rel_dir == "." ? out_base : File.join(out_base, rel_dir))
-          plan = resolve_recipe_plan(input_path, unit_out_dir, pipeline)
+          plan = resolve_recipe_plan(input_path, unit_out_dir, unit_pipeline)
           expected = plan.map(&.output_path)
 
           Core::WorkUnit.new(
             id: "#{pipeline.name}:#{rel_path}",
-            pipeline: pipeline,
+            pipeline: unit_pipeline,
             provider_name: name,
             inputs: [input_path],
             output_dir: unit_out_dir,
             expected_outputs: expected,
-            depends_on_pipelines: pipeline.depends_on.dup,
+            depends_on_pipelines: unit_pipeline.depends_on.dup,
             meta: {"recipe_path" => input_path, "rel_path" => rel_path}
           )
         end

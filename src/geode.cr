@@ -10,6 +10,7 @@ require "crystalline"
 
 require "./geode/errors"
 require "./geode/core/units"
+require "./geode/core/path_filter"
 require "./geode/core/diagnostic"
 require "./geode/core/artifact"
 require "./geode/core/asset_record"
@@ -51,6 +52,7 @@ require "./geode/providers/prism_ibl"
 require "./geode/providers/prism_shader"
 require "./geode/providers/crystalline_geo"
 require "./geode/providers/exec_cli"
+require "./geode/providers/cmd"
 require "./geode/engine/planner"
 require "./geode/engine/parallel"
 require "./geode/engine/executor"
@@ -61,6 +63,7 @@ require "./geode/reporting/inspector"
 require "./geode/reporting/unused_auditor"
 require "./geode/reporting/checker"
 require "./geode/reporting/diff"
+require "./geode/reporting/visual_diff"
 require "./geode/reporting/formatters"
 require "./geode/reporting/doctor"
 require "./geode/cli_completions"
@@ -101,6 +104,7 @@ module Geode
     registry.register(Providers::PrismIbl.new)
     registry.register(Providers::PrismShader.new)
     registry.register(Providers::ExecCLI.new)
+    registry.register(Providers::Cmd.new)
     registry
   end
 

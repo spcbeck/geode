@@ -25,6 +25,9 @@ module Geode
               if post = override.post_hooks
                 pipeline.post_hooks = post.dup
               end
+              if ov_rules = override.overrides
+                ov_rules.each { |entry| pipeline.overrides << entry.clone }
+              end
             end
           end
         end
@@ -104,6 +107,25 @@ module Geode
         pattern.count('*') + pattern.count('?')
       end
 
+      def self.deep_merge_yaml_hashes!(
+        target : Hash(String, YAML::Any),
+        override : Hash(String, YAML::Any),
+      ) : Nil
+        override.each do |key, val|
+          if val.raw.nil?
+            target.delete(key)
+            next
+          end
+
+          existing = target[key]?
+          if existing && existing.raw.is_a?(Hash) && val.raw.is_a?(Hash)
+            target[key] = merge_yaml_any_hashes(existing, val)
+          else
+            target[key] = val
+          end
+        end
+      end
+
       private def self.deep_merge_yaml_hash!(
         target : Hash(String, YAML::Any),
         override : Hash(String, YAML::Any),
@@ -159,23 +181,45 @@ module Geode
         target.max_bundle_bytes = ov.max_bundle_bytes unless ov.max_bundle_bytes.nil?
         target.max_total_audio_ram = ov.max_total_audio_ram unless ov.max_total_audio_ram.nil?
         target.max_total_audio_duration = ov.max_total_audio_duration unless ov.max_total_audio_duration.nil?
+        target.max_asset_vram = ov.max_asset_vram unless ov.max_asset_vram.nil?
+        target.max_asset_disk = ov.max_asset_disk unless ov.max_asset_disk.nil?
+        target.max_asset_audio_ram = ov.max_asset_audio_ram unless ov.max_asset_audio_ram.nil?
+        target.max_asset_pck = ov.max_asset_pck unless ov.max_asset_pck.nil?
         target.forbid_duplicates = ov.forbid_duplicates unless ov.forbid_duplicates.nil?
         target.duplicate_mode = ov.duplicate_mode unless ov.duplicate_mode.nil?
         target.forbid_orphan_imports = ov.forbid_orphan_imports unless ov.forbid_orphan_imports.nil?
         target.forbid_unused_assets = ov.forbid_unused_assets unless ov.forbid_unused_assets.nil?
         if ov_tags = ov.by_tag
           dst_tags = target.by_tag ||= {} of String => TagBudget
-          ov_tags.each do |tag, ov_tb|
-            if dst_tb = dst_tags[tag]?
-              dst_tb.max_total_vram = ov_tb.max_total_vram unless ov_tb.max_total_vram.nil?
-              dst_tb.max_total_disk = ov_tb.max_total_disk unless ov_tb.max_total_disk.nil?
-              dst_tb.max_pck_estimate = ov_tb.max_pck_estimate unless ov_tb.max_pck_estimate.nil?
-              dst_tb.max_bundle_bytes = ov_tb.max_bundle_bytes unless ov_tb.max_bundle_bytes.nil?
-              dst_tb.max_total_audio_ram = ov_tb.max_total_audio_ram unless ov_tb.max_total_audio_ram.nil?
-              dst_tb.max_total_audio_duration = ov_tb.max_total_audio_duration unless ov_tb.max_total_audio_duration.nil?
-            else
-              dst_tags[tag] = ov_tb.clone
-            end
+          merge_tag_budget_map!(dst_tags, ov_tags)
+        end
+        if ov_groups = ov.groups
+          dst_groups = target.groups ||= {} of String => TagBudget
+          merge_tag_budget_map!(dst_groups, ov_groups)
+        end
+      end
+
+      private def self.merge_tag_budget_map!(
+        dst_map : Hash(String, TagBudget),
+        ov_map : Hash(String, TagBudget),
+      ) : Nil
+        ov_map.each do |key, ov_tb|
+          if dst_tb = dst_map[key]?
+            dst_tb.max_total_vram = ov_tb.max_total_vram unless ov_tb.max_total_vram.nil?
+            dst_tb.max_total_disk = ov_tb.max_total_disk unless ov_tb.max_total_disk.nil?
+            dst_tb.max_pck_estimate = ov_tb.max_pck_estimate unless ov_tb.max_pck_estimate.nil?
+            dst_tb.max_bundle_bytes = ov_tb.max_bundle_bytes unless ov_tb.max_bundle_bytes.nil?
+            dst_tb.max_total_audio_ram = ov_tb.max_total_audio_ram unless ov_tb.max_total_audio_ram.nil?
+            dst_tb.max_total_audio_duration = ov_tb.max_total_audio_duration unless ov_tb.max_total_audio_duration.nil?
+            dst_tb.max_asset_vram = ov_tb.max_asset_vram unless ov_tb.max_asset_vram.nil?
+            dst_tb.max_asset_disk = ov_tb.max_asset_disk unless ov_tb.max_asset_disk.nil?
+            dst_tb.max_asset_audio_ram = ov_tb.max_asset_audio_ram unless ov_tb.max_asset_audio_ram.nil?
+            dst_tb.max_asset_pck = ov_tb.max_asset_pck unless ov_tb.max_asset_pck.nil?
+            dst_tb.match = ov_tb.match.try(&.dup) unless ov_tb.match.nil?
+            dst_tb.tags = ov_tb.tags.try(&.dup) unless ov_tb.tags.nil?
+            dst_tb.pipelines = ov_tb.pipelines.try(&.dup) unless ov_tb.pipelines.nil?
+          else
+            dst_map[key] = ov_tb.clone
           end
         end
       end
@@ -186,6 +230,8 @@ module Geode
         target.strict_imports = ov.strict_imports unless ov.strict_imports.nil?
         target.fail_unknown_imports = ov.fail_unknown_imports unless ov.fail_unknown_imports.nil?
         target.sync_glb_textures = ov.sync_glb_textures unless ov.sync_glb_textures.nil?
+        target.seed_imports = ov.seed_imports unless ov.seed_imports.nil?
+        target.godot_bin = ov.godot_bin unless ov.godot_bin.nil?
         target.import_config = ov.import_config unless ov.import_config.nil?
         if ov_rules = ov.import_rules
           if cur_rules = target.import_rules
@@ -259,6 +305,7 @@ module Geode
         target.enforce_non_loop_off = ov.enforce_non_loop_off unless ov.enforce_non_loop_off.nil?
         target.disable_godot_dsp = ov.disable_godot_dsp unless ov.disable_godot_dsp.nil?
         target.sync_wav_loop_markers = ov.sync_wav_loop_markers unless ov.sync_wav_loop_markers.nil?
+        target.sync_beat_metadata = ov.sync_beat_metadata unless ov.sync_beat_metadata.nil?
       end
 
       private def self.merge_web_config!(target : WebConfig, ov : WebConfig) : Nil

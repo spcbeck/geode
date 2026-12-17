@@ -107,6 +107,28 @@ module Geode
             io.puts "    [#{delta.status}] #{delta.logical_path}: disk #{format_signed_bytes(delta.disk_delta)}, vram #{format_signed_bytes(delta.vram_delta)}"
           end
         end
+
+        if vis = report.visual
+          io.puts "  visual:     #{vis.compared_count} compared (#{vis.identical_count} identical, #{vis.changed_count} changed, #{vis.failed_count} failed, #{vis.skipped_count} skipped)"
+          if vis.atlas_sprites_compared > 0 || vis.atlas_sprites_added > 0 || vis.atlas_sprites_removed > 0
+            io.puts "  atlas diff: #{vis.atlas_sprites_compared} sprite(s) compared (+#{vis.atlas_sprites_added} / -#{vis.atlas_sprites_removed})"
+          end
+          if vis.compared_count > 0
+            io.puts "  quality:    min SSIM #{"%.4f" % vis.min_ssim}, min FG-SSIM #{"%.4f" % vis.min_fg_ssim}, min PSNR #{"%.2f" % vis.min_psnr_db} dB, max changed #{"%.2f" % vis.max_changed_percent}%"
+          end
+          if montage_path = vis.montage
+            io.puts "  montage:    #{montage_path}"
+          end
+          unless vis.items.empty?
+            io.puts "  visual changes:"
+            vis.items.each do |item|
+              badge = item.passed? ? "PASS" : "FAIL"
+              heat_suffix = item.heatmap ? ", heatmap: #{item.heatmap}" : ""
+              fail_suffix = item.failures.empty? ? "" : " (#{item.failures.join("; ")})"
+              io.puts "    [#{badge}] #{item.name} (#{item.width}x#{item.height}): SSIM #{"%.4f" % item.ssim}, FG-SSIM #{"%.4f" % item.fg_ssim}, PSNR #{"%.2f" % item.psnr_db} dB, changed #{"%.2f" % item.changed_percent}%#{heat_suffix}#{fail_suffix}"
+            end
+          end
+        end
       end
 
       def self.imports_text(io : IO, outcome : Targets::GodotImportsOutcome, dry_run : Bool) : Nil
@@ -156,6 +178,35 @@ module Geode
           io.puts "    [#{chk.status.upcase}] #{chk.name}: #{chk.detail}"
           if hint = chk.hint
             io.puts "      hint: #{hint}"
+          end
+        end
+      end
+
+      def self.sync_text(
+        io : IO,
+        passed : Bool,
+        build : Engine::BuildReport?,
+        sync : Targets::GodotSyncReport,
+        check : CheckReport?,
+        duration_ms : Float64,
+      ) : Nil
+        status = passed ? "PASSED" : "FAILED"
+        io.puts "Geode sync #{status} (#{duration_ms.round(1)} ms)"
+        if br = build
+          io.puts "  build:     #{br.cooked_units} cooked, #{br.cached_units} cached, #{br.failed_units} failed"
+        end
+        io.puts "  godot:     #{sync.godot_passes} pass(es) (#{sync.godot_bin})"
+        io.puts "  imports:   #{sync.imports_seeded} seeded, #{sync.imports_modified} modified, #{sync.glb_textures_synced} glb tex synced"
+        if sync.orphans_removed > 0
+          io.puts "  orphans:   #{sync.orphans_removed} removed (#{format_bytes(sync.orphan_bytes_freed)})"
+        end
+        sync.diagnostics.each do |diag|
+          io.puts "  [#{diag.severity}] #{diag.rule} (#{diag.path}): #{diag.message}"
+        end
+        if cr = check
+          io.puts "  check:     #{cr.passed? ? "PASSED" : "FAILED"} (#{cr.error_count} error(s), #{cr.warning_count} warning(s))"
+          cr.diagnostics.each do |diag|
+            io.puts "  [#{diag.severity}] #{diag.rule} (#{diag.path}): #{diag.message}"
           end
         end
       end

@@ -20,6 +20,8 @@ module Geode
       getter cache_dir : String
       getter profile : String?
       getter only : Set(String)?
+      getter path_filters : Array(String)?
+      getter path_filter : PathFilter?
       getter jobs : Int32
       getter? force : Bool
       getter? dry_run : Bool
@@ -43,6 +45,7 @@ module Geode
         @verbosity : Verbosity = Verbosity::Normal,
         output_root : String? = nil,
         @cow_staged : Bool = false,
+        path_filters : Array(String)? = nil,
       )
         expanded_manifest = File.expand_path(@manifest_path)
         @manifest_path = expanded_manifest
@@ -51,6 +54,20 @@ module Geode
         @origin_res_root = File.expand_path(@manifest.res_root, @base_dir)
         @res_root = output_root ? File.expand_path(output_root) : @origin_res_root
         @cache_dir = File.expand_path(@manifest.cache_dir, @base_dir)
+        cleaned_filters = path_filters.try { |list| list.map(&.strip).reject(&.empty?) }
+        if cleaned_filters && !cleaned_filters.empty?
+          @path_filters = cleaned_filters
+          @path_filter = PathFilter.new(
+            cleaned_filters,
+            base_dir: @base_dir,
+            source_root: @source_root,
+            res_root: @res_root,
+            origin_res_root: @origin_res_root
+          )
+        else
+          @path_filters = nil
+          @path_filter = nil
+        end
         @cooked_shared_normals = Set(String).new
         @shared_normal_mutex = Sync::Mutex.new
         @image_info_cache = Hash(String, {Int128, Int64, Luster::ImageInfo}).new
@@ -108,6 +125,10 @@ module Geode
 
       def staged_output? : Bool
         @res_root != @origin_res_root
+      end
+
+      def path_scoped? : Bool
+        !@path_filter.nil?
       end
 
       # Resolves a pipeline `source` path relative to `source_root` (`origin_res_root` for `res://`, `cache_dir` for `cache://`).

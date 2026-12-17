@@ -58,6 +58,13 @@ jobs:
           fi
           crystal run scripts/sync_subpackages.cr -- $ARGS
 
+      - name: Warn on held-back subpackages
+        if: steps.sync.outputs.held_back != ''
+        env:
+          HELD_BACK: ${{ steps.sync.outputs.held_back }}
+        run: |
+          echo "::warning::Held back subpackage updates: $HELD_BACK"
+
       - name: Check if bump PR already has identical shard.yml
         id: pr_state
         if: steps.sync.outputs.changed == 'true'

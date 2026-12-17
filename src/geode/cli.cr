@@ -4,7 +4,29 @@ require "option_parser"
 module Geode
   # Command-line interface and command router for `geode`.
   module CLI
-    COMMANDS = %w[init build check inspect diff watch imports audit-unused clean doctor completions]
+    COMMANDS = %w[init build sync check inspect diff watch imports audit-unused clean doctor completions]
+
+    # Unified JSON report emitted by `geode sync --json`.
+    struct SyncCommandReport
+      include JSON::Serializable
+
+      getter? passed : Bool
+      @[JSON::Field(emit_null: false)]
+      getter build : Engine::BuildReport? = nil
+      getter sync : Targets::GodotSyncReport
+      @[JSON::Field(emit_null: false)]
+      getter check : Reporting::CheckReport? = nil
+      getter duration_ms : Float64
+
+      def initialize(
+        @passed : Bool,
+        @sync : Targets::GodotSyncReport,
+        @duration_ms : Float64,
+        @build : Engine::BuildReport? = nil,
+        @check : Reporting::CheckReport? = nil,
+      )
+      end
+    end
 
     # Structured JSON error response emitted when `--json` is passed on a failing invocation.
     struct ErrorEnvelope
@@ -77,6 +99,7 @@ module Geode
       case cmd
       when "init"         then handle_init(cmd_args, manifest_path, stdout, stderr)
       when "build"        then handle_build(cmd_args, manifest_path, stdout, stderr)
+      when "sync"         then handle_sync(cmd_args, manifest_path, stdout, stderr)
       when "check"        then handle_check(cmd_args, manifest_path, stdout, stderr)
       when "inspect"      then handle_inspect(cmd_args, manifest_path, stdout, stderr)
       when "diff"         then handle_diff(cmd_args, manifest_path, stdout, stderr)
@@ -150,13 +173,14 @@ module Geode
         Commands:
           init          Scaffold a starter geode.yml
           build         Plan and cook pipelines (incremental via .geode-cache/)
+          sync          One-shot Godot build + headless import + .import enforcement + check
           check         Validate per-asset, aggregate VRAM/disk, duplicate, and target budgets
           inspect       Summarize cooked asset metrics across all pipelines
           diff          Compare current cooked state against a saved snapshot or git ref
           watch         Watch source_root and geode.yml for incremental re-cooking
           imports       Enforce, check, or prune Godot 4 .import and .godot/imported/ files
           audit-unused  Detect or prune unreferenced extracted GLB textures in Godot 4 projects
-          clean         Clear .geode-cache/, staging dirs, and/or stale cooked outputs
+          clean         Clear or garbage-collect .geode-cache/, staging dirs, and stale outputs
           doctor        Verify runtime, companion shards, external tools, and manifest health
           completions   Generate bash, zsh, or fish shell completions
 
@@ -215,6 +239,7 @@ module Geode
       profile : String? = nil
       only_raw = [] of String
       tags_raw = [] of String
+      filters_raw = [] of String
       include_deps = false
       output_root : String? = nil
       cow = false
@@ -224,23 +249,30 @@ module Geode
       strict = false
       verbose = false
       quiet = false
+      sync_godot = false
+      godot_bin : String? = nil
+      no_seed_imports = false
       jobs = Geode.default_jobs
       json_output = false
       help_requested = false
 
       parser = OptionParser.new do |opts|
-        opts.banner = "Usage: geode build [options]"
+        opts.banner = "Usage: geode build [paths...] [options]"
         opts.on("--profile NAME", "Build profile defined in geode.yml") { |v| profile = v }
         opts.on("--only NAMES", "Comma-separated pipeline names to run") { |v| only_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
         opts.on("--tag NAMES", "Comma-separated pipeline tags to run") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
         opts.on("--group NAMES", "Alias for --tag") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
         opts.on("--include-deps", "Also include transitive depends_on pipelines for --only/--tag") { include_deps = true }
+        opts.on("-f PATTERN", "--filter PATTERN", "Filter assets by path or glob pattern (repeatable)") { |v| filters_raw << v }
         opts.on("--output-root PATH", "Stage cooked outputs into an alternate target root directory") { |v| output_root = v }
         opts.on("--cow", "CoW-clone res_root into --output-root before cooking (macOS APFS / Linux reflink)") { cow = true }
         opts.on("--force", "Bypass cache and re-cook all matching assets") { force = true }
         opts.on("--dry-run", "Resolve manifest and print DAG plan without executing") { dry_run = true }
         opts.on("--keep-going", "Continue cooking independent units after a failure") { keep_going = true }
         opts.on("--strict", "Fail build (exit 2) when diagnostics include warnings or errors") { strict = true }
+        opts.on("--sync-godot", "Run Godot headless import + geode imports + conditional reimport after build") { sync_godot = true }
+        opts.on("--godot-bin PATH", "Path to Godot 4 executable for --sync-godot") { |v| godot_bin = v }
+        opts.on("--no-seed-imports", "Skip generating initial .import sidecars when --sync-godot runs") { no_seed_imports = true }
         opts.on("--verbose", "Print per-wave and per-unit build progress") { verbose = true }
         opts.on("-q", "--quiet", "Suppress normal build output") { quiet = true }
         opts.on("-j N", "--jobs N", "Parallel worker count (default: CPU count)") { |v| jobs = parse_jobs(v) }
@@ -265,6 +297,10 @@ module Geode
       Manifest::Loader.validate_providers!(config, registry)
       only_set = resolve_pipeline_selection(config, only_raw, tags_raw, include_deps: include_deps)
 
+      if sync_godot && config.target != "godot4"
+        raise ConfigError.new("geode build --sync-godot requires target 'godot4' (got '#{config.target}')")
+      end
+
       if cow && !dry_run
         if out_root = output_root
           base_dir = File.dirname(File.expand_path(manifest_path))
@@ -273,6 +309,7 @@ module Geode
         end
       end
 
+      path_filters = filters_raw + args
       ctx = Core::BuildContext.new(
         manifest: config,
         manifest_path: manifest_path,
@@ -285,13 +322,18 @@ module Geode
         keep_going: keep_going,
         verbosity: verbosity,
         output_root: output_root,
-        cow_staged: cow
+        cow_staged: cow,
+        path_filters: path_filters
       )
+      ctx.path_filter.try(&.validate_literal_paths!)
 
       if dry_run
         waves = Manifest::Loader.topological_order(config.pipelines)
         filtered_waves = waves.compact_map do |wave|
           selected = only_set ? wave.select { |pipeline| only_set.includes?(pipeline.name) } : wave
+          if pf = ctx.path_filter
+            selected = selected.select { |pipeline| pf.pipeline_might_match?(pipeline, ctx) }
+          end
           selected.empty? ? nil : selected
         end
 
@@ -309,6 +351,21 @@ module Geode
       progress_io = (verbose && !json_output) ? stdout : nil
       report = Engine::Executor.run(plan, ctx, registry, target, cache, progress_io: progress_io)
 
+      sync_process_failed = false
+      if sync_godot && report.failed_units == 0 && target.is_a?(Targets::Godot4)
+        scoped = ctx.path_scoped? ? target.scoped_paths_for_plan(plan, ctx) : target.scoped_paths_for_selected_pipelines(ctx)
+        sync_report = target.sync_godot(
+          ctx,
+          cooked: report.artifacts,
+          godot_bin_override: godot_bin,
+          seed_imports: no_seed_imports ? false : nil,
+          scoped_paths: scoped,
+          dry_run: false
+        )
+        sync_process_failed = sync_report.diagnostics.any? { |diag| diag.rule == "godot4.sync.godot_failed" }
+        report = report.with_godot_sync(sync_report)
+      end
+
       if json_output
         stdout.puts report.to_pretty_json
       elsif !quiet
@@ -318,15 +375,170 @@ module Geode
           stderr.puts "[failed] #{fail.unit_id}: #{fail.message}"
         end
       end
-      return 1 if report.failed_units > 0
+      return 1 if report.failed_units > 0 || sync_process_failed
       return 2 unless report.passed?
       0
+    end
+
+    private def self.handle_sync(args : Array(String), manifest_path : String, stdout : IO, stderr : IO) : Int32
+      profile : String? = nil
+      only_raw = [] of String
+      tags_raw = [] of String
+      filters_raw = [] of String
+      include_deps = false
+      output_root : String? = nil
+      force = false
+      keep_going = false
+      strict = false
+      verbose = false
+      quiet = false
+      no_build = false
+      no_check = false
+      no_seed_imports = false
+      prune_orphans : Bool? = nil
+      dry_run = false
+      godot_bin : String? = nil
+      jobs = Geode.default_jobs
+      json_output = false
+      help_requested = false
+
+      parser = OptionParser.new do |opts|
+        opts.banner = "Usage: geode sync [paths...] [options]"
+        opts.on("--profile NAME", "Build profile defined in geode.yml") { |v| profile = v }
+        opts.on("--only NAMES", "Comma-separated pipeline names to sync") { |v| only_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--tag NAMES", "Comma-separated pipeline tags to sync") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--group NAMES", "Alias for --tag") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
+        opts.on("--include-deps", "Also include transitive depends_on pipelines for --only/--tag") { include_deps = true }
+        opts.on("-f PATTERN", "--filter PATTERN", "Filter assets by path or glob pattern (repeatable)") { |v| filters_raw << v }
+        opts.on("--output-root PATH", "Sync cooked outputs under an alternate target root directory") { |v| output_root = v }
+        opts.on("--godot-bin PATH", "Path to Godot 4 executable") { |v| godot_bin = v }
+        opts.on("--no-build", "Skip the geode build step and sync existing cooked outputs") { no_build = true }
+        opts.on("--no-check", "Skip the trailing geode check step") { no_check = true }
+        opts.on("--no-seed-imports", "Skip generating initial .import sidecars before Godot import") { no_seed_imports = true }
+        opts.on("--prune-orphans", "Remove unreferenced .godot/imported/ files") { prune_orphans = true }
+        opts.on("--force", "Bypass cache and re-cook all matching assets") { force = true }
+        opts.on("--keep-going", "Continue cooking independent units after a failure") { keep_going = true }
+        opts.on("--strict", "Treat warnings as errors (exit 2)") { strict = true }
+        opts.on("--dry-run", "Preview sync operations without modifying files or invoking Godot") { dry_run = true }
+        opts.on("--verbose", "Print per-wave and per-unit build progress") { verbose = true }
+        opts.on("-q", "--quiet", "Suppress normal output") { quiet = true }
+        opts.on("-j N", "--jobs N", "Parallel worker count (default: CPU count)") { |v| jobs = parse_jobs(v) }
+        opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
+        opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
+      end
+      parser.parse(args)
+      return 0 if help_requested
+      raise ConfigError.new("Cannot specify both --verbose and --quiet") if verbose && quiet
+
+      verbosity = if verbose
+                    Core::Verbosity::Verbose
+                  elsif quiet
+                    Core::Verbosity::Quiet
+                  else
+                    Core::Verbosity::Normal
+                  end
+
+      started = Time.instant
+      config = Geode.load_manifest(manifest_path, profile: profile)
+      registry = Geode.default_registry
+      Manifest::Loader.validate_providers!(config, registry)
+      target = Targets.resolve(config.target)
+      unless target.is_a?(Targets::Godot4)
+        raise ConfigError.new("geode sync requires target 'godot4' (got '#{config.target}')")
+      end
+
+      only_set = resolve_pipeline_selection(config, only_raw, tags_raw, include_deps: include_deps)
+      path_filters = filters_raw + args
+      ctx = Core::BuildContext.new(
+        manifest: config,
+        manifest_path: manifest_path,
+        profile: profile,
+        only: only_set,
+        jobs: jobs,
+        force: force,
+        dry_run: dry_run,
+        strict: strict,
+        keep_going: keep_going,
+        verbosity: verbosity,
+        output_root: output_root,
+        path_filters: path_filters
+      )
+      ctx.path_filter.try(&.validate_literal_paths!)
+
+      build_report : Engine::BuildReport? = nil
+      plan = Engine::Planner.plan(ctx, registry, defer_dependent_waves: true)
+      if !no_build && !dry_run
+        cache = Engine::CacheStore.new(ctx.cache_dir)
+        progress_io = (verbose && !json_output) ? stdout : nil
+        br = Engine::Executor.run(plan, ctx, registry, target, cache, progress_io: progress_io)
+        build_report = br
+        if br.failed_units > 0
+          sync_stub = Targets::GodotSyncReport.new(
+            godot_bin: godot_bin || (config.godot.try(&.godot_bin)) || "godot",
+            passed: false
+          )
+          elapsed = (Time.instant - started).total_milliseconds
+          if json_output
+            stdout.puts SyncCommandReport.new(passed: false, build: br, sync: sync_stub, duration_ms: elapsed).to_pretty_json
+          elsif !quiet
+            emit_build_text(stdout, br)
+          end
+          return 1
+        end
+      end
+
+      full_plan = (no_build || dry_run) ? Engine::Planner.plan(ctx, registry) : plan
+      scoped = if ctx.path_scoped?
+                 target.scoped_paths_for_plan(full_plan, ctx)
+               else
+                 target.scoped_paths_for_selected_pipelines(ctx)
+               end
+
+      sync_report = target.sync_godot(
+        ctx,
+        cooked: build_report.try(&.artifacts),
+        godot_bin_override: godot_bin,
+        seed_imports: no_seed_imports ? false : nil,
+        prune_orphans: prune_orphans,
+        strict: strict ? true : nil,
+        scoped_paths: scoped,
+        dry_run: dry_run
+      )
+
+      godot_failed = sync_report.diagnostics.any? { |diag| diag.rule == "godot4.sync.godot_failed" }
+      check_report : Reporting::CheckReport? = nil
+      if !no_check && !dry_run && sync_report.passed? && !godot_failed
+        check_plan = Engine::Planner.plan(ctx, registry)
+        check_report = Reporting::Checker.run(check_plan, ctx, registry, target)
+      end
+
+      passed = (build_report.nil? || build_report.passed?) &&
+               sync_report.passed? &&
+               (check_report.nil? || check_report.passed?)
+      elapsed = (Time.instant - started).total_milliseconds
+      cmd_report = SyncCommandReport.new(
+        passed: passed,
+        build: build_report,
+        sync: sync_report,
+        check: check_report,
+        duration_ms: elapsed
+      )
+
+      if json_output
+        stdout.puts cmd_report.to_pretty_json
+      elsif !quiet
+        Reporting::Formatters.sync_text(stdout, passed, build_report, sync_report, check_report, elapsed)
+      end
+
+      return 1 if godot_failed
+      passed ? 0 : 2
     end
 
     private def self.handle_check(args : Array(String), manifest_path : String, stdout : IO, stderr : IO) : Int32
       profile : String? = nil
       only_raw = [] of String
       tags_raw = [] of String
+      filters_raw = [] of String
       include_deps = false
       output_root : String? = nil
       strict = false
@@ -335,12 +547,13 @@ module Geode
       help_requested = false
 
       parser = OptionParser.new do |opts|
-        opts.banner = "Usage: geode check [options]"
+        opts.banner = "Usage: geode check [paths...] [options]"
         opts.on("--profile NAME", "Build profile defined in geode.yml") { |v| profile = v }
         opts.on("--only NAMES", "Comma-separated pipeline names to check") { |v| only_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
         opts.on("--tag NAMES", "Comma-separated pipeline tags to check") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
         opts.on("--group NAMES", "Alias for --tag") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
         opts.on("--include-deps", "Also include transitive depends_on pipelines for --only/--tag") { include_deps = true }
+        opts.on("-f PATTERN", "--filter PATTERN", "Filter assets by path or glob pattern (repeatable)") { |v| filters_raw << v }
         opts.on("--output-root PATH", "Check cooked outputs under an alternate target root directory") { |v| output_root = v }
         opts.on("--strict", "Treat warnings as errors") { strict = true }
         opts.on("-j N", "--jobs N", "Parallel worker count (default: CPU count)") { |v| jobs = parse_jobs(v) }
@@ -352,6 +565,7 @@ module Geode
 
       config = Geode.load_manifest(manifest_path, profile: profile)
       only_set = resolve_pipeline_selection(config, only_raw, tags_raw, include_deps: include_deps)
+      path_filters = filters_raw + args
       ctx = Core::BuildContext.new(
         manifest: config,
         manifest_path: manifest_path,
@@ -359,8 +573,10 @@ module Geode
         only: only_set,
         jobs: jobs,
         strict: strict,
-        output_root: output_root
+        output_root: output_root,
+        path_filters: path_filters
       )
+      ctx.path_filter.try(&.validate_literal_paths!)
 
       registry = Geode.default_registry
       target = Targets.resolve(config.target)
@@ -380,6 +596,7 @@ module Geode
       profile : String? = nil
       only_raw = [] of String
       tags_raw = [] of String
+      filters_raw = [] of String
       include_deps = false
       output_root : String? = nil
       snapshot_out : String? = nil
@@ -388,12 +605,13 @@ module Geode
       help_requested = false
 
       parser = OptionParser.new do |opts|
-        opts.banner = "Usage: geode inspect [options]"
+        opts.banner = "Usage: geode inspect [paths...] [options]"
         opts.on("--profile NAME", "Build profile defined in geode.yml") { |v| profile = v }
         opts.on("--only NAMES", "Comma-separated pipeline names to inspect") { |v| only_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
         opts.on("--tag NAMES", "Comma-separated pipeline tags to inspect") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
         opts.on("--group NAMES", "Alias for --tag") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
         opts.on("--include-deps", "Also include transitive depends_on pipelines for --only/--tag") { include_deps = true }
+        opts.on("-f PATTERN", "--filter PATTERN", "Filter assets by path or glob pattern (repeatable)") { |v| filters_raw << v }
         opts.on("--output-root PATH", "Inspect cooked outputs under an alternate target root directory") { |v| output_root = v }
         opts.on("--snapshot PATH", "Write JSON snapshot to PATH") { |v| snapshot_out = v }
         opts.on("-j N", "--jobs N", "Parallel worker count (default: CPU count)") { |v| jobs = parse_jobs(v) }
@@ -405,14 +623,17 @@ module Geode
 
       config = Geode.load_manifest(manifest_path, profile: profile)
       only_set = resolve_pipeline_selection(config, only_raw, tags_raw, include_deps: include_deps)
+      path_filters = filters_raw + args
       ctx = Core::BuildContext.new(
         manifest: config,
         manifest_path: manifest_path,
         profile: profile,
         only: only_set,
         jobs: jobs,
-        output_root: output_root
+        output_root: output_root,
+        path_filters: path_filters
       )
+      ctx.path_filter.try(&.validate_literal_paths!)
 
       registry = Geode.default_registry
       plan = Engine::Planner.plan(ctx, registry)
@@ -434,6 +655,7 @@ module Geode
       profile : String? = nil
       only_raw = [] of String
       tags_raw = [] of String
+      filters_raw = [] of String
       include_deps = false
       output_root : String? = nil
       git_ref : String? = nil
@@ -444,17 +666,29 @@ module Geode
       max_draw_calls_delta : Int32? = nil
       max_audio_ram_delta : Int64? = nil
       fail_on_added = false
+      visual = false
+      baseline_dir : String? = nil
+      heatmap_dir : String? = nil
+      montage_path : String? = nil
+      min_ssim : Float64? = nil
+      min_fg_ssim : Float64? = nil
+      max_changed_percent : Float64? = nil
+      max_fg_changed_percent : Float64? = nil
+      max_mae : Float64? = nil
+      pixel_threshold : UInt8 = 8_u8
+      gain : Float64 = 4.0
       jobs = Geode.default_jobs
       json_output = false
       help_requested = false
 
       parser = OptionParser.new do |opts|
-        opts.banner = "Usage: geode diff [baseline.json] [options]"
+        opts.banner = "Usage: geode diff [baseline.json] [paths...] [options]"
         opts.on("--profile NAME", "Build profile defined in geode.yml") { |v| profile = v }
         opts.on("--only NAMES", "Comma-separated pipeline names to inspect") { |v| only_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
         opts.on("--tag NAMES", "Comma-separated pipeline tags to inspect") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
         opts.on("--group NAMES", "Alias for --tag") { |v| tags_raw.concat(v.split(',').map(&.strip).reject(&.empty?)) }
         opts.on("--include-deps", "Also include transitive depends_on pipelines for --only/--tag") { include_deps = true }
+        opts.on("-f PATTERN", "--filter PATTERN", "Filter assets by path or glob pattern (repeatable)") { |v| filters_raw << v }
         opts.on("--output-root PATH", "Inspect cooked outputs under an alternate target root directory") { |v| output_root = v }
         opts.on("--git-ref REF", "Compare against snapshot tracked at git REF") { |v| git_ref = v }
         opts.on("--snapshot-path PATH", "Snapshot path relative to manifest when using --git-ref") { |v| snapshot_path = v }
@@ -464,6 +698,17 @@ module Geode
         opts.on("--max-draw-calls-delta N", "Fail (exit 2) if draw call growth exceeds N") { |v| max_draw_calls_delta = parse_non_negative_int(v, "--max-draw-calls-delta") }
         opts.on("--max-audio-ram-delta SIZE", "Fail (exit 2) if audio RAM growth exceeds SIZE") { |v| max_audio_ram_delta = Core::Units.parse_bytes(v) }
         opts.on("--fail-on-added", "Fail (exit 2) if any new assets were added") { fail_on_added = true }
+        opts.on("--visual", "Enable perceptual SSIM/PSNR/MAE visual regression diffing") { visual = true }
+        opts.on("--baseline-dir PATH", "Baseline cooked output directory for visual diffing") { |v| baseline_dir = v }
+        opts.on("--heatmap-dir DIR", "Write amplified diff heatmap PNGs into DIR (implies --visual)") { |v| heatmap_dir = v }
+        opts.on("--montage PATH", "Write Before | After | Heatmap visual diff contact sheet PNG (implies --visual)") { |v| montage_path = v }
+        opts.on("--min-ssim SCORE", "Fail (exit 2) if any asset SSIM < SCORE (0.0..1.0, implies --visual)") { |v| min_ssim = parse_unit_float(v, "--min-ssim") }
+        opts.on("--min-fg-ssim SCORE", "Fail (exit 2) if any asset foreground SSIM < SCORE (0.0..1.0, implies --visual)") { |v| min_fg_ssim = parse_unit_float(v, "--min-fg-ssim") }
+        opts.on("--max-changed-percent PCT", "Fail (exit 2) if changed pixels exceed PCT (0.0..100.0, implies --visual)") { |v| max_changed_percent = parse_percent_float(v, "--max-changed-percent") }
+        opts.on("--max-fg-changed-percent PCT", "Fail (exit 2) if foreground changed pixels exceed PCT (0.0..100.0, implies --visual)") { |v| max_fg_changed_percent = parse_percent_float(v, "--max-fg-changed-percent") }
+        opts.on("--max-mae VAL", "Fail (exit 2) if mean absolute pixel error exceeds VAL (>= 0.0, implies --visual)") { |v| max_mae = parse_non_negative_float(v, "--max-mae") }
+        opts.on("--pixel-threshold N", "Per-channel pixel delta threshold (0..255, default: 8)") { |v| pixel_threshold = parse_u8(v, "--pixel-threshold") }
+        opts.on("--gain FACTOR", "Heatmap amplification factor (> 0.0, default: 4.0)") { |v| gain = parse_positive_float(v, "--gain") }
         opts.on("-j N", "--jobs N", "Parallel worker count (default: CPU count)") { |v| jobs = parse_jobs(v) }
         opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
         opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
@@ -471,24 +716,55 @@ module Geode
       parser.parse(args)
       return 0 if help_requested
 
-      if args.size > 1
-        raise ConfigError.new("geode diff accepts at most one positional baseline path (got #{args.size})")
+      visual_enabled = visual ||
+                       !heatmap_dir.nil? ||
+                       !montage_path.nil? ||
+                       !min_ssim.nil? ||
+                       !min_fg_ssim.nil? ||
+                       !max_changed_percent.nil? ||
+                       !max_fg_changed_percent.nil? ||
+                       !max_mae.nil?
+
+      if visual_enabled && baseline_dir.nil? && git_ref.nil?
+        raise ConfigError.new("geode diff --visual requires --baseline-dir PATH or --git-ref REF to read baseline pixels")
       end
 
       config = Geode.load_manifest(manifest_path, profile: profile)
       only_set = resolve_pipeline_selection(config, only_raw, tags_raw, include_deps: include_deps)
+
+      positional_baseline : String? = nil
+      positional_filters = [] of String
+      if !baseline_dir.nil? || !snapshot_path.nil?
+        positional_filters = args
+      elsif args.size >= 1
+        first = args[0]
+        treat_as_baseline = if git_ref
+                              first.ends_with?(".json") || config.snapshot_path.nil?
+                            else
+                              first.ends_with?(".json") || (config.snapshot_path.nil? && File.file?(first))
+                            end
+        if treat_as_baseline
+          positional_baseline = first
+          positional_filters = args[1..]
+        else
+          positional_filters = args
+        end
+      end
+
+      path_filters = filters_raw + positional_filters
       ctx = Core::BuildContext.new(
         manifest: config,
         manifest_path: manifest_path,
         profile: profile,
         only: only_set,
         jobs: jobs,
-        output_root: output_root
+        output_root: output_root,
+        path_filters: path_filters
       )
 
-      positional = args.first?
+      registry = Geode.default_registry
       baseline, baseline_label = if ref = git_ref
-                                   snap_ref_path = positional || snapshot_path || config.snapshot_path
+                                   snap_ref_path = positional_baseline || snapshot_path || config.snapshot_path
                                    unless snap_ref_path
                                      raise ConfigError.new("geode diff --git-ref requires a baseline snapshot path (positional, --snapshot-path, or manifest snapshot_path)")
                                    end
@@ -496,20 +772,55 @@ module Geode
                                      Reporting::Snapshot.load_from_git(ref, snap_ref_path, ctx.base_dir),
                                      "#{ref}:#{snap_ref_path}",
                                    }
-                                 else
-                                   base_file = positional || snapshot_path || config.snapshot_path.try { |snap_path| File.expand_path(snap_path, ctx.base_dir) }
-                                   unless base_file
-                                     raise ConfigError.new("geode diff requires a baseline snapshot file or --git-ref")
-                                   end
+                                 elsif base_file = positional_baseline || snapshot_path
                                    {
                                      Reporting::Snapshot.load(base_file),
                                      base_file,
                                    }
+                                 elsif bdir = baseline_dir
+                                   expanded_bdir = File.expand_path(bdir)
+                                   unless Dir.exists?(expanded_bdir)
+                                     raise ConfigError.new("Baseline directory not found: #{expanded_bdir}")
+                                   end
+                                   base_ctx = Core::BuildContext.new(
+                                     manifest: config,
+                                     manifest_path: manifest_path,
+                                     profile: profile,
+                                     only: only_set,
+                                     jobs: jobs,
+                                     output_root: expanded_bdir,
+                                     path_filters: path_filters
+                                   )
+                                   base_plan = Engine::Planner.plan(base_ctx, registry)
+                                   {
+                                     Reporting::Inspector.run(base_plan, base_ctx, registry),
+                                     expanded_bdir,
+                                   }
+                                 elsif snap_cfg = config.snapshot_path
+                                   resolved_snap = File.expand_path(snap_cfg, ctx.base_dir)
+                                   {
+                                     Reporting::Snapshot.load(resolved_snap),
+                                     resolved_snap,
+                                   }
+                                 else
+                                   raise ConfigError.new("geode diff requires a baseline snapshot file, --baseline-dir, or --git-ref")
                                  end
 
-      registry = Geode.default_registry
       plan = Engine::Planner.plan(ctx, registry)
       current = Reporting::Inspector.run(plan, ctx, registry)
+
+      if pf = ctx.path_filter
+        matched_logical = current.assets.map(&.logical_path).to_set
+        plan.all_units.each do |unit|
+          unit.expected_outputs.each { |outp| matched_logical << ctx.logical_path(outp) }
+          if out_meta = unit.meta["output_path"]?
+            matched_logical << ctx.logical_path(out_meta)
+          end
+        end
+        baseline = baseline.filter_assets do |rec|
+          matched_logical.includes?(rec.logical_path) || pf.matches_asset_record?(rec, ctx)
+        end
+      end
       thresholds = Reporting::DiffThresholds.new(
         max_vram_delta: max_vram_delta,
         max_disk_delta: max_disk_delta,
@@ -519,6 +830,29 @@ module Geode
         fail_on_added: fail_on_added
       )
       diff_report = Reporting::Diff.compare(baseline, current, baseline_label: baseline_label, thresholds: thresholds)
+
+      if visual_enabled
+        visual_baseline = if bdir = baseline_dir
+                            Reporting::VisualBaseline.from_dir(bdir)
+                          elsif ref = git_ref
+                            Reporting::VisualBaseline.from_git(ref, ctx.res_root, ctx.base_dir)
+                          else
+                            raise ConfigError.new("geode diff --visual requires --baseline-dir PATH or --git-ref REF to read baseline pixels")
+                          end
+        visual_opts = Reporting::VisualDiffOptions.new(
+          pixel_threshold: pixel_threshold,
+          gain: gain,
+          heatmap_dir: heatmap_dir,
+          montage_path: montage_path,
+          min_ssim: min_ssim,
+          min_fg_ssim: min_fg_ssim,
+          max_changed_percent: max_changed_percent,
+          max_fg_changed_percent: max_fg_changed_percent,
+          max_mae: max_mae
+        )
+        visual_summary = Reporting::VisualDiff.run(plan, current, ctx, visual_baseline, visual_opts)
+        diff_report = diff_report.with_visual(visual_summary)
+      end
 
       if json_output
         stdout.puts diff_report.to_pretty_json
@@ -751,6 +1085,9 @@ module Geode
     private def self.handle_clean(args : Array(String), manifest_path : String, stdout : IO, stderr : IO) : Int32
       profile : String? = nil
       clean_cache = false
+      clean_gc = false
+      max_age_span : Time::Span? = nil
+      max_size_bytes : Int64? = nil
       clean_stale = false
       clean_staging = false
       clean_all = false
@@ -762,7 +1099,10 @@ module Geode
       parser = OptionParser.new do |opts|
         opts.banner = "Usage: geode clean [options]"
         opts.on("--profile NAME", "Build profile defined in geode.yml") { |v| profile = v }
-        opts.on("--cache", "Remove .geode-cache/ entries") { clean_cache = true }
+        opts.on("--cache", "Remove all .geode-cache/ entries and blobs") { clean_cache = true }
+        opts.on("--gc", "Garbage-collect unreferenced .geode-cache/ entries and orphaned blobs") { clean_gc = true }
+        opts.on("--max-age DURATION", "Remove cache entries older than DURATION (e.g. 7d, 24h, 30m)") { |v| max_age_span = Core::Units.parse_duration(v) }
+        opts.on("--max-size SIZE", "Prune cache via LRU to fit within SIZE (e.g. 2GB, 500MB)") { |v| max_size_bytes = Core::Units.parse_bytes(v) }
         opts.on("--stale", "Remove orphaned cooked outputs tracked by the ledger") { clean_stale = true }
         opts.on("--staging", "Remove cache:// staging directories under cache_dir") { clean_staging = true }
         opts.on("--all", "Remove cache, staging directories, and stale cooked outputs") { clean_all = true }
@@ -774,16 +1114,21 @@ module Geode
       parser.parse(args)
       return 0 if help_requested
 
+      run_gc = clean_gc || !max_age_span.nil? || !max_size_bytes.nil?
+      if clean_cache && run_gc
+        raise ConfigError.new("Cannot combine --cache with --gc, --max-age, or --max-size")
+      end
+
       explicit_staged_root = false
       if clean_all
-        clean_cache = true
+        clean_cache = true unless run_gc
         clean_stale = true
         clean_staging = true
         explicit_staged_root = !output_root.nil?
-      elsif output_root && !clean_cache && !clean_stale && !clean_staging
+      elsif output_root && !clean_cache && !clean_stale && !clean_staging && !run_gc
         clean_staging = true
         explicit_staged_root = true
-      elsif !clean_cache && !clean_stale && !clean_staging
+      elsif !clean_cache && !clean_stale && !clean_staging && !run_gc
         clean_cache = true
       end
 
@@ -867,6 +1212,23 @@ module Geode
         remap_origin_root: remap_origin,
         remap_output_root: remap_output
       )
+
+      if run_gc
+        gc_report = cache.gc(
+          gc_unreferenced: clean_gc,
+          max_age: max_age_span,
+          max_size: max_size_bytes,
+          dry_run: dry_run
+        )
+        report = Engine::CleanReport.new(
+          cache_entries_removed: report.cache_entries_removed + gc_report.cache_entries_removed,
+          blobs_removed: report.blobs_removed + gc_report.blobs_removed,
+          stale_files_removed: report.stale_files_removed,
+          staging_files_removed: report.staging_files_removed,
+          bytes_freed: report.bytes_freed + gc_report.bytes_freed,
+          dry_run: dry_run
+        )
+      end
       if json_output
         stdout.puts report.to_pretty_json
       else
@@ -961,6 +1323,40 @@ module Geode
     private def self.parse_non_negative_int(raw : String, flag : String) : Int32
       val = raw.to_i?
       raise ConfigError.new("Invalid value '#{raw}' for #{flag} (expected non-negative integer)") unless val && val >= 0
+      val
+    end
+
+    private def self.parse_u8(raw : String, flag : String) : UInt8
+      val = raw.to_i?
+      raise ConfigError.new("Invalid value '#{raw}' for #{flag} (expected 0..255)") unless val && val >= 0 && val <= 255
+      val.to_u8
+    end
+
+    private def self.parse_unit_float(raw : String, flag : String) : Float64
+      parse_bounded_float(raw, flag, 0.0, 1.0, "expected 0.0..1.0")
+    end
+
+    private def self.parse_percent_float(raw : String, flag : String) : Float64
+      parse_bounded_float(raw, flag, 0.0, 100.0, "expected 0.0..100.0")
+    end
+
+    private def self.parse_non_negative_float(raw : String, flag : String) : Float64
+      parse_bounded_float(raw, flag, 0.0, nil, "expected >= 0.0")
+    end
+
+    private def self.parse_positive_float(raw : String, flag : String) : Float64
+      val = raw.to_f64?
+      if val.nil? || val.nan? || val <= 0.0
+        raise ConfigError.new("Invalid value '#{raw}' for #{flag} (expected > 0.0)")
+      end
+      val
+    end
+
+    private def self.parse_bounded_float(raw : String, flag : String, min : Float64, max : Float64?, label : String) : Float64
+      val = raw.to_f64?
+      if val.nil? || val.nan? || val < min || (max && val > max)
+        raise ConfigError.new("Invalid value '#{raw}' for #{flag} (#{label})")
+      end
       val
     end
 
@@ -1126,6 +1522,15 @@ module Geode
       io.puts "  units:     #{report.total_units} total (#{report.cooked_units} cooked, #{report.cached_units} cached#{failed_str})"
       io.puts "  artifacts: #{report.artifacts.size}"
       io.puts "  duration:  #{report.duration_ms.round(1)} ms"
+      if pruned = report.cache_pruned_bytes
+        io.puts "  cache gc:  #{Reporting::Formatters.format_bytes(pruned)} freed (max_cache_size)"
+      end
+      if gsync = report.godot_sync
+        io.puts "  godot:     #{gsync.godot_passes} pass(es), #{gsync.imports_seeded} seeded, #{gsync.imports_modified} modified, #{gsync.glb_textures_synced} glb tex synced"
+        gsync.diagnostics.each do |diag|
+          io.puts "    [#{diag.severity}] #{diag.rule} (#{diag.path}): #{diag.message}"
+        end
+      end
 
       unless report.failures.empty?
         io.puts "  failures (#{report.failures.size}):"

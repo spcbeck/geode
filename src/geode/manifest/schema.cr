@@ -30,6 +30,55 @@ module Geode
       end
     end
 
+    # Per-asset / glob override entry inside a pipeline (`overrides:` list in `geode.yml`).
+    class AssetOverride
+      include YAML::Serializable
+
+      property match : String | Array(String)
+      property exclude : Array(String)? = nil
+      property options : Hash(String, YAML::Any) = {} of String => YAML::Any
+      property budgets : Hash(String, YAML::Any) = {} of String => YAML::Any
+
+      def initialize(
+        @match : String | Array(String),
+        @exclude : Array(String)? = nil,
+        @options : Hash(String, YAML::Any) = {} of String => YAML::Any,
+        @budgets : Hash(String, YAML::Any) = {} of String => YAML::Any,
+      )
+      end
+
+      def match_patterns : Array(String)
+        case m = @match
+        when String then [m]
+        else             m
+        end
+      end
+
+      def matches_any?(rel_paths : Array(String)) : Bool
+        pats = match_patterns
+        return false if pats.empty? || rel_paths.empty?
+
+        if ex = @exclude
+          return false if ex.any? { |pat| rel_paths.any? { |cand| Core::Units.glob_match?(pat, cand) } }
+        end
+
+        pats.any? { |pat| rel_paths.any? { |cand| Core::Units.glob_match?(pat, cand) } }
+      end
+
+      def clone : AssetOverride
+        m_copy = case m = @match
+                 when Array(String) then m.dup
+                 else                    m
+                 end
+        AssetOverride.new(
+          match: m_copy,
+          exclude: @exclude.try(&.dup),
+          options: @options.dup,
+          budgets: @budgets.dup
+        )
+      end
+    end
+
     # Reusable pipeline template in `geode.yml` referenced via `extends:`.
     class PipelineTemplate
       include YAML::Serializable
@@ -38,6 +87,9 @@ module Geode
       property provider : String? = nil
       property source : String? = nil
       property output : String? = nil
+      property command : String? = nil
+      property inputs : Array(String)? = nil
+      property outputs : Array(String)? = nil
       property tags : Array(String)? = nil
       property groups : Array(String)? = nil
       property match : Array(String)? = nil
@@ -50,12 +102,16 @@ module Geode
       property vars : Hash(String, String)? = nil
       property options : Hash(String, YAML::Any) = {} of String => YAML::Any
       property budgets : Hash(String, YAML::Any) = {} of String => YAML::Any
+      property overrides : Array(AssetOverride)? = nil
 
       def initialize(
         @extends : String? = nil,
         @provider : String? = nil,
         @source : String? = nil,
         @output : String? = nil,
+        @command : String? = nil,
+        @inputs : Array(String)? = nil,
+        @outputs : Array(String)? = nil,
         @tags : Array(String)? = nil,
         @groups : Array(String)? = nil,
         @match : Array(String)? = nil,
@@ -68,6 +124,7 @@ module Geode
         @vars : Hash(String, String)? = nil,
         @options : Hash(String, YAML::Any) = {} of String => YAML::Any,
         @budgets : Hash(String, YAML::Any) = {} of String => YAML::Any,
+        @overrides : Array(AssetOverride)? = nil,
       )
       end
 
@@ -77,6 +134,9 @@ module Geode
           provider: @provider,
           source: @source,
           output: @output,
+          command: @command,
+          inputs: @inputs.try(&.dup),
+          outputs: @outputs.try(&.dup),
           tags: @tags.try(&.dup),
           groups: @groups.try(&.dup),
           match: @match.try(&.dup),
@@ -88,7 +148,8 @@ module Geode
           post_hooks: @post_hooks.try(&.dup),
           vars: @vars.try(&.dup),
           options: @options.dup,
-          budgets: @budgets.dup
+          budgets: @budgets.dup,
+          overrides: @overrides.try(&.map(&.clone))
         )
       end
     end
@@ -99,8 +160,11 @@ module Geode
 
       property name : String
       property provider : String
-      property source : String
-      property output : String
+      property source : String = "."
+      property output : String = "."
+      property command : String? = nil
+      property inputs : Array(String)? = nil
+      property outputs : Array(String)? = nil
       property tags : Array(String) = [] of String
       property groups : Array(String) = [] of String
       property extends : String? = nil
@@ -114,6 +178,7 @@ module Geode
       property post_hooks : Array(String) = [] of String
       property options : Hash(String, YAML::Any) = {} of String => YAML::Any
       property budgets : Hash(String, YAML::Any) = {} of String => YAML::Any
+      property overrides : Array(AssetOverride) = [] of AssetOverride
 
       @[YAML::Field(ignore: true)]
       property wildcard_option_keys : Set(String) = Set(String).new
@@ -124,8 +189,11 @@ module Geode
       def initialize(
         @name : String,
         @provider : String,
-        @source : String,
-        @output : String,
+        @source : String = ".",
+        @output : String = ".",
+        @command : String? = nil,
+        @inputs : Array(String)? = nil,
+        @outputs : Array(String)? = nil,
         @tags : Array(String) = [] of String,
         @groups : Array(String) = [] of String,
         @extends : String? = nil,
@@ -139,6 +207,7 @@ module Geode
         @post_hooks : Array(String) = [] of String,
         @options : Hash(String, YAML::Any) = {} of String => YAML::Any,
         @budgets : Hash(String, YAML::Any) = {} of String => YAML::Any,
+        @overrides : Array(AssetOverride) = [] of AssetOverride,
       )
       end
 
@@ -152,6 +221,9 @@ module Geode
           provider: @provider,
           source: @source,
           output: @output,
+          command: @command,
+          inputs: @inputs.try(&.dup),
+          outputs: @outputs.try(&.dup),
           tags: @tags.dup,
           groups: @groups.dup,
           extends: @extends,
@@ -164,10 +236,35 @@ module Geode
           pre_hooks: @pre_hooks.dup,
           post_hooks: @post_hooks.dup,
           options: @options.dup,
-          budgets: @budgets.dup
+          budgets: @budgets.dup,
+          overrides: @overrides.map(&.clone)
         )
         copy.wildcard_option_keys = @wildcard_option_keys.dup
         copy.wildcard_budget_keys = @wildcard_budget_keys.dup
+        copy
+      end
+
+      # Returns a pipeline copy with any matching `overrides:` entries merged into `options` and `budgets`.
+      def resolve_overrides_for(rel_path : String) : PipelineEntry
+        return self if @overrides.empty?
+        resolve_overrides_for([rel_path])
+      end
+
+      def resolve_overrides_for(rel_paths : Array(String)) : PipelineEntry
+        return self if @overrides.empty? || rel_paths.empty?
+
+        normalized = rel_paths.map(&.gsub('\\', '/').lchop("./")).reject(&.empty?).uniq!
+        return self if normalized.empty?
+
+        matched = @overrides.select(&.matches_any?(normalized))
+        return self if matched.empty?
+
+        copy = clone
+        matched.each do |override|
+          ProfileMerger.deep_merge_yaml_hashes!(copy.options, override.options)
+          ProfileMerger.deep_merge_yaml_hashes!(copy.budgets, override.budgets)
+        end
+        copy.overrides.clear
         copy
       end
 
@@ -277,6 +374,7 @@ module Geode
       property max_jobs : Int32? = nil
       property options : Hash(String, YAML::Any) = {} of String => YAML::Any
       property budgets : Hash(String, YAML::Any) = {} of String => YAML::Any
+      property overrides : Array(AssetOverride)? = nil
 
       @[YAML::Field(ignore: true)]
       property wildcard_option_keys : Set(String) = Set(String).new
@@ -292,11 +390,12 @@ module Geode
         @budgets : Hash(String, YAML::Any) = {} of String => YAML::Any,
         @pre_hooks : Array(String)? = nil,
         @post_hooks : Array(String)? = nil,
+        @overrides : Array(AssetOverride)? = nil,
       )
       end
     end
 
-    # Aggregate budget caps scoped to a single pack tag / group.
+    # Aggregate and per-asset budget caps scoped to a pack tag, working-set group, or glob selector.
     class TagBudget
       include YAML::Serializable
 
@@ -306,6 +405,13 @@ module Geode
       property max_bundle_bytes : String | Int64? = nil
       property max_total_audio_ram : String | Int64? = nil
       property max_total_audio_duration : Float64 | Int64? = nil
+      property max_asset_vram : String | Int64? = nil
+      property max_asset_disk : String | Int64? = nil
+      property max_asset_audio_ram : String | Int64? = nil
+      property max_asset_pck : String | Int64? = nil
+      property match : Array(String)? = nil
+      property tags : Array(String)? = nil
+      property pipelines : Array(String)? = nil
 
       def initialize(
         @max_total_vram : String | Int64? = nil,
@@ -314,6 +420,13 @@ module Geode
         @max_bundle_bytes : String | Int64? = nil,
         @max_total_audio_ram : String | Int64? = nil,
         @max_total_audio_duration : Float64 | Int64? = nil,
+        @max_asset_vram : String | Int64? = nil,
+        @max_asset_disk : String | Int64? = nil,
+        @max_asset_audio_ram : String | Int64? = nil,
+        @max_asset_pck : String | Int64? = nil,
+        @match : Array(String)? = nil,
+        @tags : Array(String)? = nil,
+        @pipelines : Array(String)? = nil,
       )
       end
 
@@ -324,12 +437,19 @@ module Geode
           max_pck_estimate: @max_pck_estimate,
           max_bundle_bytes: @max_bundle_bytes,
           max_total_audio_ram: @max_total_audio_ram,
-          max_total_audio_duration: @max_total_audio_duration
+          max_total_audio_duration: @max_total_audio_duration,
+          max_asset_vram: @max_asset_vram,
+          max_asset_disk: @max_asset_disk,
+          max_asset_audio_ram: @max_asset_audio_ram,
+          max_asset_pck: @max_asset_pck,
+          match: @match.try(&.dup),
+          tags: @tags.try(&.dup),
+          pipelines: @pipelines.try(&.dup)
         )
       end
     end
 
-    # Project-wide budget thresholds and cross-asset hygiene rules.
+    # Project-wide budget thresholds, per-asset caps, working-set groups, and hygiene rules.
     class ProjectBudgets
       include YAML::Serializable
 
@@ -340,11 +460,16 @@ module Geode
       property max_bundle_bytes : String | Int64? = nil
       property max_total_audio_ram : String | Int64? = nil
       property max_total_audio_duration : Float64 | Int64? = nil
+      property max_asset_vram : String | Int64? = nil
+      property max_asset_disk : String | Int64? = nil
+      property max_asset_audio_ram : String | Int64? = nil
+      property max_asset_pck : String | Int64? = nil
       property forbid_duplicates : Bool? = nil
       property duplicate_mode : String? = nil
       property forbid_orphan_imports : Bool? = nil
       property forbid_unused_assets : Bool? = nil
       property by_tag : Hash(String, TagBudget)? = nil
+      property groups : Hash(String, TagBudget)? = nil
 
       def initialize(
         @vram_format : String? = nil,
@@ -354,16 +479,27 @@ module Geode
         @max_bundle_bytes : String | Int64? = nil,
         @max_total_audio_ram : String | Int64? = nil,
         @max_total_audio_duration : Float64 | Int64? = nil,
+        @max_asset_vram : String | Int64? = nil,
+        @max_asset_disk : String | Int64? = nil,
+        @max_asset_audio_ram : String | Int64? = nil,
+        @max_asset_pck : String | Int64? = nil,
         @forbid_duplicates : Bool? = nil,
         @duplicate_mode : String? = nil,
         @forbid_orphan_imports : Bool? = nil,
         @forbid_unused_assets : Bool? = nil,
         @by_tag : Hash(String, TagBudget)? = nil,
+        @groups : Hash(String, TagBudget)? = nil,
       )
       end
 
       def clone : ProjectBudgets
         cloned_by_tag = @by_tag.try do |map|
+          cloned = {} of String => TagBudget
+          map.each { |k, v| cloned[k] = v.clone }
+          cloned
+        end
+
+        cloned_groups = @groups.try do |map|
           cloned = {} of String => TagBudget
           map.each { |k, v| cloned[k] = v.clone }
           cloned
@@ -377,11 +513,16 @@ module Geode
           max_bundle_bytes: @max_bundle_bytes,
           max_total_audio_ram: @max_total_audio_ram,
           max_total_audio_duration: @max_total_audio_duration,
+          max_asset_vram: @max_asset_vram,
+          max_asset_disk: @max_asset_disk,
+          max_asset_audio_ram: @max_asset_audio_ram,
+          max_asset_pck: @max_asset_pck,
           forbid_duplicates: @forbid_duplicates,
           duplicate_mode: @duplicate_mode,
           forbid_orphan_imports: @forbid_orphan_imports,
           forbid_unused_assets: @forbid_unused_assets,
-          by_tag: cloned_by_tag
+          by_tag: cloned_by_tag,
+          groups: cloned_groups
         )
       end
     end
@@ -464,6 +605,7 @@ module Geode
       property enforce_non_loop_off : Bool? = nil
       property disable_godot_dsp : Bool? = nil
       property sync_wav_loop_markers : Bool? = nil
+      property sync_beat_metadata : Bool? = nil
 
       def initialize(
         @loop_globs : Array(String)? = nil,
@@ -474,6 +616,7 @@ module Geode
         @enforce_non_loop_off : Bool? = nil,
         @disable_godot_dsp : Bool? = nil,
         @sync_wav_loop_markers : Bool? = nil,
+        @sync_beat_metadata : Bool? = nil,
       )
       end
 
@@ -486,7 +629,8 @@ module Geode
           small_wav_compress_mode: @small_wav_compress_mode,
           enforce_non_loop_off: @enforce_non_loop_off,
           disable_godot_dsp: @disable_godot_dsp,
-          sync_wav_loop_markers: @sync_wav_loop_markers
+          sync_wav_loop_markers: @sync_wav_loop_markers,
+          sync_beat_metadata: @sync_beat_metadata
         )
       end
     end
@@ -536,6 +680,8 @@ module Geode
       property strict_imports : Bool? = nil
       property fail_unknown_imports : Bool? = nil
       property sync_glb_textures : Bool? = nil
+      property seed_imports : Bool? = nil
+      property godot_bin : String? = nil
       property import_config : String? = nil
       property import_rules : GodotImportRulesConfig? = nil
       property audio_import_rules : GodotAudioImportRulesConfig? = nil
@@ -547,6 +693,8 @@ module Geode
         @strict_imports : Bool? = nil,
         @fail_unknown_imports : Bool? = nil,
         @sync_glb_textures : Bool? = nil,
+        @seed_imports : Bool? = nil,
+        @godot_bin : String? = nil,
         @import_config : String? = nil,
         @import_rules : GodotImportRulesConfig? = nil,
         @audio_import_rules : GodotAudioImportRulesConfig? = nil,
@@ -561,6 +709,8 @@ module Geode
           strict_imports: @strict_imports,
           fail_unknown_imports: @fail_unknown_imports,
           sync_glb_textures: @sync_glb_textures,
+          seed_imports: @seed_imports,
+          godot_bin: @godot_bin,
           import_config: @import_config,
           import_rules: @import_rules.try(&.clone),
           audio_import_rules: @audio_import_rules.try(&.clone),
@@ -633,6 +783,7 @@ module Geode
       property source_root : String = "."
       property res_root : String = "."
       property cache_dir : String = ".geode-cache"
+      property max_cache_size : String | Int64? = nil
       property snapshot_path : String? = nil
       property imports : LegacyImportsConfig? = nil
       property templates : Hash(String, PipelineTemplate) = {} of String => PipelineTemplate
@@ -654,6 +805,7 @@ module Geode
         @source_root : String = ".",
         @res_root : String = ".",
         @cache_dir : String = ".geode-cache",
+        @max_cache_size : String | Int64? = nil,
         @snapshot_path : String? = nil,
         @imports : LegacyImportsConfig? = nil,
         @templates : Hash(String, PipelineTemplate) = {} of String => PipelineTemplate,
@@ -675,6 +827,7 @@ module Geode
           source_root: @source_root,
           res_root: @res_root,
           cache_dir: @cache_dir,
+          max_cache_size: @max_cache_size,
           snapshot_path: @snapshot_path,
           imports: @imports.try(&.clone),
           templates: cloned_templates,

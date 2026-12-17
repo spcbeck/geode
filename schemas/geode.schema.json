@@ -33,6 +33,10 @@
       "default": ".geode-cache",
       "description": "Directory for content-addressed build cache and output ledger."
     },
+    "max_cache_size": {
+      "oneOf": [{ "$ref": "#/$defs/byteSize" }, { "type": "null" }],
+      "description": "Optional maximum .geode-cache/ size enforced via post-build LRU pruning."
+    },
     "snapshot_path": {
       "type": ["string", "null"],
       "description": "Default inventory snapshot JSON path for geode diff."
@@ -126,6 +130,30 @@
         "max_total_audio_duration": {
           "type": ["number", "null"],
           "minimum": 0
+        },
+        "max_asset_vram": {
+          "oneOf": [{ "$ref": "#/$defs/byteSize" }, { "type": "null" }]
+        },
+        "max_asset_disk": {
+          "oneOf": [{ "$ref": "#/$defs/byteSize" }, { "type": "null" }]
+        },
+        "max_asset_audio_ram": {
+          "oneOf": [{ "$ref": "#/$defs/byteSize" }, { "type": "null" }]
+        },
+        "max_asset_pck": {
+          "oneOf": [{ "$ref": "#/$defs/byteSize" }, { "type": "null" }]
+        },
+        "match": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        },
+        "tags": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        },
+        "pipelines": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
         }
       }
     },
@@ -156,6 +184,18 @@
           "type": ["number", "null"],
           "minimum": 0
         },
+        "max_asset_vram": {
+          "oneOf": [{ "$ref": "#/$defs/byteSize" }, { "type": "null" }]
+        },
+        "max_asset_disk": {
+          "oneOf": [{ "$ref": "#/$defs/byteSize" }, { "type": "null" }]
+        },
+        "max_asset_audio_ram": {
+          "oneOf": [{ "$ref": "#/$defs/byteSize" }, { "type": "null" }]
+        },
+        "max_asset_pck": {
+          "oneOf": [{ "$ref": "#/$defs/byteSize" }, { "type": "null" }]
+        },
         "forbid_duplicates": { "type": ["boolean", "null"] },
         "duplicate_mode": {
           "type": ["string", "null"],
@@ -164,6 +204,10 @@
         "forbid_orphan_imports": { "type": ["boolean", "null"] },
         "forbid_unused_assets": { "type": ["boolean", "null"] },
         "by_tag": {
+          "type": ["object", "null"],
+          "additionalProperties": { "$ref": "#/$defs/tagBudget" }
+        },
+        "groups": {
           "type": ["object", "null"],
           "additionalProperties": { "$ref": "#/$defs/tagBudget" }
         }
@@ -229,7 +273,8 @@
         "small_wav_compress_mode": { "type": ["integer", "null"], "minimum": 0 },
         "enforce_non_loop_off": { "type": ["boolean", "null"] },
         "disable_godot_dsp": { "type": ["boolean", "null"] },
-        "sync_wav_loop_markers": { "type": ["boolean", "null"] }
+        "sync_wav_loop_markers": { "type": ["boolean", "null"] },
+        "sync_beat_metadata": { "type": ["boolean", "null"] }
       }
     },
     "godotBakeShadersConfig": {
@@ -254,6 +299,8 @@
         "strict_imports": { "type": ["boolean", "null"] },
         "fail_unknown_imports": { "type": ["boolean", "null"] },
         "sync_glb_textures": { "type": ["boolean", "null"] },
+        "seed_imports": { "type": ["boolean", "null"] },
+        "godot_bin": { "type": ["string", "null"] },
         "import_config": { "type": ["string", "null"] },
         "import_rules": {
           "oneOf": [{ "$ref": "#/$defs/godotImportRules" }, { "type": "null" }]
@@ -280,6 +327,25 @@
         "check_stale_files": { "type": ["boolean", "null"] }
       }
     },
+    "assetOverride": {
+      "type": "object",
+      "required": ["match"],
+      "additionalProperties": false,
+      "properties": {
+        "match": {
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+          ]
+        },
+        "exclude": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        },
+        "options": { "type": "object" },
+        "budgets": { "type": "object" }
+      }
+    },
     "pipelineOverride": {
       "type": "object",
       "additionalProperties": false,
@@ -287,6 +353,10 @@
         "max_jobs": { "type": ["integer", "null"], "minimum": 1 },
         "options": { "type": "object" },
         "budgets": { "type": "object" },
+        "overrides": {
+          "type": ["array", "null"],
+          "items": { "$ref": "#/$defs/assetOverride" }
+        },
         "pre_hooks": {
           "type": ["array", "null"],
           "items": { "type": "string" }
@@ -331,10 +401,19 @@
         "extends": { "type": ["string", "null"] },
         "provider": {
           "type": ["string", "null"],
-          "enum": ["facet.3d", "crystalline.geo", "luster.pbr", "luster.sky", "chime.audio", "chime.randomizer", "chime.interactive", "strata.sprite", "strata.atlas", "strata.tileset", "strata.svg", "prism.bake", "prism.atmo", "prism.vol", "prism.lut", "prism.ibl", "prism.shader", "exec", null]
+          "enum": ["facet.3d", "crystalline.geo", "luster.pbr", "luster.sky", "chime.audio", "chime.randomizer", "chime.interactive", "strata.sprite", "strata.atlas", "strata.tileset", "strata.svg", "prism.bake", "prism.atmo", "prism.vol", "prism.lut", "prism.ibl", "prism.shader", "exec", "cmd", null]
         },
         "source": { "type": ["string", "null"] },
         "output": { "type": ["string", "null"] },
+        "command": { "type": ["string", "null"] },
+        "inputs": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        },
+        "outputs": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        },
         "tags": {
           "type": ["array", "null"],
           "items": { "type": "string" }
@@ -370,7 +449,11 @@
           "additionalProperties": { "type": "string" }
         },
         "options": { "type": "object" },
-        "budgets": { "type": "object" }
+        "budgets": { "type": "object" },
+        "overrides": {
+          "type": ["array", "null"],
+          "items": { "$ref": "#/$defs/assetOverride" }
+        }
       }
     },
     "pipeline": {
@@ -386,10 +469,19 @@
         },
         "provider": {
           "type": "string",
-          "enum": ["facet.3d", "crystalline.geo", "luster.pbr", "luster.sky", "chime.audio", "chime.randomizer", "chime.interactive", "strata.sprite", "strata.atlas", "strata.tileset", "strata.svg", "prism.bake", "prism.atmo", "prism.vol", "prism.lut", "prism.ibl", "prism.shader", "exec"]
+          "enum": ["facet.3d", "crystalline.geo", "luster.pbr", "luster.sky", "chime.audio", "chime.randomizer", "chime.interactive", "strata.sprite", "strata.atlas", "strata.tileset", "strata.svg", "prism.bake", "prism.atmo", "prism.vol", "prism.lut", "prism.ibl", "prism.shader", "exec", "cmd"]
         },
         "source": { "type": "string" },
         "output": { "type": "string" },
+        "command": { "type": ["string", "null"] },
+        "inputs": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        },
+        "outputs": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        },
         "tags": {
           "type": "array",
           "items": { "type": "string" }
@@ -424,11 +516,15 @@
           "items": { "type": "string" }
         },
         "options": { "type": "object" },
-        "budgets": { "type": "object" }
+        "budgets": { "type": "object" },
+        "overrides": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/assetOverride" }
+        }
       },
       "allOf": [
         {
-          "if": { "not": { "required": ["extends"] } },
+          "if": { "not": { "anyOf": [{ "required": ["extends"] }, { "properties": { "provider": { "const": "cmd" } } }] } },
           "then": { "required": ["provider", "source", "output"] }
         },
         {
@@ -589,6 +685,15 @@
           "then": {
             "properties": {
               "options": { "$ref": "#/$defs/execOptions" },
+              "budgets": { "$ref": "#/$defs/execBudgets" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "provider": { "const": "cmd" } } },
+          "then": {
+            "properties": {
+              "options": { "$ref": "#/$defs/cmdOptions" },
               "budgets": { "$ref": "#/$defs/execBudgets" }
             }
           }
@@ -978,7 +1083,10 @@
         "auto_headroom": { "type": "boolean" },
         "dither": { "type": "boolean" },
         "preserve_loop_markers": { "type": "boolean" },
-        "verify_encoded": { "type": "boolean" }
+        "verify_encoded": { "type": "boolean" },
+        "bpm": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "beat_count": { "type": ["integer", "null"], "minimum": 1 },
+        "bar_beats": { "type": ["integer", "null"], "minimum": 2 }
       }
     },
     "chimeAudioBudgets": {
@@ -1052,6 +1160,7 @@
         "min_clips": { "type": "integer", "minimum": 1 },
         "max_clips": { "type": "integer", "minimum": 1 },
         "require_transitions": { "type": "boolean" },
+        "require_beat_sync_bpm": { "type": "boolean" },
         "strict": { "type": "boolean" }
       }
     },
@@ -1540,8 +1649,25 @@
       "properties": {
         "output_ext": { "type": "string" },
         "cook_cmd": { "type": "string" },
+        "command": { "type": "string" },
         "check_cmd": { "type": "string" },
         "category": { "type": "string" }
+      }
+    },
+    "cmdOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": { "type": "string" },
+        "cook_cmd": { "type": "string" },
+        "inputs": { "type": "array", "items": { "type": "string" } },
+        "outputs": { "type": "array", "items": { "type": "string" } },
+        "cwd": { "type": "string" },
+        "env": { "type": "object", "additionalProperties": { "type": "string" } },
+        "check_cmd": { "type": "string" },
+        "category": { "type": "string" },
+        "output_ext": { "type": "string" },
+        "per_file": { "type": "boolean" }
       }
     },
     "execBudgets": {

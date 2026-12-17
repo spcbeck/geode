@@ -273,4 +273,113 @@ describe "Phase 4 integration: Opus, QOA, and chime.interactive" do
       Geode::CLI.run(["check", "-m", strict_manifest, "--json"], stdout_io, stderr_io).should eq(2)
     end
   end
+
+  it "enforces beat-sync BPM metadata across chime.audio, godot4 imports, and chime.interactive require_beat_sync_bpm" do
+    with_temp_dir do |dir|
+      raw_music = File.join(dir, "raw", "music")
+      raw_inter = File.join(dir, "raw", "interactive")
+      res_dir = File.join(dir, "game")
+      FileUtils.mkdir_p(raw_music)
+      FileUtils.mkdir_p(raw_inter)
+      FileUtils.mkdir_p(res_dir)
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+      # 2.0s @ 120 BPM = 4 beats
+      tone = Chime::AudioBuffer.sine(88200, 44100, 2, 220.0, 0.3_f32)
+      write_test_wav_file(File.join(raw_music, "theme_loop.wav"), tone)
+      write_test_wav_file(File.join(raw_music, "battle_loop.wav"), tone)
+
+      theme_imp_path = File.join(res_dir, "audio", "music", "theme_loop.ogg.import")
+      FileUtils.mkdir_p(File.dirname(theme_imp_path))
+      File.write(theme_imp_path, <<-IMPORT)
+        [remap]
+        importer="oggvorbisstr"
+
+        [params]
+        loop=false
+        bpm=0
+        beat_count=0
+        bar_beats=4
+        IMPORT
+      File.write(File.join(res_dir, "audio", "music", "battle_loop.ogg.import"), <<-IMPORT)
+        [remap]
+        importer="oggvorbisstr"
+
+        [params]
+        loop=false
+        bpm=0
+        beat_count=0
+        bar_beats=4
+        IMPORT
+
+      File.write(File.join(raw_inter, "score.interactive.yml"), <<-YAML)
+          initial_clip: theme
+          clips:
+            - name: theme
+              stream: res://audio/music/theme_loop.ogg
+            - name: battle
+              stream: res://audio/music/battle_loop.ogg
+          transitions:
+            - from: theme
+              to: battle
+              from_time: next_bar
+              to_time: start
+              fade_mode: cross
+              fade_beats: 2.0
+              hold_previous: true
+            - from: battle
+              to: theme
+              from_time: next_beat
+              to_time: previous_position
+              fade_mode: cross
+              fade_beats: 2.0
+        YAML
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+          version: 1
+          target: godot4
+          source_root: ./raw
+          res_root: ./game
+          pipelines:
+            - name: music
+              provider: chime.audio
+              source: music
+              output: audio/music
+              options:
+                format: ogg
+                bpm: 120
+                bar_beats: 4
+            - name: music_interactive
+              provider: chime.interactive
+              depends_on: [music]
+              source: interactive
+              output: audio/interactive
+              budgets:
+                min_clips: 2
+                require_transitions: true
+                require_beat_sync_bpm: true
+          godot:
+            enforce_imports_on_build: true
+            audio_import_rules:
+              loop_globs: ["*_loop.*"]
+        YAML
+
+      stdout_io = IO::Memory.new
+      stderr_io = IO::Memory.new
+      Geode::CLI.run(["build", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(0)
+
+      theme_imp = File.read(File.join(res_dir, "audio", "music", "theme_loop.ogg.import"))
+      theme_imp.should contain("loop=true")
+      theme_imp.should contain("bpm=120")
+      theme_imp.should contain("beat_count=4")
+      theme_imp.should contain("bar_beats=4")
+
+      tres = File.read(File.join(res_dir, "audio", "interactive", "score.tres"))
+      tres.should contain("\"to_time\": 2")
+
+      stdout_io.clear
+      Geode::CLI.run(["check", "-m", manifest_path, "--json"], stdout_io, stderr_io).should eq(0)
+    end
+  end
 end

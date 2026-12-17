@@ -93,15 +93,30 @@ module Geode
       def post_build(ctx : Core::BuildContext, cooked : Array(Core::Artifact)) : TargetBuildReport
         godot_cfg = ctx.manifest.godot
         do_imports = godot_cfg.try(&.enforce_imports_on_build) == true
+        do_seed = godot_cfg.try(&.seed_imports) == true
         explicit_sync = godot_cfg.try(&.sync_glb_textures)
         do_sync = explicit_sync.nil? ? do_imports : (explicit_sync == true)
-        scoped = scoped_paths_for_selected_pipelines(ctx)
+        scoped = if ctx.path_scoped?
+                   cooked_res_paths(cooked, ctx)
+                 else
+                   scoped_paths_for_selected_pipelines(ctx)
+                 end
 
+        imports_seeded = 0
         imports_modified = 0
         orphans_removed = 0
         orphan_bytes_freed = 0_i64
         glb_textures_synced = 0
         diagnostics = [] of Core::Diagnostic
+
+        if do_seed
+          imports_seeded = seed_initial_imports(
+            ctx,
+            cooked: cooked,
+            dry_run: ctx.dry_run?,
+            scoped_paths: scoped
+          )
+        end
 
         if do_imports
           outcome = enforce_imports(
@@ -140,7 +155,8 @@ module Geode
           glb_textures_synced: glb_textures_synced,
           diagnostics: diagnostics,
           shaders_baked: shaders_baked,
-          shader_bake_preset: shader_bake_preset
+          shader_bake_preset: shader_bake_preset,
+          imports_seeded: imports_seeded
         )
       end
 
@@ -257,6 +273,284 @@ module Geode
         outcome = enforce_imports(ctx, check_only: true, dry_run: true, strict: strict, scoped_paths: scoped)
         diags.concat(outcome.diagnostics)
         diags
+      end
+
+      def audit_for_plan(plan : Engine::BuildPlan, ctx : Core::BuildContext, strict : Bool) : Array(Core::Diagnostic)
+        diags = validate_project(ctx)
+        scoped = scoped_paths_for_plan(plan, ctx)
+        outcome = enforce_imports(ctx, check_only: true, dry_run: true, strict: strict, scoped_paths: scoped)
+        diags.concat(outcome.diagnostics)
+        diags
+      end
+
+      # Resolves the Godot 4 executable path from CLI override, manifest config, `GODOT_BIN`, or `PATH`.
+      def self.resolve_godot_bin(ctx : Core::BuildContext, override_bin : String? = nil) : String
+        explicit = override_bin.try(&.strip)
+        explicit = nil if explicit && explicit.empty?
+        explicit ||= ctx.manifest.godot.try(&.godot_bin).try(&.strip)
+        explicit = nil if explicit && explicit.empty?
+        explicit ||= ctx.manifest.godot.try(&.bake_shaders).try(&.godot_bin).try(&.strip)
+        explicit = nil if explicit && explicit.empty?
+
+        if exp = explicit
+          if found = Process.find_executable(exp)
+            return found
+          end
+          expanded = File.expand_path(exp, ctx.base_dir)
+          return expanded if File.file?(expanded)
+          raise ConfigError.new("Godot binary not found at '#{exp}'")
+        end
+
+        if env_bin = ENV["GODOT_BIN"]?.try(&.strip)
+          unless env_bin.empty?
+            if found = Process.find_executable(env_bin)
+              return found
+            end
+            return env_bin if File.file?(env_bin)
+            raise ConfigError.new("GODOT_BIN points to missing executable: '#{env_bin}'")
+          end
+        end
+
+        if found = Process.find_executable("godot") || Process.find_executable("godot4")
+          return found
+        end
+
+        raise ConfigError.new("Godot executable not found on PATH (pass --godot-bin PATH, set godot.godot_bin in geode.yml, or set GODOT_BIN)")
+      end
+
+      # Generates initial valid `.import` sidecars for newly cooked images and audio files missing `.import`.
+      def seed_initial_imports(
+        ctx : Core::BuildContext,
+        cooked : Array(Core::Artifact)? = nil,
+        dry_run : Bool = false,
+        scoped_paths : Array(String)? = nil,
+      ) : Int32
+        return 0 unless Dir.exists?(ctx.res_root)
+        return 0 if scoped_paths && scoped_paths.empty?
+
+        cfg_path, in_memory_cfg = resolve_import_config(ctx)
+        effective_cfg = in_memory_cfg || cfg_path.try { |path| Facet::GodotImports.load_config(path) }
+
+        allowed_img_exts = if exts = effective_cfg.try(&.extensions)
+                             exts.map(&.downcase.rchop(".import")).to_set
+                           else
+                             Set{".png", ".webp", ".jpg", ".jpeg", ".tga"}
+                           end
+
+        candidate_files = collect_seed_candidates(ctx, cooked, scoped_paths)
+        return 0 if candidate_files.empty?
+
+        res_prefix = File.expand_path(ctx.res_root).rstrip('/') + "/"
+        image_imports = [] of String
+        audio_imports = [] of String
+        seeded_count = 0
+
+        candidate_files.each do |asset_path|
+          expanded = File.expand_path(asset_path)
+          next unless expanded.starts_with?(res_prefix)
+          next unless File.file?(expanded)
+          imp_path = "#{expanded}.import"
+          next if File.file?(imp_path)
+
+          rel_res = Providers::Helpers.relative_posix(expanded, ctx.res_root)
+          next if rel_res.empty? || rel_res.starts_with?("..")
+          next if resolve_image_rule_kind(expanded, ctx, effective_cfg).in?("excluded", "ignore")
+
+          ext = File.extname(expanded).downcase
+          if allowed_img_exts.includes?(ext)
+            seeded_count += 1
+            unless dry_run
+              skeleton = <<-IMP
+                [remap]
+
+                importer="texture"
+                type="CompressedTexture2D"
+
+                [deps]
+
+                source_file="res://#{rel_res}"
+
+                [params]
+
+                compress/mode=2
+                compress/normal_map=0
+                mipmaps/generate=true
+                process/size_limit=0
+                IMP
+              Chime.write_atomic_text(imp_path, skeleton)
+              image_imports << imp_path
+            end
+          elsif ext.in?(".ogg", ".oga", ".mp3", ".wav", ".wave")
+            seeded_count += 1
+            unless dry_run
+              importer, stream_type = case ext
+                                      when ".ogg", ".oga" then {"oggvorbisstr", "AudioStreamOggVorbis"}
+                                      when ".mp3"         then {"mp3", "AudioStreamMP3"}
+                                      else                     {"wav", "AudioStreamWAV"}
+                                      end
+              skeleton = <<-IMP
+                [remap]
+
+                importer="#{importer}"
+                type="#{stream_type}"
+
+                [deps]
+
+                source_file="res://#{rel_res}"
+
+                [params]
+
+                IMP
+              Chime.write_atomic_text(imp_path, skeleton)
+              audio_imports << imp_path
+            end
+          end
+        end
+
+        unless dry_run
+          unless image_imports.empty?
+            opts = Facet::GodotImports::GodotImportOptions.new(
+              config_path: cfg_path,
+              dry_run: false,
+              check: false,
+              fail_unknown: false,
+              prune_orphans: false,
+              project_root: ctx.res_root,
+              jobs: ctx.jobs,
+              config: in_memory_cfg
+            )
+            Facet.godot_imports(image_imports, opts)
+          end
+
+          unless audio_imports.empty?
+            audio_opts = build_audio_enforcer_options(ctx, dry_run: false, check_only: false)
+            _rep, modified_set = run_audio_import_enforcer(audio_imports, ctx, audio_opts, dry_run: false, check_only: false)
+            enforce_audio_loop_globs(audio_imports, ctx, check_only: false, dry_run: false, already_modified: modified_set)
+          end
+        end
+
+        seeded_count
+      rescue ex : Facet::Error | Luster::Error | Chime::Error | Strata::Error
+        raise ConfigError.new("Godot 4 initial .import seeding failed: #{ex.message}")
+      end
+
+      # One-shot Godot import sync: seed initial `.import`s -> Godot import -> `geode imports` -> conditional Godot reimport.
+      def sync_godot(
+        ctx : Core::BuildContext,
+        cooked : Array(Core::Artifact)? = nil,
+        godot_bin_override : String? = nil,
+        seed_imports : Bool? = nil,
+        prune_orphans : Bool? = nil,
+        strict : Bool? = nil,
+        fail_unknown : Bool? = nil,
+        sync_glb_textures : Bool? = nil,
+        scoped_paths : Array(String)? = nil,
+        dry_run : Bool = false,
+      ) : GodotSyncReport
+        started = Time.instant
+        project_file = File.join(ctx.res_root, "project.godot")
+        unless File.file?(project_file)
+          raise ConfigError.new("Godot project file not found at '#{project_file}' (geode sync requires a valid Godot 4 project root)")
+        end
+
+        godot_bin = self.class.resolve_godot_bin(ctx, override_bin: godot_bin_override)
+        godot_cfg = ctx.manifest.godot
+        effective_seed = seed_imports.nil? ? (godot_cfg.try(&.seed_imports) != false) : seed_imports
+        effective_strict = strict.nil? ? (ctx.strict? || godot_cfg.try(&.strict_imports) == true) : strict
+        diagnostics = [] of Core::Diagnostic
+
+        imports_seeded = if effective_seed
+                           seed_initial_imports(ctx, cooked: cooked, dry_run: dry_run, scoped_paths: scoped_paths)
+                         else
+                           0
+                         end
+
+        godot_passes = 0
+        unless dry_run
+          godot_passes += 1
+          ok, err_detail = run_godot_headless_import(godot_bin, ctx.res_root)
+          unless ok
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: "target.godot4",
+              pipeline: "*",
+              path: ctx.res_root,
+              rule: "godot4.sync.godot_failed",
+              message: "Godot headless import pass 1 failed: #{err_detail}"
+            )
+            elapsed = (Time.instant - started).total_milliseconds
+            return GodotSyncReport.new(
+              godot_bin: godot_bin,
+              godot_passes: godot_passes,
+              imports_seeded: imports_seeded,
+              duration_ms: elapsed,
+              diagnostics: diagnostics,
+              passed: false
+            )
+          end
+        end
+
+        imports_outcome = enforce_imports(
+          ctx,
+          check_only: false,
+          dry_run: dry_run,
+          prune_orphans: prune_orphans,
+          strict: effective_strict,
+          fail_unknown: fail_unknown,
+          sync_glb_textures: sync_glb_textures,
+          scoped_paths: scoped_paths
+        )
+        diagnostics.concat(imports_outcome.diagnostics)
+
+        needs_reimport = !dry_run && (imports_outcome.modified_files > 0 || imports_outcome.glb_textures_synced > 0)
+        if needs_reimport
+          godot_passes += 1
+          ok, err_detail = run_godot_headless_import(godot_bin, ctx.res_root)
+          unless ok
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: "target.godot4",
+              pipeline: "*",
+              path: ctx.res_root,
+              rule: "godot4.sync.godot_failed",
+              message: "Godot headless reimport pass 2 failed: #{err_detail}"
+            )
+          end
+        end
+
+        passed = diagnostics.none?(&.error?) && (!effective_strict || diagnostics.none?(&.warning?))
+        elapsed = (Time.instant - started).total_milliseconds
+
+        GodotSyncReport.new(
+          godot_bin: godot_bin,
+          godot_passes: godot_passes,
+          imports_seeded: imports_seeded,
+          imports_modified: imports_outcome.modified_files,
+          glb_textures_synced: imports_outcome.glb_textures_synced,
+          orphans_removed: imports_outcome.orphans_removed,
+          orphan_bytes_freed: imports_outcome.orphan_bytes_freed,
+          duration_ms: elapsed,
+          diagnostics: diagnostics,
+          passed: passed
+        )
+      end
+
+      def scoped_paths_for_plan(plan : Engine::BuildPlan, ctx : Core::BuildContext) : Array(String)?
+        return scoped_paths_for_selected_pipelines(ctx) unless ctx.path_scoped?
+        res_prefix = File.expand_path(ctx.res_root).rstrip('/') + "/"
+        raw_paths = [] of String
+        plan.all_units.each do |unit|
+          next if unit.pipeline.staging?
+          unit.expected_outputs.each do |outp|
+            exp = File.expand_path(outp)
+            raw_paths << exp if exp.starts_with?(res_prefix) && File.exists?(exp)
+          end
+          if out_meta = unit.meta["output_path"]?
+            exp = File.expand_path(out_meta)
+            raw_paths << exp if exp.starts_with?(res_prefix) && File.exists?(exp)
+          end
+        end
+        prune_nested_paths(raw_paths)
       end
 
       # Returns output directory paths for pipelines selected by `ctx.only` (or `nil` when unscoped).
@@ -666,6 +960,7 @@ module Geode
           enforce_non_loop_off: rules.try(&.enforce_non_loop_off) != false,
           disable_godot_dsp: rules.try(&.disable_godot_dsp) != false,
           sync_wav_loop_markers: rules.try(&.sync_wav_loop_markers) != false,
+          sync_beat_metadata: rules.try(&.sync_beat_metadata) != false,
           loop_globs: rules.try(&.loop_globs),
           non_loop_globs: rules.try(&.non_loop_globs),
           base_dir: ctx.res_root,
@@ -696,12 +991,13 @@ module Geode
           next unless expanded == out_dir || expanded.starts_with?(out_dir + File::SEPARATOR)
 
           rel_pipe = Providers::Helpers.relative_posix(expanded, out_dir)
-          if lgs = pipeline.budget_string_array("loop_globs")
+          eff_pipe = pipeline.resolve_overrides_for(rel_pipe)
+          if lgs = eff_pipe.budget_string_array("loop_globs")
             if lgs.any? { |pat| Core::Units.glob_match?(pat, rel_pipe) || (!rel_res.starts_with?("..") && Core::Units.glob_match?(pat, rel_res)) }
               forced_loop = true
             end
           end
-          if nlgs = pipeline.budget_string_array("non_loop_globs")
+          if nlgs = eff_pipe.budget_string_array("non_loop_globs")
             if nlgs.any? { |pat| Core::Units.glob_match?(pat, rel_pipe) || (!rel_res.starts_with?("..") && Core::Units.glob_match?(pat, rel_res)) }
               forced_loop = false
             end
@@ -831,6 +1127,7 @@ module Geode
             enforce_non_loop_off: base_opts.enforce_non_loop_off?,
             disable_godot_dsp: base_opts.disable_godot_dsp?,
             sync_wav_loop_markers: base_opts.sync_wav_loop_markers?,
+            sync_beat_metadata: base_opts.sync_beat_metadata?,
             loop_globs: expand_pipeline_audio_globs(pipe_loops, rel_out),
             non_loop_globs: expand_pipeline_audio_globs(pipe_non_loops, rel_out),
             base_dir: out_dir,
@@ -1480,6 +1777,68 @@ module Geode
         audio_files = Set(String).new
         walk_res_media(root, images, audio_files)
         {images.to_a.sort!, audio_files.to_a.sort!}
+      end
+
+      private def cooked_res_paths(cooked : Array(Core::Artifact), ctx : Core::BuildContext) : Array(String)
+        res_prefix = File.expand_path(ctx.res_root).rstrip('/') + "/"
+        paths = cooked.compact_map do |art|
+          next if art.logical_path.starts_with?("cache://")
+          exp = File.expand_path(art.path)
+          exp.starts_with?(res_prefix) && File.exists?(exp) ? exp : nil
+        end
+        prune_nested_paths(paths)
+      end
+
+      private def collect_seed_candidates(
+        ctx : Core::BuildContext,
+        cooked : Array(Core::Artifact)?,
+        scoped_paths : Array(String)?,
+      ) : Array(String)
+        res_prefix = File.expand_path(ctx.res_root).rstrip('/') + "/"
+        found = Set(String).new
+
+        if arts = cooked
+          arts.each do |art|
+            next if art.logical_path.starts_with?("cache://")
+            exp = File.expand_path(art.path)
+            found << exp if exp.starts_with?(res_prefix) && File.file?(exp)
+          end
+        end
+
+        if sp = scoped_paths
+          sp.each do |raw|
+            exp = File.expand_path(raw)
+            if File.file?(exp)
+              found << exp if exp.starts_with?(res_prefix)
+            elsif Dir.exists?(exp)
+              images, audio_files = collect_res_media(exp)
+              images.each { |path| found << path if path.starts_with?(res_prefix) }
+              audio_files.each { |path| found << path if path.starts_with?(res_prefix) }
+            end
+          end
+        elsif cooked.nil?
+          images, audio_files = collect_res_media(ctx.res_root)
+          images.each { |path| found << path }
+          audio_files.each { |path| found << path }
+        end
+
+        found.to_a.sort!
+      end
+
+      private def run_godot_headless_import(godot_bin : String, res_root : String) : {Bool, String}
+        out_io = IO::Memory.new
+        err_io = IO::Memory.new
+        status = Process.run(
+          godot_bin,
+          ["--headless", "--path", res_root, "--import", "--quit"],
+          output: out_io,
+          error: err_io
+        )
+        return {true, ""} if status.success?
+        detail = (err_io.to_s + "\n" + out_io.to_s).strip
+        detail = "exit code #{status.exit_code}" if detail.empty?
+        detail = detail[0, 300] + "..." if detail.size > 300
+        {false, detail}
       end
 
       private def walk_res_media(dir : String, out_images : Set(String), out_audio : Set(String)) : Nil

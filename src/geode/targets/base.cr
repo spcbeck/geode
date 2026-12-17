@@ -6,6 +6,7 @@ module Geode
     struct TargetBuildReport
       include JSON::Serializable
 
+      getter imports_seeded : Int32 = 0
       getter imports_modified : Int32
       getter orphans_removed : Int32
       getter orphan_bytes_freed : Int64
@@ -28,6 +29,37 @@ module Geode
         @hashed_files_emitted : Int32 = 0,
         @shaders_baked : Bool = false,
         @shader_bake_preset : String? = nil,
+        @imports_seeded : Int32 = 0,
+      )
+      end
+    end
+
+    # Summary returned by one-shot `Targets::Godot4#sync_godot` (`geode sync` / `geode build --sync-godot`).
+    struct GodotSyncReport
+      include JSON::Serializable
+
+      getter godot_bin : String
+      getter godot_passes : Int32
+      getter imports_seeded : Int32
+      getter imports_modified : Int32
+      getter glb_textures_synced : Int32
+      getter orphans_removed : Int32
+      getter orphan_bytes_freed : Int64
+      getter duration_ms : Float64
+      getter diagnostics : Array(Core::Diagnostic)
+      getter? passed : Bool
+
+      def initialize(
+        @godot_bin : String,
+        @godot_passes : Int32 = 0,
+        @imports_seeded : Int32 = 0,
+        @imports_modified : Int32 = 0,
+        @glb_textures_synced : Int32 = 0,
+        @orphans_removed : Int32 = 0,
+        @orphan_bytes_freed : Int64 = 0_i64,
+        @duration_ms : Float64 = 0.0,
+        @diagnostics : Array(Core::Diagnostic) = [] of Core::Diagnostic,
+        @passed : Bool = true,
       )
       end
     end

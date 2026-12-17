@@ -50,8 +50,7 @@ module Geode
           units = [] of Core::WorkUnit
           selected.each do |pipeline|
             next if defer_dependent_waves && !pipeline.depends_on.empty?
-            provider = registry.fetch(pipeline.provider)
-            units.concat(provider.discover(pipeline, ctx))
+            units.concat(discover_pipeline_units(pipeline, ctx, registry))
           end
 
           waves << WavePlan.new(wave_index: wave_num, pipelines: selected, units: units)
@@ -59,6 +58,64 @@ module Geode
         end
 
         BuildPlan.new(waves)
+      end
+
+      def self.discover_pipeline_units(
+        pipeline : Manifest::PipelineEntry,
+        ctx : Core::BuildContext,
+        registry : Providers::Registry,
+      ) : Array(Core::WorkUnit)
+        if pf = ctx.path_filter
+          return [] of Core::WorkUnit unless pf.pipeline_might_match?(pipeline, ctx)
+        end
+
+        provider = registry.fetch(pipeline.provider)
+        units = provider.discover(pipeline, ctx)
+
+        # Safety-net per-asset override resolution for providers that did not resolve overrides inline.
+        units = units.map do |unit|
+          next unit if unit.pipeline.overrides.empty?
+          candidates = override_candidates_for(unit, ctx)
+          resolved = unit.pipeline.resolve_overrides_for(candidates)
+          if resolved.same?(unit.pipeline)
+            unit
+          else
+            Core::WorkUnit.new(
+              id: unit.id,
+              pipeline: resolved,
+              provider_name: unit.provider_name,
+              inputs: unit.inputs,
+              output_dir: unit.output_dir,
+              expected_outputs: unit.expected_outputs,
+              depends_on_pipelines: unit.depends_on_pipelines,
+              meta: unit.meta
+            )
+          end
+        end
+
+        if pf = ctx.path_filter
+          units.select! { |unit| pf.matches_unit?(unit, ctx) }
+        end
+
+        units
+      end
+
+      private def self.override_candidates_for(unit : Core::WorkUnit, ctx : Core::BuildContext) : Array(String)
+        cands = [] of String
+        if rp = unit.meta["rel_path"]?
+          cands << rp
+        end
+        if sn = unit.meta["set_name"]?
+          cands << sn
+        end
+        src_dir = ctx.resolve_pipeline_source(unit.pipeline)
+        unit.inputs.each do |inp|
+          rel = Providers::Helpers.relative_posix(inp, src_dir)
+          cands << rel unless rel.starts_with?("..") || rel.empty?
+        end
+        cands << unit.id
+        cands.uniq!
+        cands
       end
     end
   end

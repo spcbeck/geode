@@ -55,6 +55,30 @@ module Geode
         raise ConfigError.new("Invalid count '#{val}'")
       end
 
+      # Parses a positive duration string (`s`/`sec`, `m`/`min`, `h`/`hr`, `d`/`day`, `w`/`wk`).
+      def self.parse_duration(val : String) : Time::Span
+        raw = val.strip
+        raise ConfigError.new("Duration string cannot be empty") if raw.empty?
+
+        if match = /\A(\d+(?:\.\d+)?)\s*([a-zA-Z]+)\z/.match(raw)
+          num = match[1].to_f64
+          raise ConfigError.new("Duration must be positive: '#{val}'") if num <= 0.0
+          unit = match[2].downcase
+          seconds = case unit
+                    when "s", "sec", "secs", "second", "seconds" then num
+                    when "m", "min", "mins", "minute", "minutes" then num * 60.0
+                    when "h", "hr", "hrs", "hour", "hours"       then num * 3600.0
+                    when "d", "day", "days"                      then num * 86_400.0
+                    when "w", "wk", "wks", "week", "weeks"       then num * 604_800.0
+                    else
+                      raise ConfigError.new("Unknown duration unit '#{match[2]}' in '#{val}' (expected s, m, h, d, or w)")
+                    end
+          return Time::Span.new(nanoseconds: (seconds * 1_000_000_000.0).round.to_i64)
+        end
+
+        raise ConfigError.new("Invalid duration '#{val}' (expected e.g. 30m, 24h, 7d, 2w)")
+      end
+
       @@glob_cache = Hash(String, Regex).new
       @@glob_mutex = Sync::Mutex.new
 

@@ -80,14 +80,15 @@ make sync-local
 | Command | Purpose |
 | :--- | :--- |
 | `geode init` | Scaffold a starter `geode.yml` (auto-detecting `godot4`/`web`/`generic` targets, source folders, and legacy configs) |
-| `geode build` | Plan DAG waves and cook pipelines incrementally via `.geode-cache/` (defaults `-j` to host CPU count; supports `--strict`, `--keep-going`, `--verbose`/`--quiet`, `--include-deps`) |
-| `geode check` | Validate per-pipeline budgets, aggregate VRAM/disk/audio limits, duplicates, and target hygiene rules |
-| `geode inspect` | Summarize cooked asset metrics across all pipelines and optionally write a JSON snapshot |
-| `geode diff` | Compare current cooked state against a saved snapshot file or `--git-ref` (supports `--max-*-delta` / `--fail-on-added` CI gates) |
+| `geode build` | Plan DAG waves and cook pipelines incrementally via `.geode-cache/` (supports `[paths...]`, `-f/--filter`, `--sync-godot`, `--strict`, `--keep-going`, `--include-deps`) |
+| `geode sync` | One-shot Godot workflow: build, seed initial `.import`s, run headless Godot import, enforce `.import` rules + GLB sync, reimport only if changed, and run `check` |
+| `geode check` | Validate per-asset, per-pipeline, working-set group, aggregate VRAM/disk/audio limits, duplicates, and target hygiene rules (supports `[paths...]` and `-f/--filter`) |
+| `geode inspect` | Summarize cooked asset metrics across pipelines and optionally write a JSON snapshot (supports `[paths...]` and `-f/--filter`) |
+| `geode diff` | Compare current cooked state against a saved snapshot file or `--git-ref` (supports `[paths...]`, `-f/--filter`, `--max-*-delta` / `--fail-on-added`) |
 | `geode watch` | Watch `source_root` and `geode.yml` and incrementally re-cook affected pipelines (supports `--clean-stale`, `--settle-ms`, Ctrl-C summary) |
 | `geode imports` | Enforce, audit (`--check`), or prune orphaned `.godot/imported/` files in Godot 4 (supports `--profile`) |
 | `geode audit-unused` | Detect or prune unreferenced extracted GLB textures in Godot 4 projects |
-| `geode clean` | Clear `.geode-cache/`, `cache://` staging dirs (`--staging`), `--output-root`, and/or stale cooked outputs (`--stale`, `--profile`) |
+| `geode clean` | Clear or garbage-collect `.geode-cache/` (`--gc`, `--max-age`, `--max-size`), `cache://` staging dirs (`--staging`), `--output-root`, and/or stale outputs (`--stale`) |
 | `geode doctor` | Verify runtime (multi-threaded execution context, default `-j`), companion shard versions, native/CLI tools, and manifest health |
 | `geode completions` | Generate `bash`, `zsh`, or `fish` shell completion scripts |
 
@@ -122,7 +123,13 @@ geode watch --profile dev --debounce-ms 250 --clean-stale
 geode imports --prune-orphans
 geode audit-unused --prune --dry-run
 
-# Clean stale cooked outputs and cache:// staging dirs after removing source assets
+# Build a single asset or glob, or run one-shot Godot sync
+geode build raw/heroes/knight.glb
+geode build --sync-godot
+geode sync --prune-orphans
+
+# Garbage-collect unreferenced cache blobs or enforce an LRU size/age cap
+geode clean --gc --max-age 14d --max-size 4GB
 geode clean --stale --staging
 
 # Verify runtime, companion shards, external tools, and generate shell completions

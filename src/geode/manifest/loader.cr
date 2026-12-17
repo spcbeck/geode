@@ -5,7 +5,8 @@ module Geode
   module Manifest
     # Loads, composes, validates, and topologically sorts `geode.yml` manifests.
     module Loader
-      SUPPORTED_TARGETS = Set{"godot4", "generic", "web"}
+      SUPPORTED_TARGETS    = Set{"godot4", "generic", "web"}
+      COMMON_ASSET_BUDGETS = Set{"max_asset_vram", "max_asset_disk", "max_asset_audio_ram", "max_asset_pck"}
 
       # Loads `geode.yml`, applies legacy imports and optional profile overrides, and validates it.
       def self.load(path : String, profile : String? = nil) : Config
@@ -32,6 +33,10 @@ module Geode
           raise ConfigError.new("Unsupported target '#{config.target}' (expected godot4, generic, or web)")
         end
 
+        if max_cache = config.max_cache_size
+          Core::Units.parse_bytes(max_cache)
+        end
+
         seen = Set(String).new
         config.pipelines.each do |pipeline|
           if pipeline.name.strip.empty?
@@ -42,6 +47,14 @@ module Geode
           end
           if (mj = pipeline.max_jobs) && mj < 1
             raise ConfigError.new("Pipeline '#{pipeline.name}' max_jobs must be >= 1 (got #{mj})")
+          end
+          validate_common_asset_budgets!(pipeline.budgets, "pipeline '#{pipeline.name}'")
+          pipeline.overrides.each_with_index do |override, ov_idx|
+            pats = override.match_patterns.map(&.strip).reject(&.empty?)
+            if pats.empty?
+              raise ConfigError.new("Pipeline '#{pipeline.name}' override ##{ov_idx + 1} must specify at least one non-empty match pattern")
+            end
+            validate_common_asset_budgets!(override.budgets, "pipeline '#{pipeline.name}' override ##{ov_idx + 1}")
           end
           seen << pipeline.name
         end
@@ -92,29 +105,23 @@ module Geode
               raise ConfigError.new("Audio duration budget cannot be negative: #{audio_dur}")
             end
           end
+          if mav = budgets.max_asset_vram
+            Core::Units.parse_bytes(mav)
+          end
+          if mad = budgets.max_asset_disk
+            Core::Units.parse_bytes(mad)
+          end
+          if maar = budgets.max_asset_audio_ram
+            Core::Units.parse_bytes(maar)
+          end
+          if map = budgets.max_asset_pck
+            Core::Units.parse_bytes(map)
+          end
           if by_tag = budgets.by_tag
-            by_tag.each do |tag, tag_budget|
-              if tv = tag_budget.max_total_vram
-                Core::Units.parse_bytes(tv)
-              end
-              if td = tag_budget.max_total_disk
-                Core::Units.parse_bytes(td)
-              end
-              if tp = tag_budget.max_pck_estimate
-                Core::Units.parse_bytes(tp)
-              end
-              if tbb = tag_budget.max_bundle_bytes
-                Core::Units.parse_bytes(tbb)
-              end
-              if tar = tag_budget.max_total_audio_ram
-                Core::Units.parse_bytes(tar)
-              end
-              if tad = tag_budget.max_total_audio_duration
-                if tad.to_f64 < 0.0
-                  raise ConfigError.new("Tag '#{tag}' audio duration budget cannot be negative: #{tad}")
-                end
-              end
-            end
+            validate_tag_budgets!(by_tag, "Tag")
+          end
+          if groups = budgets.groups
+            validate_tag_budgets!(groups, "Budget group")
           end
         end
 
@@ -199,11 +206,12 @@ module Geode
           end
 
           if known_budgets = provider.known_budget_keys
+            effective_known_budgets = known_budgets | COMMON_ASSET_BUDGETS
             pipeline.budgets.keys.sort!.each do |key|
-              next if known_budgets.includes?(key)
+              next if effective_known_budgets.includes?(key)
               next if pipeline.wildcard_budget_keys.includes?(key) && all_known_budgets.includes?(key)
 
-              hint = suggest_key(key, known_budgets)
+              hint = suggest_key(key, effective_known_budgets)
               suffix = hint ? " (Did you mean '#{hint}'?)" : ""
               diagnostics << Core::Diagnostic.new(
                 severity: Core::Severity::Warning,
@@ -213,6 +221,41 @@ module Geode
                 rule: "manifest.unknown_budget",
                 message: "Pipeline '#{pipeline.name}' (#{pipeline.provider}) has unknown budget '#{key}'#{suffix}"
               )
+            end
+          end
+
+          pipeline.overrides.each_with_index do |override, ov_idx|
+            if known_opts = provider.known_option_keys
+              override.options.keys.sort!.each do |key|
+                next if known_opts.includes?(key)
+                hint = suggest_key(key, known_opts)
+                suffix = hint ? " (Did you mean '#{hint}'?)" : ""
+                diagnostics << Core::Diagnostic.new(
+                  severity: Core::Severity::Warning,
+                  provider: "geode.manifest",
+                  pipeline: pipeline.name,
+                  path: manifest_path,
+                  rule: "manifest.unknown_option",
+                  message: "Pipeline '#{pipeline.name}' (#{pipeline.provider}) override ##{ov_idx + 1} has unknown option '#{key}'#{suffix}"
+                )
+              end
+            end
+
+            if known_budgets = provider.known_budget_keys
+              effective_known_budgets = known_budgets | COMMON_ASSET_BUDGETS
+              override.budgets.keys.sort!.each do |key|
+                next if effective_known_budgets.includes?(key)
+                hint = suggest_key(key, effective_known_budgets)
+                suffix = hint ? " (Did you mean '#{hint}'?)" : ""
+                diagnostics << Core::Diagnostic.new(
+                  severity: Core::Severity::Warning,
+                  provider: "geode.manifest",
+                  pipeline: pipeline.name,
+                  path: manifest_path,
+                  rule: "manifest.unknown_budget",
+                  message: "Pipeline '#{pipeline.name}' (#{pipeline.provider}) override ##{ov_idx + 1} has unknown budget '#{key}'#{suffix}"
+                )
+              end
             end
           end
 
@@ -229,6 +272,59 @@ module Geode
         end
 
         diagnostics
+      end
+
+      private def self.validate_common_asset_budgets!(budgets : Hash(String, YAML::Any), context_label : String) : Nil
+        COMMON_ASSET_BUDGETS.each do |key|
+          next unless val = budgets[key]?
+          case raw = val.raw
+          when String
+            Core::Units.parse_bytes(raw)
+          when Int64
+            Core::Units.parse_bytes(raw)
+          when Nil
+            # Explicit override unset
+          else
+            raise ConfigError.new("#{context_label} budget '#{key}' must be a byte size string or integer")
+          end
+        end
+      end
+
+      private def self.validate_tag_budgets!(entries : Hash(String, TagBudget), label : String) : Nil
+        entries.each do |name, tag_budget|
+          if tv = tag_budget.max_total_vram
+            Core::Units.parse_bytes(tv)
+          end
+          if td = tag_budget.max_total_disk
+            Core::Units.parse_bytes(td)
+          end
+          if tp = tag_budget.max_pck_estimate
+            Core::Units.parse_bytes(tp)
+          end
+          if tbb = tag_budget.max_bundle_bytes
+            Core::Units.parse_bytes(tbb)
+          end
+          if tar = tag_budget.max_total_audio_ram
+            Core::Units.parse_bytes(tar)
+          end
+          if tad = tag_budget.max_total_audio_duration
+            if tad.to_f64 < 0.0
+              raise ConfigError.new("#{label} '#{name}' audio duration budget cannot be negative: #{tad}")
+            end
+          end
+          if mav = tag_budget.max_asset_vram
+            Core::Units.parse_bytes(mav)
+          end
+          if mad = tag_budget.max_asset_disk
+            Core::Units.parse_bytes(mad)
+          end
+          if maar = tag_budget.max_asset_audio_ram
+            Core::Units.parse_bytes(maar)
+          end
+          if map = tag_budget.max_asset_pck
+            Core::Units.parse_bytes(map)
+          end
+        end
       end
 
       private def self.suggest_key(key : String, candidates : Set(String)) : String?

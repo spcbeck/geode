@@ -72,12 +72,14 @@ module Geode
       property units : Hash(String, Array(String))
       property tracked_files : Array(String)
       property pipeline_hashes : Hash(String, String) = {} of String => String
+      property unit_keys : Hash(String, String) = {} of String => String
 
       def initialize(
         @version : Int32 = 1,
         @units : Hash(String, Array(String)) = {} of String => Array(String),
         @tracked_files : Array(String) = [] of String,
         @pipeline_hashes : Hash(String, String) = {} of String => String,
+        @unit_keys : Hash(String, String) = {} of String => String,
       )
       end
     end
@@ -255,6 +257,7 @@ module Geode
           )
         end
 
+        touch_file(entry_file)
         restored
       rescue
         nil
@@ -291,6 +294,7 @@ module Geode
       def record_outputs(
         unit_outputs : Hash(String, Array(String)),
         pipeline_hashes : Hash(String, String)? = nil,
+        unit_keys : Hash(String, String)? = nil,
       ) : Nil
         ledger = load_ledger
         tracked = Set(String).new(ledger.tracked_files)
@@ -307,6 +311,10 @@ module Geode
           end
           ledger.units[unit_id] = expanded
           expanded.each { |path| tracked << path }
+        end
+
+        if ukeys = unit_keys
+          ukeys.each { |uid, cache_key| ledger.unit_keys[uid] = cache_key }
         end
 
         unless removed_candidates.empty?
@@ -380,6 +388,7 @@ module Geode
           remaining = ledger.units[unit_id].reject { |path| removed_set.includes?(path) || !File.file?(path) }
           if remaining.empty?
             ledger.units.delete(unit_id)
+            ledger.unit_keys.delete(unit_id)
           else
             ledger.units[unit_id] = remaining
           end
@@ -556,6 +565,7 @@ module Geode
               remaining = paths.reject { |path| stale_set.includes?(path) }
               if remaining.empty?
                 ledger.units.delete(unit_id)
+                ledger.unit_keys.delete(unit_id)
               else
                 ledger.units[unit_id] = remaining
               end
@@ -572,6 +582,253 @@ module Geode
           bytes_freed: bytes_freed,
           dry_run: dry_run
         )
+      end
+
+      private struct ScannedCacheEntry
+        getter key : String
+        getter path : String
+        getter unit_id : String
+        getter blob_shas : Array(String)
+        getter size : Int64
+        getter mtime : Time
+        getter? valid : Bool
+
+        def initialize(
+          @key : String,
+          @path : String,
+          @unit_id : String,
+          @blob_shas : Array(String),
+          @size : Int64,
+          @mtime : Time,
+          @valid : Bool = true,
+        )
+        end
+      end
+
+      private struct ScannedBlob
+        getter sha : String
+        getter path : String
+        getter size : Int64
+
+        def initialize(@sha : String, @path : String, @size : Int64)
+        end
+      end
+
+      # Garbage-collects unreferenced, expired (`max_age`), and LRU excess (`max_size`) cache entries and blobs.
+      def gc(
+        gc_unreferenced : Bool = true,
+        max_age : Time::Span? = nil,
+        max_size : Int64? = nil,
+        dry_run : Bool = false,
+        now : Time = Time.utc,
+      ) : CleanReport
+        entries_dir = File.join(@cache_dir, "entries")
+        blobs_dir = File.join(@cache_dir, "blobs")
+
+        scanned_entries = [] of ScannedCacheEntry
+        corrupt_entries = [] of {String, Int64}
+
+        if Dir.exists?(entries_dir)
+          Dir.glob(File.join(entries_dir, "**", "*.json")).each do |epath|
+            info = File.info?(epath)
+            next unless info && info.file?
+            fsize = info.size.to_i64
+            mtime = info.modification_time.to_utc
+            begin
+              entry = CacheEntry.from_json(File.read(epath))
+              shas = entry.artifacts.map(&.sha256).uniq!
+              scanned_entries << ScannedCacheEntry.new(
+                key: entry.key,
+                path: epath,
+                unit_id: entry.unit_id,
+                blob_shas: shas,
+                size: fsize,
+                mtime: mtime,
+                valid: true
+              )
+            rescue
+              corrupt_entries << {epath, fsize}
+            end
+          end
+        end
+
+        blobs_by_sha = {} of String => ScannedBlob
+        if Dir.exists?(blobs_dir)
+          Dir.glob(File.join(blobs_dir, "**", "*.blob")).each do |bpath|
+            info = File.info?(bpath)
+            next unless info && info.file?
+            sha = File.basename(bpath, ".blob")
+            blobs_by_sha[sha] = ScannedBlob.new(sha: sha, path: bpath, size: info.size.to_i64)
+          end
+        end
+
+        ledger = load_ledger
+        live_keys = compute_live_cache_keys(ledger, scanned_entries)
+
+        evicted_entry_paths = [] of String
+        bytes_freed = 0_i64
+        corrupt_entries.each do |(epath, fsize)|
+          evicted_entry_paths << epath
+          bytes_freed += fsize
+        end
+
+        cutoff = max_age ? (now - max_age) : nil
+        surviving_entries = [] of ScannedCacheEntry
+
+        scanned_entries.each do |entry|
+          drop_unreferenced = gc_unreferenced && !live_keys.includes?(entry.key)
+          drop_expired = cutoff ? (entry.mtime < cutoff) : false
+          if drop_unreferenced || drop_expired
+            evicted_entry_paths << entry.path
+            bytes_freed += entry.size
+          else
+            surviving_entries << entry
+          end
+        end
+
+        refcounts = Hash(String, Int32).new(0)
+        surviving_entries.each do |entry|
+          entry.blob_shas.each { |sha| refcounts[sha] += 1 }
+        end
+
+        evicted_blob_paths = [] of String
+        surviving_blob_bytes = 0_i64
+        blobs_by_sha.each do |sha, blob|
+          if refcounts[sha] == 0
+            evicted_blob_paths << blob.path
+            bytes_freed += blob.size
+          else
+            surviving_blob_bytes += blob.size
+          end
+        end
+
+        if max_cap = max_size
+          surviving_entry_bytes = surviving_entries.sum(&.size)
+          current_bytes = surviving_entry_bytes + surviving_blob_bytes
+
+          if current_bytes > max_cap
+            # Evict unreferenced entries oldest-first, then live entries oldest-first.
+            ordered = surviving_entries.sort_by do |entry|
+              {live_keys.includes?(entry.key) ? 1 : 0, entry.mtime.to_unix_ns}
+            end
+
+            ordered.each do |entry|
+              break if current_bytes <= max_cap
+              evicted_entry_paths << entry.path
+              bytes_freed += entry.size
+              current_bytes -= entry.size
+
+              entry.blob_shas.each do |sha|
+                count = refcounts[sha]
+                next if count <= 0
+                count -= 1
+                refcounts[sha] = count
+                if count == 0
+                  if blob = blobs_by_sha[sha]?
+                    evicted_blob_paths << blob.path
+                    bytes_freed += blob.size
+                    current_bytes -= blob.size
+                  end
+                end
+              end
+            end
+          end
+        end
+
+        unless dry_run
+          evicted_entry_paths.each { |path| File.delete?(path) }
+          evicted_blob_paths.each { |path| File.delete?(path) }
+          prune_empty_shard_dirs(entries_dir)
+          prune_empty_shard_dirs(blobs_dir)
+          prune_stat_cache_missing!
+        end
+
+        CleanReport.new(
+          cache_entries_removed: evicted_entry_paths.size,
+          blobs_removed: evicted_blob_paths.size,
+          bytes_freed: bytes_freed,
+          dry_run: dry_run
+        )
+      end
+
+      # Lightweight post-build LRU cache cap check; skips JSON scanning when total size is already within `max_size`.
+      def prune_to_max_size(max_size : Int64) : CleanReport?
+        total = directory_files_bytes(File.join(@cache_dir, "entries")) +
+                directory_files_bytes(File.join(@cache_dir, "blobs"))
+        return if total <= max_size
+        gc(gc_unreferenced: false, max_size: max_size, dry_run: false)
+      end
+
+      private def compute_live_cache_keys(ledger : Ledger, scanned_entries : Array(ScannedCacheEntry)) : Set(String)
+        live_keys = Set(String).new
+        missing_unit_ids = Set(String).new
+
+        ledger.units.each_key do |uid|
+          if key = ledger.unit_keys[uid]?
+            live_keys << key
+          else
+            missing_unit_ids << uid
+          end
+        end
+
+        unless missing_unit_ids.empty?
+          newest_by_uid = {} of String => ScannedCacheEntry
+          scanned_entries.each do |entry|
+            next unless missing_unit_ids.includes?(entry.unit_id)
+            prev = newest_by_uid[entry.unit_id]?
+            if prev.nil? || entry.mtime > prev.mtime
+              newest_by_uid[entry.unit_id] = entry
+            end
+          end
+          newest_by_uid.each_value { |entry| live_keys << entry.key }
+        end
+
+        live_keys
+      end
+
+      private def directory_files_bytes(dir : String) : Int64
+        return 0_i64 unless Dir.exists?(dir)
+        total = 0_i64
+        Dir.glob(File.join(dir, "**", "*")).each do |path|
+          if info = File.info?(path)
+            total += info.size.to_i64 if info.file?
+          end
+        end
+        total
+      end
+
+      private def prune_empty_shard_dirs(root : String) : Nil
+        return unless Dir.exists?(root)
+        Dir.children(root).each do |child|
+          sub = File.join(root, child)
+          if !File.directory?(sub) || File.symlink?(sub)
+            next
+          end
+          Dir.delete(sub) if Dir.empty?(sub)
+        rescue File::Error
+          # Ignore concurrent modifications
+        end
+      end
+
+      private def prune_stat_cache_missing! : Nil
+        removed_any = false
+        @stat_mutex.synchronize do
+          ensure_stat_loaded_locked
+          @stat_entries.reject! do |path, _|
+            missing = !File.file?(path)
+            removed_any = true if missing
+            missing
+          end
+          @stat_dirty = true if removed_any
+        end
+        flush_stat_cache if removed_any
+      end
+
+      private def touch_file(path : String) : Nil
+        now_t = Time.utc
+        File.utime(now_t, now_t, path)
+      rescue File::Error
+        # Ignore permission or transient races
       end
 
       private def portable_path(path : String, primary_root : String, fallback_root : String) : String

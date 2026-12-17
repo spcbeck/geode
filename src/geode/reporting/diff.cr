@@ -125,6 +125,8 @@ module Geode
       getter? passed : Bool = true
       getter violations : Array(Core::Diagnostic) = [] of Core::Diagnostic
       getter deltas : Array(AssetDelta)
+      @[JSON::Field(emit_null: false)]
+      getter visual : VisualDiffSummary? = nil
 
       def initialize(
         @baseline_label : String,
@@ -164,7 +166,65 @@ module Geode
         @estimated_pck_delta : Int64 = 0_i64,
         @passed : Bool = true,
         @violations : Array(Core::Diagnostic) = [] of Core::Diagnostic,
+        @visual : VisualDiffSummary? = nil,
       )
+      end
+
+      # Returns a copy of this report with perceptual visual diff results and regression violations attached.
+      def with_visual(summary : VisualDiffSummary) : DiffReport
+        combined = @violations.dup
+        summary.items.each do |item|
+          next if item.passed?
+          combined << Core::Diagnostic.new(
+            severity: Core::Severity::Error,
+            provider: "geode.diff",
+            pipeline: item.pipeline,
+            path: item.name,
+            rule: "diff.visual_regression",
+            message: "#{item.name}: #{item.failures.join(", ")}"
+          )
+        end
+
+        DiffReport.new(
+          baseline_label: @baseline_label,
+          total_assets_before: @total_assets_before,
+          total_assets_after: @total_assets_after,
+          added_count: @added_count,
+          removed_count: @removed_count,
+          changed_count: @changed_count,
+          unchanged_count: @unchanged_count,
+          disk_bytes_before: @disk_bytes_before,
+          disk_bytes_after: @disk_bytes_after,
+          disk_delta: @disk_delta,
+          vram_bytes_before: @vram_bytes_before,
+          vram_bytes_after: @vram_bytes_after,
+          vram_delta: @vram_delta,
+          triangles_before: @triangles_before,
+          triangles_after: @triangles_after,
+          triangles_delta: @triangles_delta,
+          draw_calls_before: @draw_calls_before,
+          draw_calls_after: @draw_calls_after,
+          draw_calls_delta: @draw_calls_delta,
+          deltas: @deltas,
+          audio_ram_bytes_before: @audio_ram_bytes_before,
+          audio_ram_bytes_after: @audio_ram_bytes_after,
+          audio_ram_delta: @audio_ram_delta,
+          audio_duration_before: @audio_duration_before,
+          audio_duration_after: @audio_duration_after,
+          audio_duration_delta: @audio_duration_delta,
+          gzip_bytes_before: @gzip_bytes_before,
+          gzip_bytes_after: @gzip_bytes_after,
+          gzip_delta: @gzip_delta,
+          extracted_texture_disk_before: @extracted_texture_disk_before,
+          extracted_texture_disk_after: @extracted_texture_disk_after,
+          extracted_texture_disk_delta: @extracted_texture_disk_delta,
+          estimated_pck_before: @estimated_pck_before,
+          estimated_pck_after: @estimated_pck_after,
+          estimated_pck_delta: @estimated_pck_delta,
+          passed: @passed && summary.passed?,
+          violations: combined,
+          visual: summary
+        )
       end
     end
 

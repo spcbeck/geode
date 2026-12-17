@@ -139,13 +139,12 @@ module Geode
 
       def discover(pipeline : Manifest::PipelineEntry, ctx : Core::BuildContext) : Array(Core::WorkUnit)
         source_path = ctx.resolve_pipeline_source(pipeline)
-        files = Helpers.collect_matching_files(source_path, DEFAULT_GLOBS, pipeline.match, pipeline.exclude)
+        files = Helpers.collect_matching_files(source_path, DEFAULT_GLOBS, pipeline.match, pipeline.exclude, path_filter: ctx.path_filter)
         out_base = ctx.resolve_output(pipeline.output)
-        out_ext = pipeline.option_string("output_ext") || ".glb"
-        out_ext = ".#{out_ext}" unless out_ext.starts_with?('.')
 
         imported_pipelines = ctx.manifest.imported_facet_pipelines
-        replacement_paths = resolve_replace_images(pipeline, ctx).compact_map do |rep|
+        has_overrides = !pipeline.overrides.empty?
+        base_replacement_paths = resolve_replace_images(pipeline, ctx).compact_map do |rep|
           File.file?(rep.file_path) ? rep.file_path : nil
         end
 
@@ -155,6 +154,9 @@ module Geode
           end
 
           rel_path = File.file?(source_path) ? File.basename(input_path) : Helpers.relative_posix(input_path, source_path)
+          unit_pipeline = pipeline.resolve_overrides_for(rel_path)
+          out_ext = unit_pipeline.option_string("output_ext") || ".glb"
+          out_ext = ".#{out_ext}" unless out_ext.starts_with?('.')
           rel_dir = File.dirname(rel_path)
           unit_out_dir = rel_dir == "." ? out_base : File.join(out_base, rel_dir)
           stem = File.basename(input_path, File.extname(input_path))
@@ -165,16 +167,23 @@ module Geode
           rescue Facet::Error
             [] of String
           end
+          replacement_paths = if has_overrides && !unit_pipeline.same?(pipeline)
+                                resolve_replace_images(unit_pipeline, ctx).compact_map do |rep|
+                                  File.file?(rep.file_path) ? rep.file_path : nil
+                                end
+                              else
+                                base_replacement_paths
+                              end
           inputs = ([input_path] + ext_deps + replacement_paths).uniq
 
           Core::WorkUnit.new(
             id: "#{pipeline.name}:#{rel_path}",
-            pipeline: pipeline,
+            pipeline: unit_pipeline,
             provider_name: name,
             inputs: inputs,
             output_dir: File.expand_path(unit_out_dir),
             expected_outputs: [out_path],
-            depends_on_pipelines: pipeline.depends_on.dup,
+            depends_on_pipelines: unit_pipeline.depends_on.dup,
             meta: {
               "output_path" => out_path,
               "rel_path"    => rel_path,

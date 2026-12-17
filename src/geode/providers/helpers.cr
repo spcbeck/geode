@@ -30,6 +30,7 @@ module Geode
         default_globs : Array(String),
         match_globs : Array(String)? = nil,
         exclude_globs : Array(String)? = nil,
+        path_filter : Core::PathFilter? = nil,
       ) : Array(String)
         expanded = File.expand_path(source_path)
         unless File.exists?(expanded)
@@ -42,6 +43,24 @@ module Geode
         if File.file?(expanded)
           rel = File.basename(expanded)
           return matches_filters?(rel, effective_match, effective_exclude) ? [expanded] : [] of String
+        end
+
+        if pf = path_filter
+          if pf.all_literal_files_under?(expanded)
+            direct = pf.literal_files_under(expanded).select do |file_path|
+              rel = relative_posix(file_path, expanded)
+              matches_filters?(rel, effective_match, effective_exclude)
+            end
+            return direct.sort!
+          end
+
+          if subdirs = pf.literal_subdirs_under(expanded)
+            results = [] of String
+            subdirs.each do |sub|
+              walk_files(sub, expanded, results, effective_match, effective_exclude)
+            end
+            return results.uniq!.sort!
+          end
         end
 
         results = [] of String
@@ -146,7 +165,11 @@ module Geode
       end
 
       # Expands `{var}` placeholders safely for `sh -c` execution according to surrounding quote context.
-      def self.expand_shell_template(template : String, vars : Hash(String, String)) : String
+      def self.expand_shell_template(
+        template : String,
+        vars : Hash(String, String),
+        raw_list_vars : Hash(String, Array(String))? = nil,
+      ) : String
         String.build(template.bytesize + 32) do |io|
           quote = :none
           escaped = false
@@ -187,7 +210,15 @@ module Geode
               close_idx = template.index('}', i + 1)
               if close_idx
                 key = template[(i + 1)...close_idx]
-                if val = vars[key]?
+                if list = raw_list_vars.try(&.[key]?)
+                  if quote == :none
+                    io << list.map { |item| Process.quote_posix(item) }.join(" ")
+                  else
+                    io << quote_shell_var(list.join(" "), quote)
+                  end
+                  i = close_idx + 1
+                  next
+                elsif val = vars[key]?
                   io << quote_shell_var(val, quote)
                   i = close_idx + 1
                   next

@@ -1,6 +1,6 @@
 SHARDS_ENV := $(if $(wildcard shard.override.yml),SHARDS_OVERRIDE=shard.override.yml,)
 
-.PHONY: dev-install build build-dev test watch watch-release check-updates sync sync-local install-hooks uninstall-hooks bench bench-small
+.PHONY: dev-install build build-dev test watch watch-release check-updates verify-deps sync sync-local install-hooks uninstall-hooks bench bench-small
 
 dev-install:
 	@if [ ! -f shard.override.yml ] && [ -f shard.override.yml.example ]; then \
@@ -25,6 +25,9 @@ watch-release:
 
 check-updates:
 	crystal run scripts/sync_subpackages.cr -- --check
+
+verify-deps:
+	crystal run scripts/sync_subpackages.cr -- --verify
 
 sync:
 	crystal run scripts/sync_subpackages.cr

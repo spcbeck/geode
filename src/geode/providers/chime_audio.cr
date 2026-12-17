@@ -47,6 +47,9 @@ module Geode
         "dither",
         "preserve_loop_markers",
         "verify_encoded",
+        "bpm",
+        "beat_count",
+        "bar_beats",
       }
 
       KNOWN_BUDGETS = Set{
@@ -94,12 +97,13 @@ module Geode
 
       def discover(pipeline : Manifest::PipelineEntry, ctx : Core::BuildContext) : Array(Core::WorkUnit)
         source_path = ctx.resolve_pipeline_source(pipeline)
-        files = Helpers.collect_matching_files(source_path, DEFAULT_GLOBS, pipeline.match, pipeline.exclude)
+        files = Helpers.collect_matching_files(source_path, DEFAULT_GLOBS, pipeline.match, pipeline.exclude, path_filter: ctx.path_filter)
         out_base = ctx.resolve_output(pipeline.output)
-        out_formats = resolve_output_formats(pipeline)
 
         files.map do |input_path|
           rel_path = File.file?(source_path) ? File.basename(input_path) : Helpers.relative_posix(input_path, source_path)
+          unit_pipeline = pipeline.resolve_overrides_for(rel_path)
+          out_formats = resolve_output_formats(unit_pipeline)
           rel_dir = File.dirname(rel_path)
           unit_out_dir = rel_dir == "." ? out_base : File.join(out_base, rel_dir)
           stem = File.basename(input_path, File.extname(input_path))
@@ -109,12 +113,12 @@ module Geode
 
           Core::WorkUnit.new(
             id: "#{pipeline.name}:#{rel_path}",
-            pipeline: pipeline,
+            pipeline: unit_pipeline,
             provider_name: name,
             inputs: [input_path],
             output_dir: File.expand_path(unit_out_dir),
             expected_outputs: out_paths,
-            depends_on_pipelines: pipeline.depends_on.dup,
+            depends_on_pipelines: unit_pipeline.depends_on.dup,
             meta: {
               "output_path"  => out_paths.first,
               "output_paths" => out_paths.to_json,
@@ -313,7 +317,10 @@ module Geode
           auto_headroom: pipeline.option_bool("auto_headroom").nil? ? true : (pipeline.option_bool("auto_headroom") == true),
           dither: pipeline.option_bool("dither") == true,
           preserve_loop_markers: pipeline.option_bool("preserve_loop_markers").nil? ? true : (pipeline.option_bool("preserve_loop_markers") == true),
-          verify_encoded: pipeline.option_bool("verify_encoded").nil? ? true : (pipeline.option_bool("verify_encoded") == true)
+          verify_encoded: pipeline.option_bool("verify_encoded").nil? ? true : (pipeline.option_bool("verify_encoded") == true),
+          bpm: pipeline.option_float("bpm"),
+          beat_count: pipeline.option_int("beat_count"),
+          bar_beats: pipeline.option_int("bar_beats")
         )
       end
 

@@ -42,6 +42,10 @@ module Geode
       @[JSON::Field(emit_null: false)]
       getter output_root : String? = nil
       getter? cow_staged : Bool = false
+      @[JSON::Field(emit_null: false)]
+      getter cache_pruned_bytes : Int64? = nil
+      @[JSON::Field(emit_null: false)]
+      getter godot_sync : Targets::GodotSyncReport? = nil
 
       def initialize(
         @profile : String?,
@@ -58,7 +62,30 @@ module Geode
         @output_root : String? = nil,
         @cow_staged : Bool = false,
         @passed : Bool = true,
+        @cache_pruned_bytes : Int64? = nil,
+        @godot_sync : Targets::GodotSyncReport? = nil,
       )
+      end
+
+      def with_godot_sync(sync : Targets::GodotSyncReport) : BuildReport
+        BuildReport.new(
+          profile: @profile,
+          target: @target,
+          total_units: @total_units,
+          cooked_units: @cooked_units,
+          cached_units: @cached_units,
+          artifacts: @artifacts,
+          warnings: @warnings,
+          target_report: @target_report,
+          duration_ms: @duration_ms,
+          failed_units: @failed_units,
+          failures: @failures,
+          output_root: @output_root,
+          cow_staged: @cow_staged,
+          passed: @passed && sync.passed?,
+          cache_pruned_bytes: @cache_pruned_bytes,
+          godot_sync: sync
+        )
       end
     end
 
@@ -81,6 +108,7 @@ module Geode
         all_failures = [] of UnitFailure
         failed_pipelines = Set(String).new
         unit_outputs = {} of String => Array(String)
+        unit_keys = {} of String => String
         pipeline_hashes = cache.load_ledger.pipeline_hashes.dup
         total_units_executed = 0
         cooked_count = 0
@@ -108,8 +136,7 @@ module Geode
                 log_progress(progress_io, log_mutex, "  [skipped] #{pipeline.name}: #{reason}") if verbose
                 next
               end
-              provider = registry.fetch(pipeline.provider)
-              wave_units.concat(provider.discover(pipeline, ctx))
+              wave_units.concat(Planner.discover_pipeline_units(pipeline, ctx, registry))
             else
               wave_units.concat(pre_by_pipeline[pipeline.name])
             end
@@ -169,6 +196,9 @@ module Geode
                 warnings.concat(outcome.warnings)
                 all_artifacts.concat(outcome.artifacts)
                 unit_outputs[unit.id] = outcome.artifacts.map(&.path)
+                if ck = outcome.cache_key
+                  unit_keys[unit.id] = ck
+                end
                 by_pipeline[unit.pipeline.name].concat(outcome.artifacts)
               end
             end
@@ -177,20 +207,34 @@ module Geode
           wave.pipelines.each do |pipeline|
             arts = by_pipeline[pipeline.name]? || [] of Core::Artifact
             next if failed_pipelines.includes?(pipeline.name)
-            if pipeline.output.starts_with?("cache://") && !ctx.staged_output?
-              staging_dir = File.expand_path(ctx.resolve_output(pipeline.output))
-              shared_dir = shared_staging_dir?(pipeline, staging_dir, ctx)
-              active_set = arts.map { |art| File.expand_path(art.path) }.to_set
-              cache.prune_pipeline_staging(pipeline.name, staging_dir, active_set, shared_dir: shared_dir)
+            unless ctx.path_scoped?
+              if pipeline.output.starts_with?("cache://") && !ctx.staged_output?
+                staging_dir = File.expand_path(ctx.resolve_output(pipeline.output))
+                shared_dir = shared_staging_dir?(pipeline, staging_dir, ctx)
+                active_set = arts.map { |art| File.expand_path(art.path) }.to_set
+                cache.prune_pipeline_staging(pipeline.name, staging_dir, active_set, shared_dir: shared_dir)
+              end
+              pipeline_hashes[pipeline.name] = hash_pipeline_artifacts(arts)
             end
-            pipeline_hashes[pipeline.name] = hash_pipeline_artifacts(arts)
           end
         end
 
         unless ctx.staged_output?
-          cache.record_outputs(unit_outputs, pipeline_hashes)
+          recorded_hashes = ctx.path_scoped? ? nil : pipeline_hashes
+          cache.record_outputs(unit_outputs, recorded_hashes, unit_keys: unit_keys)
         end
         cache.flush_stat_cache
+
+        cache_pruned_bytes : Int64? = nil
+        if !ctx.staged_output? && !ctx.dry_run?
+          if max_cache = ctx.manifest.max_cache_size
+            limit = Core::Units.parse_bytes(max_cache)
+            if pruned = cache.prune_to_max_size(limit)
+              cache_pruned_bytes = pruned.bytes_freed if pruned.bytes_freed > 0
+            end
+          end
+        end
+
         target_report = target.post_build(ctx, all_artifacts)
         warnings.concat(target_report.diagnostics)
 
@@ -212,7 +256,8 @@ module Geode
           duration_ms: elapsed,
           output_root: ctx.staged_output? ? ctx.res_root : nil,
           cow_staged: ctx.cow_staged?,
-          passed: passed
+          passed: passed,
+          cache_pruned_bytes: cache_pruned_bytes
         )
       end
 
@@ -370,7 +415,7 @@ module Geode
                        cache.restore_if_valid(key, ctx)
                      end
           if restored
-            return Core::CookOutcome.new(unit_id: unit.id, artifacts: restored, cached: true)
+            return Core::CookOutcome.new(unit_id: unit.id, artifacts: restored, cached: true, cache_key: key)
           end
         end
 
@@ -411,12 +456,23 @@ module Geode
         end
 
         cache.store(key, unit.id, outcome.artifacts)
+        active_key = key
         input_set = unit.inputs.map { |inp| File.expand_path(inp) }.to_set
         if outcome.artifacts.any? { |art| input_set.includes?(File.expand_path(art.path)) }
           post_key = cache.compute_key(unit, provider, ctx, upstream_hashes)
-          cache.store(post_key, unit.id, outcome.artifacts) if post_key != key
+          if post_key != key
+            cache.store(post_key, unit.id, outcome.artifacts)
+            active_key = post_key
+          end
         end
-        outcome
+        Core::CookOutcome.new(
+          unit_id: outcome.unit_id,
+          artifacts: outcome.artifacts,
+          warnings: outcome.warnings,
+          cached: outcome.cached?,
+          duration_ms: outcome.duration_ms,
+          cache_key: active_key
+        )
       end
 
       private def self.shared_staging_dir?(

@@ -49,12 +49,13 @@ module Geode
 
       def discover(pipeline : Manifest::PipelineEntry, ctx : Core::BuildContext) : Array(Core::WorkUnit)
         source_path = ctx.resolve_pipeline_source(pipeline)
-        files = Helpers.collect_matching_files(source_path, DEFAULT_GLOBS, pipeline.match, pipeline.exclude)
+        files = Helpers.collect_matching_files(source_path, DEFAULT_GLOBS, pipeline.match, pipeline.exclude, path_filter: ctx.path_filter)
         out_base = ctx.resolve_output(pipeline.output)
-        out_fmt = Luster::Format.parse(pipeline.option_string("format") || "ktx2")
 
         files.map do |input_path|
           rel_path = File.file?(source_path) ? File.basename(input_path) : Helpers.relative_posix(input_path, source_path)
+          unit_pipeline = pipeline.resolve_overrides_for(rel_path)
+          out_fmt = Luster::Format.parse(unit_pipeline.option_string("format") || "ktx2")
           rel_dir = File.dirname(rel_path)
           unit_out_dir = rel_dir == "." ? out_base : File.join(out_base, rel_dir)
           stem = File.basename(input_path, File.extname(input_path))
@@ -62,12 +63,12 @@ module Geode
 
           Core::WorkUnit.new(
             id: "#{pipeline.name}:#{rel_path}",
-            pipeline: pipeline,
+            pipeline: unit_pipeline,
             provider_name: name,
             inputs: [input_path],
             output_dir: File.expand_path(unit_out_dir),
             expected_outputs: [out_path],
-            depends_on_pipelines: pipeline.depends_on.dup,
+            depends_on_pipelines: unit_pipeline.depends_on.dup,
             meta: {"output_path" => out_path, "rel_path" => rel_path}
           )
         end

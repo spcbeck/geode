@@ -120,7 +120,13 @@ module Geode
           apply_vars_to_pipeline!(merged, vars)
         end
 
-        {"provider", "source", "output"}.each do |req_field|
+        provider_val = merged[YAML::Any.new("provider")]?
+        if provider_val.nil? || provider_val.raw.nil? || (provider_val.as_s? && provider_val.as_s.empty?)
+          raise ConfigError.new("Pipeline '#{pipeline_label}' is missing required field 'provider' after template resolution")
+        end
+
+        required_fields = provider_val.as_s? == "cmd" ? {"provider"} : {"provider", "source", "output"}
+        required_fields.each do |req_field|
           val = merged[YAML::Any.new(req_field)]?
           if val.nil? || val.raw.nil? || (val.as_s? && val.as_s.empty?)
             raise ConfigError.new("Pipeline '#{pipeline_label}' is missing required field '#{req_field}' after template resolution")
@@ -159,6 +165,10 @@ module Geode
             else
               result[k_any] = v_any
             end
+          when "overrides"
+            base_arr = result[k_any]?.try(&.as_a?) || [] of YAML::Any
+            ov_arr = v_any.as_a? || [] of YAML::Any
+            result[k_any] = YAML::Any.new(base_arr + ov_arr)
           else
             result[k_any] = v_any
           end
@@ -222,7 +232,7 @@ module Geode
         merged : Hash(YAML::Any, YAML::Any),
         vars : Hash(String, String),
       ) : Nil
-        {"source", "output", "tags", "groups", "match", "exclude", "depends_on", "pre_hooks", "post_hooks", "options", "budgets"}.each do |field|
+        {"source", "output", "command", "inputs", "outputs", "tags", "groups", "match", "exclude", "depends_on", "pre_hooks", "post_hooks", "options", "budgets", "overrides"}.each do |field|
           k_any = YAML::Any.new(field)
           if val = merged[k_any]?
             merged[k_any] = substitute_yaml_any(val, vars)

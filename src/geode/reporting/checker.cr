@@ -73,10 +73,13 @@ module Geode
         check_shader_duplicates(plan, ctx, diagnostics)
         check_shader_godot_compile(plan, ctx, diagnostics)
 
-        snapshot = Inspector.run(plan, ctx, registry)
+        record_pipelines = {} of String => Manifest::PipelineEntry
+        snapshot = Inspector.run(plan, ctx, registry, unit_pipelines_out: record_pipelines)
         dup_img_groups = 0
         dup_mesh_groups = 0
         dup_audio_groups = 0
+
+        check_per_asset_budgets(ctx.manifest.budgets, snapshot, record_pipelines, ctx, diagnostics)
 
         if budgets = ctx.manifest.budgets
           if max_vram_spec = budgets.max_total_vram
@@ -167,18 +170,29 @@ module Geode
             check_tag_budgets(by_tag, plan, snapshot, ctx, diagnostics)
           end
 
+          if groups = budgets.groups
+            check_group_budgets(groups, plan, snapshot, ctx, diagnostics)
+          end
+
           if budgets.forbid_duplicates == true
             dup_img_groups, dup_mesh_groups, dup_audio_groups = check_duplicates(plan, snapshot, ctx, min_dup_bytes, diagnostics)
           end
 
           if budgets.forbid_unused_assets == true && target.is_a?(Targets::Godot4)
-            scoped = target.scoped_paths_for_selected_pipelines(ctx)
-            unused_report = UnusedAuditor.run(ctx, scoped_paths: scoped, prune: false, dry_run: true, strict: true)
-            diagnostics.concat(unused_report.diagnostics)
+            scoped = ctx.path_scoped? ? target.scoped_paths_for_plan(plan, ctx) : target.scoped_paths_for_selected_pipelines(ctx)
+            unless scoped && scoped.empty?
+              unused_report = UnusedAuditor.run(ctx, scoped_paths: scoped, prune: false, dry_run: true, strict: true)
+              diagnostics.concat(unused_report.diagnostics)
+            end
           end
         end
 
-        diagnostics.concat(target.audit(ctx, ctx.strict?))
+        target_diags = if ctx.path_scoped? && target.is_a?(Targets::Godot4)
+                         target.audit_for_plan(plan, ctx, ctx.strict?)
+                       else
+                         target.audit(ctx, ctx.strict?)
+                       end
+        diagnostics.concat(target_diags)
         diagnostics = deduplicate_diagnostics(diagnostics)
 
         error_count = diagnostics.count(&.error?)
@@ -208,6 +222,74 @@ module Geode
         )
       end
 
+      private def self.check_per_asset_budgets(
+        budgets : Manifest::ProjectBudgets?,
+        snapshot : InventorySnapshot,
+        record_pipelines : Hash(String, Manifest::PipelineEntry),
+        ctx : Core::BuildContext,
+        diagnostics : Array(Core::Diagnostic),
+      ) : Nil
+        global_vram = budgets.try(&.max_asset_vram).try { |v| Core::Units.parse_bytes(v) }
+        global_disk = budgets.try(&.max_asset_disk).try { |v| Core::Units.parse_bytes(v) }
+        global_audio_ram = budgets.try(&.max_asset_audio_ram).try { |v| Core::Units.parse_bytes(v) }
+        global_pck = budgets.try(&.max_asset_pck).try { |v| Core::Units.parse_bytes(v) }
+
+        snapshot.assets.each do |rec|
+          unit_pipe = record_pipelines[File.expand_path(rec.path)]?
+
+          vram_lim = unit_pipe.try(&.budget_string("max_asset_vram")).try { |v| Core::Units.parse_bytes(v) } || global_vram
+          if vram_lim && rec.vram_bytes > vram_lim
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: "geode.budget",
+              pipeline: rec.pipeline,
+              path: rec.path,
+              rule: "budget.max_asset_vram",
+              message: "Asset #{rec.logical_path} #{snapshot.vram_format.upcase} VRAM (#{Formatters.format_bytes(rec.vram_bytes)}) exceeds per-asset budget #{Formatters.format_bytes(vram_lim)}"
+            )
+          end
+
+          disk_lim = unit_pipe.try(&.budget_string("max_asset_disk")).try { |v| Core::Units.parse_bytes(v) } || global_disk
+          if disk_lim && rec.disk_bytes > disk_lim
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: "geode.budget",
+              pipeline: rec.pipeline,
+              path: rec.path,
+              rule: "budget.max_asset_disk",
+              message: "Asset #{rec.logical_path} disk size (#{Formatters.format_bytes(rec.disk_bytes)}) exceeds per-asset budget #{Formatters.format_bytes(disk_lim)}"
+            )
+          end
+
+          if audio_ram = rec.audio_ram_bytes
+            audio_lim = unit_pipe.try(&.budget_string("max_asset_audio_ram")).try { |v| Core::Units.parse_bytes(v) } || global_audio_ram
+            if audio_lim && audio_ram > audio_lim
+              diagnostics << Core::Diagnostic.new(
+                severity: Core::Severity::Error,
+                provider: "geode.budget",
+                pipeline: rec.pipeline,
+                path: rec.path,
+                rule: "budget.max_asset_audio_ram",
+                message: "Asset #{rec.logical_path} audio PCM RAM (#{Formatters.format_bytes(audio_ram)}) exceeds per-asset budget #{Formatters.format_bytes(audio_lim)}"
+              )
+            end
+          end
+
+          pck_lim = unit_pipe.try(&.budget_string("max_asset_pck")).try { |v| Core::Units.parse_bytes(v) } || global_pck
+          pck_bytes = rec.pck_estimate_bytes || rec.disk_bytes
+          if pck_lim && pck_bytes > pck_lim
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: "geode.budget",
+              pipeline: rec.pipeline,
+              path: rec.path,
+              rule: "budget.max_asset_pck",
+              message: "Asset #{rec.logical_path} estimated .pck size (#{Formatters.format_bytes(pck_bytes)}) exceeds per-asset budget #{Formatters.format_bytes(pck_lim)}"
+            )
+          end
+        end
+      end
+
       private def self.check_tag_budgets(
         by_tag : Hash(String, Manifest::TagBudget),
         plan : Engine::BuildPlan,
@@ -231,94 +313,228 @@ module Geode
 
           tb = by_tag[tag]
           tag_records = snapshot.assets.select { |rec| pipe_set.includes?(rec.pipeline) }
-          tag_vram = tag_records.sum(&.vram_bytes)
-          tag_disk = tag_records.sum(&.disk_bytes)
-          tag_pck = tag_records.sum { |rec| rec.pck_estimate_bytes || rec.disk_bytes }
-          tag_audio_ram = tag_records.sum { |rec| rec.audio_ram_bytes || 0_i64 }
-          tag_audio_dur = tag_records.sum { |rec| rec.duration_sec || 0.0 }
+          if match_globs = tb.match
+            tag_records = tag_records.select { |rec| record_matches_globs?(rec, match_globs, ctx) }
+          end
+          next if tag_records.empty?
 
-          if spec = tb.max_total_vram
-            limit = Core::Units.parse_bytes(spec)
-            if tag_vram > limit
-              diagnostics << Core::Diagnostic.new(
-                severity: Core::Severity::Error,
-                provider: "geode.budget",
-                pipeline: "tag:#{tag}",
-                path: ctx.res_root,
-                rule: "budget.tag.max_total_vram",
-                message: "Tag '#{tag}' #{snapshot.vram_format.upcase} VRAM (#{Formatters.format_bytes(tag_vram)}) exceeds budget #{Formatters.format_bytes(limit)}"
-              )
+          evaluate_scoped_budget("tag", "tag:#{tag}", "Tag '#{tag}'", tb, tag_records, snapshot.vram_format, ctx, diagnostics)
+        end
+      end
+
+      private def self.check_group_budgets(
+        groups : Hash(String, Manifest::TagBudget),
+        plan : Engine::BuildPlan,
+        snapshot : InventorySnapshot,
+        ctx : Core::BuildContext,
+        diagnostics : Array(Core::Diagnostic),
+      ) : Nil
+        pipelines_by_tag = Hash(String, Set(String)).new { |hash, key| hash[key] = Set(String).new }
+        plan.waves.each do |wave|
+          wave.pipelines.each do |pipeline|
+            next if pipeline.staging?
+            pipeline.all_tags.each do |tag|
+              pipelines_by_tag[tag] << pipeline.name
             end
           end
+        end
 
-          if spec = tb.max_total_disk
-            limit = Core::Units.parse_bytes(spec)
-            if tag_disk > limit
-              diagnostics << Core::Diagnostic.new(
-                severity: Core::Severity::Error,
-                provider: "geode.budget",
-                pipeline: "tag:#{tag}",
-                path: ctx.res_root,
-                rule: "budget.tag.max_total_disk",
-                message: "Tag '#{tag}' disk size (#{Formatters.format_bytes(tag_disk)}) exceeds budget #{Formatters.format_bytes(limit)}"
-              )
+        groups.keys.sort!.each do |group_name|
+          gb = groups[group_name]
+          allowed_pipes : Set(String)? = nil
+          if gb.pipelines || gb.tags
+            pset = Set(String).new
+            gb.pipelines.try(&.each { |name| pset << name })
+            gb.tags.try do |tag_list|
+              tag_list.each do |tag|
+                pipelines_by_tag[tag]?.try(&.each { |name| pset << name })
+              end
             end
+            allowed_pipes = pset
+          elsif gb.match.nil?
+            allowed_pipes = pipelines_by_tag[group_name]? || Set(String).new
           end
 
-          if spec = tb.max_pck_estimate
-            limit = Core::Units.parse_bytes(spec)
-            if tag_pck > limit
-              diagnostics << Core::Diagnostic.new(
-                severity: Core::Severity::Error,
-                provider: "geode.budget",
-                pipeline: "tag:#{tag}",
-                path: ctx.res_root,
-                rule: "budget.tag.max_pck_estimate",
-                message: "Tag '#{tag}' estimated .pck payload (#{Formatters.format_bytes(tag_pck)}) exceeds budget #{Formatters.format_bytes(limit)}"
-              )
+          group_records = snapshot.assets.select do |rec|
+            pipe_ok = allowed_pipes ? allowed_pipes.includes?(rec.pipeline) : true
+            next false unless pipe_ok
+            if match_globs = gb.match
+              record_matches_globs?(rec, match_globs, ctx)
+            else
+              true
             end
           end
+          next if group_records.empty?
 
-          if spec = tb.max_bundle_bytes
-            limit = Core::Units.parse_bytes(spec)
-            if tag_pck > limit
-              diagnostics << Core::Diagnostic.new(
-                severity: Core::Severity::Error,
-                provider: "geode.budget",
-                pipeline: "tag:#{tag}",
-                path: ctx.res_root,
-                rule: "budget.tag.max_bundle_bytes",
-                message: "Tag '#{tag}' estimated bundle/.pck payload (#{Formatters.format_bytes(tag_pck)}) exceeds budget #{Formatters.format_bytes(limit)}"
-              )
-            end
+          evaluate_scoped_budget("group", "group:#{group_name}", "Budget group '#{group_name}'", gb, group_records, snapshot.vram_format, ctx, diagnostics)
+        end
+      end
+
+      private def self.record_matches_globs?(
+        rec : Core::AssetRecord,
+        globs : Array(String),
+        ctx : Core::BuildContext,
+      ) : Bool
+        lpath = rec.logical_path
+        rel_res = Providers::Helpers.relative_posix(rec.path, ctx.res_root)
+        stripped = lpath.starts_with?("res://") ? lpath.lchop("res://") : lpath
+        candidates = [lpath, stripped, rel_res].reject(&.empty?).uniq!
+        globs.any? do |pat|
+          candidates.any? { |cand| Core::Units.glob_match?(pat, cand) }
+        end
+      end
+
+      private def self.evaluate_scoped_budget(
+        scope_kind : String,
+        pipeline_label : String,
+        human_label : String,
+        tb : Manifest::TagBudget,
+        records : Array(Core::AssetRecord),
+        vram_format : String,
+        ctx : Core::BuildContext,
+        diagnostics : Array(Core::Diagnostic),
+      ) : Nil
+        total_vram = records.sum(&.vram_bytes)
+        total_disk = records.sum(&.disk_bytes)
+        total_pck = records.sum { |rec| rec.pck_estimate_bytes || rec.disk_bytes }
+        total_audio_ram = records.sum { |rec| rec.audio_ram_bytes || 0_i64 }
+        total_audio_dur = records.sum { |rec| rec.duration_sec || 0.0 }
+
+        if spec = tb.max_total_vram
+          limit = Core::Units.parse_bytes(spec)
+          if total_vram > limit
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: "geode.budget",
+              pipeline: pipeline_label,
+              path: ctx.res_root,
+              rule: "budget.#{scope_kind}.max_total_vram",
+              message: "#{human_label} #{vram_format.upcase} VRAM (#{Formatters.format_bytes(total_vram)}) exceeds budget #{Formatters.format_bytes(limit)}"
+            )
+          end
+        end
+
+        if spec = tb.max_total_disk
+          limit = Core::Units.parse_bytes(spec)
+          if total_disk > limit
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: "geode.budget",
+              pipeline: pipeline_label,
+              path: ctx.res_root,
+              rule: "budget.#{scope_kind}.max_total_disk",
+              message: "#{human_label} disk size (#{Formatters.format_bytes(total_disk)}) exceeds budget #{Formatters.format_bytes(limit)}"
+            )
+          end
+        end
+
+        if spec = tb.max_pck_estimate
+          limit = Core::Units.parse_bytes(spec)
+          if total_pck > limit
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: "geode.budget",
+              pipeline: pipeline_label,
+              path: ctx.res_root,
+              rule: "budget.#{scope_kind}.max_pck_estimate",
+              message: "#{human_label} estimated .pck payload (#{Formatters.format_bytes(total_pck)}) exceeds budget #{Formatters.format_bytes(limit)}"
+            )
+          end
+        end
+
+        if spec = tb.max_bundle_bytes
+          limit = Core::Units.parse_bytes(spec)
+          if total_pck > limit
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: "geode.budget",
+              pipeline: pipeline_label,
+              path: ctx.res_root,
+              rule: "budget.#{scope_kind}.max_bundle_bytes",
+              message: "#{human_label} estimated bundle/.pck payload (#{Formatters.format_bytes(total_pck)}) exceeds budget #{Formatters.format_bytes(limit)}"
+            )
+          end
+        end
+
+        if spec = tb.max_total_audio_ram
+          limit = Core::Units.parse_bytes(spec)
+          if total_audio_ram > limit
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: "geode.budget",
+              pipeline: pipeline_label,
+              path: ctx.res_root,
+              rule: "budget.#{scope_kind}.max_total_audio_ram",
+              message: "#{human_label} audio PCM RAM (#{Formatters.format_bytes(total_audio_ram)}) exceeds budget #{Formatters.format_bytes(limit)}"
+            )
+          end
+        end
+
+        if spec = tb.max_total_audio_duration
+          limit = spec.to_f64
+          if total_audio_dur > limit
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: "geode.budget",
+              pipeline: pipeline_label,
+              path: ctx.res_root,
+              rule: "budget.#{scope_kind}.max_total_audio_duration",
+              message: "#{human_label} audio duration (#{total_audio_dur.round(2)}s) exceeds budget #{limit.round(2)}s"
+            )
+          end
+        end
+
+        asset_vram_lim = tb.max_asset_vram.try { |v| Core::Units.parse_bytes(v) }
+        asset_disk_lim = tb.max_asset_disk.try { |v| Core::Units.parse_bytes(v) }
+        asset_audio_lim = tb.max_asset_audio_ram.try { |v| Core::Units.parse_bytes(v) }
+        asset_pck_lim = tb.max_asset_pck.try { |v| Core::Units.parse_bytes(v) }
+
+        return unless asset_vram_lim || asset_disk_lim || asset_audio_lim || asset_pck_lim
+
+        records.each do |rec|
+          if asset_vram_lim && rec.vram_bytes > asset_vram_lim
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: "geode.budget",
+              pipeline: pipeline_label,
+              path: rec.path,
+              rule: "budget.#{scope_kind}.max_asset_vram",
+              message: "#{human_label} asset #{rec.logical_path} #{vram_format.upcase} VRAM (#{Formatters.format_bytes(rec.vram_bytes)}) exceeds per-asset budget #{Formatters.format_bytes(asset_vram_lim)}"
+            )
           end
 
-          if spec = tb.max_total_audio_ram
-            limit = Core::Units.parse_bytes(spec)
-            if tag_audio_ram > limit
-              diagnostics << Core::Diagnostic.new(
-                severity: Core::Severity::Error,
-                provider: "geode.budget",
-                pipeline: "tag:#{tag}",
-                path: ctx.res_root,
-                rule: "budget.tag.max_total_audio_ram",
-                message: "Tag '#{tag}' audio PCM RAM (#{Formatters.format_bytes(tag_audio_ram)}) exceeds budget #{Formatters.format_bytes(limit)}"
-              )
-            end
+          if asset_disk_lim && rec.disk_bytes > asset_disk_lim
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: "geode.budget",
+              pipeline: pipeline_label,
+              path: rec.path,
+              rule: "budget.#{scope_kind}.max_asset_disk",
+              message: "#{human_label} asset #{rec.logical_path} disk size (#{Formatters.format_bytes(rec.disk_bytes)}) exceeds per-asset budget #{Formatters.format_bytes(asset_disk_lim)}"
+            )
           end
 
-          if spec = tb.max_total_audio_duration
-            limit = spec.to_f64
-            if tag_audio_dur > limit
-              diagnostics << Core::Diagnostic.new(
-                severity: Core::Severity::Error,
-                provider: "geode.budget",
-                pipeline: "tag:#{tag}",
-                path: ctx.res_root,
-                rule: "budget.tag.max_total_audio_duration",
-                message: "Tag '#{tag}' audio duration (#{tag_audio_dur.round(2)}s) exceeds budget #{limit.round(2)}s"
-              )
-            end
+          if asset_audio_lim && (audio_ram = rec.audio_ram_bytes) && audio_ram > asset_audio_lim
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: "geode.budget",
+              pipeline: pipeline_label,
+              path: rec.path,
+              rule: "budget.#{scope_kind}.max_asset_audio_ram",
+              message: "#{human_label} asset #{rec.logical_path} audio PCM RAM (#{Formatters.format_bytes(audio_ram)}) exceeds per-asset budget #{Formatters.format_bytes(asset_audio_lim)}"
+            )
+          end
+
+          pck_bytes = rec.pck_estimate_bytes || rec.disk_bytes
+          if asset_pck_lim && pck_bytes > asset_pck_lim
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: "geode.budget",
+              pipeline: pipeline_label,
+              path: rec.path,
+              rule: "budget.#{scope_kind}.max_asset_pck",
+              message: "#{human_label} asset #{rec.logical_path} estimated .pck size (#{Formatters.format_bytes(pck_bytes)}) exceeds per-asset budget #{Formatters.format_bytes(asset_pck_lim)}"
+            )
           end
         end
       end

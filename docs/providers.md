@@ -272,10 +272,36 @@ pipelines:
 * **Auto-inspection & native budgets:** When `category` is `sprite`/`texture`/`atlas` (or output extension is `.png`/`.webp`/`.jpg`/`.tga`), `exec` automatically inspects via `Strata.inspect_file` (`width`, `height`, `vram_bytes`) and enforces `strata.sprite` `budgets:`. When `category` is `audio` (or output extension is `.wav`/`.ogg`/`.flac`/`.aiff`/`.mp3`/`.m4a`), `exec` automatically inspects via `Chime.inspect_file` (`audio_ram_bytes`, `duration_sec`) and enforces `chime.audio` `budgets:`. Both run alongside `options.check_cmd`.
 
 ### `options`
-`output_ext`, `cook_cmd`, `check_cmd`, `category`
+`output_ext`, `cook_cmd` (or `command`), `check_cmd`, `category`
 
 ### `budgets`
 Supports all `strata.sprite` budgets (for sprite/image outputs) and all `chime.audio` budgets (for audio outputs).
+
+---
+
+## 7b. `cmd` (Declarative Custom Command Provider)
+
+Run arbitrary procedural generators, skybox converters, or binary builders as first-class DAG nodes with `.geode-cache/` content-hashed caching:
+
+```yaml
+- name: procedural_skybox
+  provider: cmd
+  depends_on: [sky_lut]
+  options:
+    command: "tools/gen_sky {inputs} -o {output}"
+    inputs: ["raw/sky/*.json", "res://assets/luts/sky.png"]
+    outputs: ["res://assets/sky/generated_sky.ktx2"]
+    cwd: "."
+    env:
+      SKY_QUALITY: "high"
+```
+
+* **Execution modes:** Aggregate (default, single unit hashing all matched `inputs` and producing `outputs` / `output_globs`) or per-file (`per_file: true`, scanning `source:` like `exec`).
+* **Template variables:** `{input}`, `{inputs}`, `{output}`, `{outputs}`, `{output_dir}`, `{source_dir}`, `{source_root}`, `{res_root}`, `{base_dir}`, `{cache_dir}`, `{profile}`, `{pipeline}`, `{stem}`, `{ext}`.
+* **Telemetry & checks:** Auto-inspects `.glb`/`.gltf`, raster images, and audio outputs for `geode inspect`, `geode diff`, and per-asset/group budgets, and supports `options.check_cmd` with the same JSON/exit-code contract as `exec`.
+
+### `options`
+`command`, `cook_cmd`, `inputs`, `outputs`, `cwd`, `env`, `check_cmd`, `category`, `output_ext`, `per_file` (top-level `command`, `inputs`, and `outputs` on the pipeline entry are also accepted).
 
 ---
 

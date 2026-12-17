@@ -13,14 +13,15 @@ module Geode
 
       COMMANDS = [
         CommandSpec.new("init", "Scaffold a starter geode.yml", ["--source-root", "--res-root", "--target", "--force", "--json", "--help"]),
-        CommandSpec.new("build", "Plan and cook pipelines", ["--profile", "--only", "--tag", "--group", "--include-deps", "--output-root", "--cow", "--force", "--dry-run", "--keep-going", "--strict", "--verbose", "-q", "--quiet", "-j", "--jobs", "--json", "--help"]),
-        CommandSpec.new("check", "Validate asset and target budgets", ["--profile", "--only", "--tag", "--group", "--include-deps", "--output-root", "--strict", "-j", "--jobs", "--json", "--help"]),
-        CommandSpec.new("inspect", "Summarize cooked asset metrics", ["--profile", "--only", "--tag", "--group", "--include-deps", "--output-root", "--snapshot", "-j", "--jobs", "--json", "--help"]),
-        CommandSpec.new("diff", "Compare cooked metrics against a snapshot or git ref", ["--profile", "--only", "--tag", "--group", "--include-deps", "--output-root", "--git-ref", "--snapshot-path", "--max-vram-delta", "--max-disk-delta", "--max-triangles-delta", "--max-draw-calls-delta", "--max-audio-ram-delta", "--fail-on-added", "-j", "--jobs", "--json", "--help"]),
+        CommandSpec.new("build", "Plan and cook pipelines", ["--profile", "--only", "--tag", "--group", "--include-deps", "-f", "--filter", "--output-root", "--cow", "--force", "--dry-run", "--keep-going", "--strict", "--sync-godot", "--godot-bin", "--no-seed-imports", "--verbose", "-q", "--quiet", "-j", "--jobs", "--json", "--help"]),
+        CommandSpec.new("sync", "One-shot Godot build, headless import, and check", ["--profile", "--only", "--tag", "--group", "--include-deps", "-f", "--filter", "--output-root", "--godot-bin", "--no-build", "--no-check", "--no-seed-imports", "--prune-orphans", "--force", "--keep-going", "--strict", "--dry-run", "--verbose", "-q", "--quiet", "-j", "--jobs", "--json", "--help"]),
+        CommandSpec.new("check", "Validate asset and target budgets", ["--profile", "--only", "--tag", "--group", "--include-deps", "-f", "--filter", "--output-root", "--strict", "-j", "--jobs", "--json", "--help"]),
+        CommandSpec.new("inspect", "Summarize cooked asset metrics", ["--profile", "--only", "--tag", "--group", "--include-deps", "-f", "--filter", "--output-root", "--snapshot", "-j", "--jobs", "--json", "--help"]),
+        CommandSpec.new("diff", "Compare cooked metrics against a snapshot or git ref", ["--profile", "--only", "--tag", "--group", "--include-deps", "-f", "--filter", "--output-root", "--git-ref", "--snapshot-path", "--max-vram-delta", "--max-disk-delta", "--max-triangles-delta", "--max-draw-calls-delta", "--max-audio-ram-delta", "--fail-on-added", "--visual", "--baseline-dir", "--heatmap-dir", "--montage", "--min-ssim", "--min-fg-ssim", "--max-changed-percent", "--max-fg-changed-percent", "--max-mae", "--pixel-threshold", "--gain", "-j", "--jobs", "--json", "--help"]),
         CommandSpec.new("watch", "Watch source_root and geode.yml for changes", ["--profile", "--only", "--tag", "--group", "--include-deps", "--debounce-ms", "--settle-ms", "--max-cycles", "--no-initial-build", "--keep-going", "--clean-stale", "--verbose", "-q", "--quiet", "-j", "--jobs", "--json", "--help"]),
         CommandSpec.new("imports", "Enforce, check, or prune Godot 4 .import files", ["--profile", "--only", "--tag", "--group", "--include-deps", "--output-root", "--check", "--dry-run", "--prune-orphans", "--strict", "--fail-unknown", "--sync-glb-textures", "--no-sync-glb-textures", "-j", "--jobs", "--json", "--help"]),
         CommandSpec.new("audit-unused", "Audit or prune unreferenced extracted GLB textures", ["--profile", "--only", "--tag", "--group", "--include-deps", "--output-root", "--prune", "--dry-run", "--strict", "-j", "--jobs", "--json", "--help"]),
-        CommandSpec.new("clean", "Clear .geode-cache/, staging dirs, or stale outputs", ["--profile", "--cache", "--stale", "--staging", "--all", "--output-root", "--dry-run", "--json", "--help"]),
+        CommandSpec.new("clean", "Clear or garbage-collect .geode-cache/, staging dirs, or stale outputs", ["--profile", "--cache", "--gc", "--max-age", "--max-size", "--stale", "--staging", "--all", "--output-root", "--dry-run", "--json", "--help"]),
         CommandSpec.new("doctor", "Verify runtime, companion shards, tools, and manifest", ["--profile", "--strict", "--json", "--help"]),
         CommandSpec.new("completions", "Generate shell completions (bash, zsh, fish)", ["--help"]),
       ]
@@ -114,9 +115,9 @@ module Geode
         subcmd_cases = COMMANDS.map do |spec|
           opts = spec.flags.map do |flag|
             case flag
-            when "-m", "--manifest", "--snapshot", "--snapshot-path"
+            when "-m", "--manifest", "--snapshot", "--snapshot-path", "--montage"
               "'#{flag}[path]:file:_files'"
-            when "--source-root", "--res-root", "--output-root"
+            when "--source-root", "--res-root", "--output-root", "--baseline-dir", "--heatmap-dir"
               "'#{flag}[directory]:dir:_directories'"
             when "--target"
               "'#{flag}[target name]:target:(#{TARGETS.join(" ")})'"
@@ -184,9 +185,9 @@ module Geode
               extra = case flag
                       when "--target"
                         " -x -a '#{TARGETS.join(" ")}'"
-                      when "--source-root", "--res-root", "--output-root", "--snapshot", "--snapshot-path"
+                      when "--source-root", "--res-root", "--output-root", "--snapshot", "--snapshot-path", "--baseline-dir", "--heatmap-dir", "--montage"
                         " -r"
-                      when "--profile", "--only", "--tag", "--group", "--jobs", "--debounce-ms", "--settle-ms", "--max-cycles", "--git-ref", "--max-vram-delta", "--max-disk-delta", "--max-triangles-delta", "--max-draw-calls-delta", "--max-audio-ram-delta"
+                      when "--profile", "--only", "--tag", "--group", "--jobs", "--debounce-ms", "--settle-ms", "--max-cycles", "--git-ref", "--max-vram-delta", "--max-disk-delta", "--max-triangles-delta", "--max-draw-calls-delta", "--max-audio-ram-delta", "--min-ssim", "--min-fg-ssim", "--max-changed-percent", "--max-fg-changed-percent", "--max-mae", "--pixel-threshold", "--gain"
                         " -r"
                       else
                         ""

@@ -10,8 +10,10 @@ module Geode
         plan : Engine::BuildPlan,
         ctx : Core::BuildContext,
         registry : Providers::Registry,
+        unit_pipelines_out : Hash(String, Manifest::PipelineEntry)? = nil,
       ) : InventorySnapshot
         by_path = {} of String => Core::AssetRecord
+        pipe_by_path = {} of String => Manifest::PipelineEntry
 
         is_web = ctx.manifest.target == "web"
         is_godot4 = ctx.manifest.target == "godot4"
@@ -23,18 +25,24 @@ module Geode
           provider = registry.fetch(unit.provider_name)
           unit_recs = provider.inspect(unit, ctx)
           if is_web
-            unit_recs.map do |rec|
+            unit_recs = unit_recs.map do |rec|
               File.file?(rec.path) ? rec.with_gzip_bytes(Providers::Helpers.gzip_file_size(rec.path)) : rec
             end
-          else
-            unit_recs
+          end
+          {unit.pipeline, unit_recs}
+        end
+
+        per_unit_records.each do |(unit_pipe, unit_records)|
+          unit_records.each do |record|
+            unless by_path.has_key?(record.path)
+              by_path[record.path] = record
+              pipe_by_path[File.expand_path(record.path)] = unit_pipe
+            end
           end
         end
 
-        per_unit_records.each do |unit_records|
-          unit_records.each do |record|
-            by_path[record.path] ||= record
-          end
+        if out_map = unit_pipelines_out
+          pipe_by_path.each { |k, v| out_map[k] = v }
         end
 
         raw_records = by_path.values.sort_by!(&.logical_path)

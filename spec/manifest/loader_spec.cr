@@ -267,6 +267,7 @@ describe Geode::Manifest::Loader do
       "prism.ibl"         => {"prismIblOptions", "prismIblBudgets"},
       "prism.shader"      => {"prismShaderOptions", "prismShaderBudgets"},
       "exec"              => {"execOptions", "execBudgets"},
+      "cmd"               => {"cmdOptions", "execBudgets"},
     }
 
     registry = Geode.default_registry

@@ -13,6 +13,7 @@ This guide documents the structure, templating, profile overrides, hooks, budget
 | `source_root` | `string` | `"."` | Root directory for raw source assets. |
 | `res_root` | `string` | `"."` | Output root directory (`res://` for Godot 4, `dist/` for Web). |
 | `cache_dir` | `string` | `".geode-cache"` | Content-addressed cache, ledger, and `cache://` staging root. |
+| `max_cache_size` | `byteSize \| null` | `null` | Optional `.geode-cache/` size cap pruned via post-build LRU GC. |
 | `snapshot_path` | `string \| null` | `null` | Default inventory snapshot JSON path used by `geode diff`. |
 | `imports` | `object` | — | Legacy `luster`, `chime`, and `facet` config imports. |
 | `templates` | `object` | `{}` | Reusable pipeline templates referenced via `extends:`. |
@@ -58,7 +59,7 @@ pipelines:
 
 Resolution rules (`Manifest::TemplateResolver`):
 
-* **Placeholder syntax:** Both `{var}` and `${var}` are expanded recursively across `source`, `output`, `tags`, `groups`, `match`, `exclude`, `depends_on`, `pre_hooks`, `post_hooks`, `options`, and `budgets`.
+* **Placeholder syntax:** Both `{var}` and `${var}` are expanded recursively across `source`, `output`, `command`, `inputs`, `outputs`, `tags`, `groups`, `match`, `exclude`, `depends_on`, `pre_hooks`, `post_hooks`, `options`, `budgets`, and `overrides`.
 * **Automatic `{name}` variable:** Every pipeline automatically binds `{name}` to its own `name` field unless overridden in `vars:`.
 * **Template inheritance:** Templates may `extends:` other templates (inheritance cycles raise a configuration error).
 * **Merge behavior:** `options`, `budgets`, and `vars` deep-merge; `tags` and `groups` concatenate with duplicates removed; scalar fields (`provider`, `source`, `output`, `match`, `exclude`, `depends_on`, `staging`, `max_jobs`, `pre_hooks`, `post_hooks`) override; setting any non-tag field to `null` deletes the inherited value.
@@ -69,9 +70,29 @@ Resolution rules (`Manifest::TemplateResolver`):
 
 Each entry in `pipelines:` supports:
 
-* **Required fields** (either directly or resolved from a template): `name`, `provider`, `source`, `output`.
+* **Required fields** (either directly or resolved from a template): `name`, `provider`, plus `source` and `output` (optional for `provider: cmd` when `options.inputs` / `options.outputs` or top-level `inputs` / `outputs` are given).
 * **Selection & DAG fields:** `match`, `exclude`, `depends_on`, `staging` (`true` or `output: cache://...`), `max_jobs` (per-pipeline concurrency cap).
-* **Tags & groups:** `tags` and `groups` (alias merged into `all_tags`). Filter any scoped CLI command (`build`, `check`, `inspect`, `diff`, `imports`, `audit-unused`) with `--tag NAME`, `--group NAME`, `--only NAME`, and `--include-deps`.
+* **Tags & groups:** `tags` and `groups` (alias merged into `all_tags`). Filter any scoped CLI command (`build`, `sync`, `check`, `inspect`, `diff`, `imports`, `audit-unused`) with `--tag NAME`, `--group NAME`, `--only NAME`, `--include-deps`, positional `[paths...]`, or `-f/--filter PATTERN`.
+* **Per-asset overrides (`overrides:`):** Override `options` and/or `budgets` selectively for matching files inside a pipeline without splitting it into multiple pipelines:
+
+```yaml
+- name: textures
+  provider: luster.pbr
+  source: raw/textures
+  output: assets/textures
+  options:
+    max_size: 1024
+  overrides:
+    - match: "**/atlas_*"
+      options:
+        max_size: 2048
+    - match: ["hero_*", "boss_*"]
+      exclude: ["*_lod*"]
+      budgets:
+        max_asset_vram: "8MB"
+```
+
+Overrides are applied in order on top of pipeline/profile defaults (setting a key to `null` removes it) and feed directly into per-asset cache fingerprints and `geode check`.
 * **Provider configuration:** `options` and `budgets` (see [Provider Reference](providers.md)).
 * **Shell hooks:** `pre_hooks` (run before cooking) and `post_hooks` (run after cooking) execute shell commands per work unit using quote-context-aware POSIX escaping (`Helpers.expand_shell_template`):
   * Available placeholders: `{input}`, `{input_dir}`, `{stem}`, `{ext}`, `{output}`, `{output_dir}`, `{source_root}`, `{res_root}`, `{profile}`.
@@ -135,6 +156,10 @@ budgets:
   max_bundle_bytes: "384MB"
   max_total_audio_ram: "64MB"
   max_total_audio_duration: 180.0
+  max_asset_vram: "16MB"
+  max_asset_disk: "8MB"
+  max_asset_audio_ram: "4MB"
+  max_asset_pck: "8MB"
   forbid_duplicates: true
   duplicate_mode: pixels         # "bytes" (default) or "pixels"
   forbid_orphan_imports: true
@@ -147,11 +172,19 @@ budgets:
       max_bundle_bytes: "128MB"
       max_total_audio_ram: "16MB"
       max_total_audio_duration: 45.0
+      max_asset_vram: "12MB"
+  groups:
+    sector_alpha_streaming:
+      match: ["assets/zones/alpha/**", "assets/shared/**"]
+      max_total_vram: "64MB"
+      max_asset_vram: "8MB"
 ```
 
+* `max_asset_vram`, `max_asset_disk`, `max_asset_audio_ram`, and `max_asset_pck` cap individual assets (and can also be set or raised per-pipeline / per-override inside `budgets:`).
 * `duplicate_mode: pixels` delegates image duplicate detection to `Facet.audit_dups(..., pixel_hash: true)` to catch identical pixel payloads across different file formats/encodings.
 * `forbid_unused_assets: true` fails `geode check` on `target: godot4` if unreferenced extracted GLB textures exist (same scanner as `geode audit-unused`).
-* `by_tag` enforces independent aggregate caps on the subset of pipelines carrying each tag/group.
+* `by_tag` enforces independent aggregate and per-asset caps on pipelines carrying each tag/group.
+* `groups` defines working-set budgets using `match` globs, `tags`, and/or `pipelines` selectors so streamed open-world zones can be bounded independently of the full on-disk total.
 
 ---
 
@@ -161,6 +194,8 @@ When `target: godot4` (the default), the `godot:` block controls `.import` enfor
 
 * **Policy flags:**
   * `enforce_imports_on_build` (`bool`): Enforce `.import` rules automatically at the end of `geode build`.
+  * `seed_imports` (`bool`): Generate valid initial `.import` sidecars (VRAM compression, loop flags) for newly cooked assets before Godot's import pass.
+  * `godot_bin` (`string`): Explicit path or executable name for Godot 4 (`geode sync` / `geode build --sync-godot`).
   * `sync_glb_textures` (`bool`): Sync stale extracted GLB textures from embedded GLB payloads.
   * `prune_orphans` (`bool`): Remove unreferenced files in `.godot/imported/` during `geode imports` / build enforcement.
   * `strict_imports` (`bool`): Treat `.import` audit warnings as errors.
@@ -176,8 +211,11 @@ When `target: godot4` (the default), the `godot:` block controls `.import` enfor
 
 Related CLI commands:
 
+* `geode sync [paths...] [--godot-bin PATH] [--no-build] [--no-check] [--no-seed-imports] [--prune-orphans] [--strict]`
+* `geode build --sync-godot [paths...] [--godot-bin PATH]`
 * `geode imports [paths...] [--only NAMES] [--tag NAMES] [--output-root PATH] [--check] [--dry-run] [--prune-orphans] [--strict] [--fail-unknown] [--sync-glb-textures | --no-sync-glb-textures]`
 * `geode audit-unused [paths...] [--only NAMES] [--tag NAMES] [--output-root PATH] [--prune] [--dry-run] [--strict]`
+* `geode clean [--gc] [--max-age 7d] [--max-size 2GB] [--stale] [--staging] [--dry-run]`
 
 ---
 

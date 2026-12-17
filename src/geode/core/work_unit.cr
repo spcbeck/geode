@@ -31,6 +31,7 @@ module Geode
       getter warnings : Array(Diagnostic)
       getter? cached : Bool
       getter duration_ms : Float64
+      getter cache_key : String?
 
       def initialize(
         @unit_id : String,
@@ -38,6 +39,7 @@ module Geode
         @warnings : Array(Diagnostic) = [] of Diagnostic,
         @cached : Bool = false,
         @duration_ms : Float64 = 0.0,
+        @cache_key : String? = nil,
       )
       end
     end

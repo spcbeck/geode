@@ -14,6 +14,7 @@ module Geode
         "min_clips",
         "max_clips",
         "require_transitions",
+        "require_beat_sync_bpm",
         "strict",
       }
 
@@ -147,6 +148,27 @@ module Geode
             path: out_path,
             rule: "chime.interactive.require_transitions",
             message: "AudioStreamInteractive '#{out_path}' defines 0 transitions (require_transitions=true)"
+          )
+        end
+
+        eff_strict = ctx.strict? || (unit.pipeline.budget_bool("strict") == true)
+        require_bpm = unit.pipeline.budget_bool("require_beat_sync_bpm") == true
+        Chime::Godot::InteractiveEmitter.audit_manifest(manifest_path, res_root_override: ctx.res_root).each do |issue|
+          next if issue.rule == "chime.interactive.missing_stream"
+          sev = if issue.severity.error? && (issue.rule.in?("chime.interactive.missing_bpm", "chime.interactive.invalid_bar_beats", "chime.interactive.import_bpm_mismatch"))
+                  (eff_strict || require_bpm) ? Core::Severity::Error : Core::Severity::Warning
+                elsif eff_strict && issue.severity.warning?
+                  Core::Severity::Error
+                else
+                  Core::Severity.parse(issue.severity.label)
+                end
+          diags << Core::Diagnostic.new(
+            severity: sev,
+            provider: name,
+            pipeline: unit.pipeline.name,
+            path: issue.path,
+            rule: issue.rule,
+            message: issue.message
           )
         end
 
