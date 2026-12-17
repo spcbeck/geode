@@ -71,7 +71,7 @@ require "./geode/cli"
 
 # Unified Crystal asset pipeline orchestrator for `facet`, `crystalline`, `luster`, `chime`, `strata`, `prism`, and `exec` tools.
 module Geode
-  VERSION = "0.10.0"
+  VERSION = "0.11.0"
 
   # Returns the default parallel worker count derived from host CPU cores.
   def self.default_jobs : Int32

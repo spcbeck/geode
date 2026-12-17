@@ -4,6 +4,21 @@ All notable changes to `geode` are documented in this file.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-16
+
+### Added
+* **`geode sync` & Godot 4 One-Shot Workflow (`Targets::Godot4`, `CLI`):** Added `geode sync` and `geode build --sync-godot` to build pipelines, seed missing `.import` files, invoke headless Godot import, enforce `.import` rules and GLB texture sync, conditionally reimport changed assets, and run `geode check`.
+* **Declarative `cmd` Provider (`Providers::Cmd`):** Added built-in `cmd` provider supporting top-level/option `command`, `inputs`, `outputs`, template variable expansion, and working-directory/hook integration.
+* **Path Targeting & Filtering (`Core::PathFilter`, `Engine::Planner`, `CLI`):** Added positional `[paths...]` and `-f/--filter` glob filtering across `build`, `sync`, `check`, `inspect`, and `diff`.
+* **Per-Asset Overrides & Working-Set Budgets (`Manifest::Schema`, `Manifest::ProfileMerger`, `Reporting::Checker`):** Added `overrides:` on pipelines to selectively override `options`, `budgets`, `depends_on`, and `exclude` per matching asset (wired into unit cache fingerprints), along with working-set group budgets and per-asset checks.
+* **Cache Garbage Collection (`Engine::CacheStore`, `Manifest::Schema`, `CLI`):** Added `geode clean --gc` (`--max-age`, `--max-size`) and manifest `max_cache_size` post-build LRU pruning of unreferenced cache blobs.
+* **Visual Diff & Ecosystem Benchmarks (`Reporting::VisualDiff`, `Reporting::Diff`, `README.md`):** Added `Reporting::VisualDiff` integration for diff reporting and added ecosystem comparison and benchmark tables to `README.md`.
+* **Chime BPM & Interactive Manifest Auditing (`Providers::ChimeAudio`, `Providers::ChimeInteractive`, `Targets::Godot4`):** Wired `bpm`, `beat_count`, and `bar_beats` options in `chime.audio`, `require_beat_sync_bpm` interactive manifest auditing in `chime.interactive`, and BPM/loop `.import` synchronization in `Targets::Godot4`.
+* **Cross-Constraint Subpackage Sync (`scripts/sync_subpackages.cr`, `scripts/sync_subpackages_lib.cr`):** Added mutual compatibility resolution and `--verify` checks for sibling `spcbeck/*` constraints.
+
+### Changed
+* **Dependencies:** Updated sibling shard constraints to `facet ~> 0.8.0`, `luster ~> 0.12.0`, `chime ~> 0.9.0`, `strata ~> 0.7.1`, and `prism ~> 0.5.1` (`crystalline` remains `~> 0.3.0`).
+
 ## [0.10.0-rc.3] - 2026-12-10
 
 ### Added
