@@ -73,7 +73,7 @@ require "./geode/cli"
 
 # Unified Crystal asset pipeline orchestrator for `facet`, `crystalline`, `luster`, `chime`, `strata`, `prism`, and `exec` tools.
 module Geode
-  VERSION = "0.12.0"
+  VERSION = "0.13.0"
 
   # Returns the default parallel worker count derived from host CPU cores.
   def self.default_jobs : Int32
@@ -148,6 +148,49 @@ module Geode
           quality: quality,
           gen_mips: gen_mips,
           rdo: rdo,
+          threads: 4
+        )
+      end
+
+      Luster::Codec::BasisU.in_process_ldr_mips_encoder = ->(mips : Array(Luster::Image), mode : Luster::Ktx2Mode, is_data : Bool, _is_normal : Bool, quality : Int32, rdo : Bool) do
+        decoded_mips = mips.map do |image|
+          rgba = Bytes.new(Luster::Codec::Binary.checked_byte_size(image.width, image.height, 4))
+          Luster::Codec::Binary.encode_rgba8(image, rgba, !is_data)
+          Facet::NativeImage::DecodedRGBA.new(rgba, image.width, image.height)
+        end
+        Facet::BasisU.encode_ktx2_mips(
+          decoded_mips,
+          mode: mode.label,
+          is_data: is_data,
+          quality: quality,
+          rdo: rdo,
+          threads: 4
+        )
+      end
+
+      Luster::Codec::BlockEncoder.in_process_block_encoder = ->(mip_levels : Array(Array(Luster::Image)), pixel_format : Luster::GPUPixelFormat, quality : Int32) do
+        block_format = case pixel_format
+                       when Luster::GPUPixelFormat::BC7Unorm       then "bc7"
+                       when Luster::GPUPixelFormat::BC7SRGB        then "bc7_srgb"
+                       when Luster::GPUPixelFormat::ETC2RGB8Unorm  then "etc2_rgb8"
+                       when Luster::GPUPixelFormat::ETC2RGB8SRGB   then "etc2_rgb8_srgb"
+                       when Luster::GPUPixelFormat::ETC2RGBA8Unorm then "etc2_rgba8"
+                       when Luster::GPUPixelFormat::ETC2RGBA8SRGB  then "etc2_rgba8_srgb"
+                       else
+                         raise Luster::ValidationError.new("Unsupported block-compressed pixel format '#{pixel_format.label}'")
+                       end
+        is_srgb = pixel_format.srgb?
+        decoded_levels = mip_levels.map do |faces|
+          faces.map do |face|
+            rgba = Bytes.new(Luster::Codec::Binary.checked_byte_size(face.width, face.height, 4))
+            Luster::Codec::Binary.encode_rgba8(face, rgba, is_srgb)
+            Facet::NativeImage::DecodedRGBA.new(rgba, face.width, face.height)
+          end
+        end
+        Facet::BasisU.encode_blocks(
+          decoded_levels,
+          format: block_format,
+          quality: quality,
           threads: 4
         )
       end

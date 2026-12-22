@@ -448,4 +448,120 @@ describe Geode::Providers::LusterSky do
       Luster.decode_limits.max_pixels.should eq(Luster::DecodeLimits::DEFAULT_MAX_PIXELS)
     end
   end
+
+  it "uses in-process BasisU custom-mip and BC7 block encoder hooks without shelling out to basisu and matches schema enums" do
+    Luster::Codec::BasisU.in_process_ldr_mips_encoder.should_not be_nil
+    Luster::Codec::BlockEncoder.in_process_block_encoder.should_not be_nil
+
+    schema_path = File.expand_path(File.join(__DIR__, "..", "..", "schemas", "geode.schema.json"))
+    schema_defs = JSON.parse(File.read(schema_path))["$defs"].as_h
+    expected_pf = ["rgba8", "rgba8_srgb", "rgba16f", "rgba32f", "bc7", "bc7_srgb", "etc2_rgb8", "etc2_rgb8_srgb", "etc2_rgba8", "etc2_rgba8_srgb"]
+    expected_sc = ["none", "zlib", "zstd"]
+    {"lusterPbrOptions", "lusterSkyOptions", "lusterTransformOptions", "lusterVolumeOptions"}.each do |def_name|
+      props = schema_defs[def_name]["properties"].as_h
+      props["pixel_format"]["enum"].as_a.map(&.as_s).should eq(expected_pf)
+      props["supercompression"]["enum"].as_a.map(&.as_s).should eq(expected_sc)
+    end
+
+    with_temp_dir do |dir|
+      raw_dir = File.join(dir, "raw")
+      mat_dir = File.join(raw_dir, "mat")
+      bin_dir = File.join(dir, "bin")
+      FileUtils.mkdir_p(mat_dir)
+      FileUtils.mkdir_p(bin_dir)
+
+      # Restrict PATH so basisu/toktx/ktx/facet cannot be shelled out to, keeping only zstd for supercompression.
+      if zstd_path = Process.find_executable("zstd")
+        File.symlink(zstd_path, File.join(bin_dir, "zstd"))
+      end
+
+      write_solid_png(File.join(mat_dir, "hull_albedo.png"), 16, 16, 0.7_f32, 0.3_f32, 0.2_f32)
+      write_solid_png(File.join(mat_dir, "hull_roughness.png"), 16, 16, 0.4_f32, 0.4_f32, 0.4_f32, color_space: Luster::ColorSpace::Linear)
+      write_noisy_png(File.join(mat_dir, "hull_height.png"), 16, 16)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: generic
+        source_root: ./raw
+        res_root: ./dist
+        pipelines:
+          - name: pbr_bc7
+            provider: luster.pbr
+            source: mat
+            output: textures/bc7
+            options:
+              format: ktx2
+              pixel_format: bc7
+              supercompression: zstd
+              mips: true
+              toksvig: true
+              emit_material: false
+          - name: pbr_uastc
+            provider: luster.pbr
+            source: mat
+            output: textures/uastc
+            options:
+              format: ktx2
+              ktx2_mode: uastc
+              mips: true
+              toksvig: true
+              emit_material: false
+        YAML
+
+      orig_path = ENV["PATH"]?
+      orig_block_hook = Luster::Codec::BlockEncoder.in_process_block_encoder
+      orig_mips_hook = Luster::Codec::BasisU.in_process_ldr_mips_encoder
+      block_calls = 0
+      mips_calls = 0
+
+      begin
+        ENV["PATH"] = bin_dir
+        Process.find_executable("basisu").should be_nil
+
+        Luster::Codec::BlockEncoder.in_process_block_encoder = ->(mip_levels : Array(Array(Luster::Image)), pixel_format : Luster::GPUPixelFormat, quality : Int32) do
+          block_calls += 1
+          orig_block_hook.not_nil!.call(mip_levels, pixel_format, quality)
+        end
+
+        Luster::Codec::BasisU.in_process_ldr_mips_encoder = ->(mips : Array(Luster::Image), mode : Luster::Ktx2Mode, is_data : Bool, is_normal : Bool, quality : Int32, rdo : Bool) do
+          mips_calls += 1
+          orig_mips_hook.not_nil!.call(mips, mode, is_data, is_normal, quality, rdo)
+        end
+
+        cfg = Geode.load_manifest(manifest_path)
+        ctx = Geode::Core::BuildContext.new(cfg, manifest_path)
+        pbr_prov = Geode::Providers::LusterPBR.new
+
+        bc7_unit = pbr_prov.discover(cfg.pipelines[0], ctx)[0]
+        pbr_prov.cook(bc7_unit, ctx)
+        bc7_orm = File.join(dir, "dist", "textures", "bc7", "hull_orm.ktx2")
+        bc7_info = Luster::Codec::KTX2.inspect(Luster.read_file_bytes(bc7_orm))
+        bc7_info.vk_format.should eq(Luster::GPUPixelFormat::BC7Unorm.vk_format)
+        bc7_info.supercompression_name.should eq("zstd")
+        bc7_info.level_count.should be > 1
+        bc7_albedo = File.join(dir, "dist", "textures", "bc7", "hull_albedo.ktx2")
+        bc7_albedo_info = Luster::Codec::KTX2.inspect(Luster.read_file_bytes(bc7_albedo))
+        bc7_albedo_info.vk_format.should eq(Luster::GPUPixelFormat::BC7SRGB.vk_format)
+        bc7_albedo_info.supercompression_name.should eq("zstd")
+        block_calls.should be >= 3
+
+        uastc_unit = pbr_prov.discover(cfg.pipelines[1], ctx)[0]
+        uastc_outcome = pbr_prov.cook(uastc_unit, ctx)
+        uastc_outcome.warnings.any?(&.message.includes?("requires 'basisu'")).should be_false
+        uastc_orm = File.join(dir, "dist", "textures", "uastc", "hull_orm.ktx2")
+        uastc_info = Luster::Codec::KTX2.inspect(Luster.read_file_bytes(uastc_orm))
+        uastc_info.level_count.should be > 1
+        mips_calls.should eq(1)
+      ensure
+        Luster::Codec::BlockEncoder.in_process_block_encoder = orig_block_hook
+        Luster::Codec::BasisU.in_process_ldr_mips_encoder = orig_mips_hook
+        if orig_path
+          ENV["PATH"] = orig_path
+        else
+          ENV.delete("PATH")
+        end
+      end
+    end
+  end
 end

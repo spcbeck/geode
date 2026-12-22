@@ -1089,8 +1089,8 @@
         "emit_material": { "type": "boolean" },
         "strict": { "type": "boolean" },
         "mips": { "type": "boolean" },
-        "pixel_format": { "type": "string", "enum": ["rgba8", "rgba8_srgb", "rgba16f", "rgba32f"] },
-        "supercompression": { "type": "string", "enum": ["none", "zlib"] },
+        "pixel_format": { "type": "string", "enum": ["rgba8", "rgba8_srgb", "rgba16f", "rgba32f", "bc7", "bc7_srgb", "etc2_rgb8", "etc2_rgb8_srgb", "etc2_rgba8", "etc2_rgba8_srgb"] },
+        "supercompression": { "type": "string", "enum": ["none", "zlib", "zstd"] },
         "ktx2_mode": {
           "type": "string",
           "enum": [
@@ -1131,8 +1131,8 @@
         "mips": { "type": "boolean" },
         "seam_aware": { "type": "boolean" },
         "quality": { "type": "integer" },
-        "pixel_format": { "type": "string", "enum": ["rgba8", "rgba8_srgb", "rgba16f", "rgba32f"] },
-        "supercompression": { "type": "string", "enum": ["none", "zlib"] },
+        "pixel_format": { "type": "string", "enum": ["rgba8", "rgba8_srgb", "rgba16f", "rgba32f", "bc7", "bc7_srgb", "etc2_rgb8", "etc2_rgb8_srgb", "etc2_rgba8", "etc2_rgba8_srgb"] },
+        "supercompression": { "type": "string", "enum": ["none", "zlib", "zstd"] },
         "ktx2_mode": {
           "type": "string",
           "enum": [
@@ -1199,8 +1199,8 @@
         "png_compression": { "type": "string", "enum": ["default", "fast", "best", "none"] },
         "color_space": { "type": "string", "enum": ["srgb", "linear", "hdr"] },
         "mips": { "type": "boolean" },
-        "pixel_format": { "type": "string", "enum": ["rgba8", "rgba8_srgb", "rgba16f", "rgba32f"] },
-        "supercompression": { "type": "string", "enum": ["none", "zlib"] },
+        "pixel_format": { "type": "string", "enum": ["rgba8", "rgba8_srgb", "rgba16f", "rgba32f", "bc7", "bc7_srgb", "etc2_rgb8", "etc2_rgb8_srgb", "etc2_rgba8", "etc2_rgba8_srgb"] },
+        "supercompression": { "type": "string", "enum": ["none", "zlib", "zstd"] },
         "ktx2_mode": { "type": "string" },
         "no_rdo": { "type": "boolean" }
       }
@@ -1217,8 +1217,8 @@
         "max_levels": { "type": ["integer", "null"], "minimum": 1 },
         "filter": { "type": "string" },
         "format": { "type": "string" },
-        "pixel_format": { "type": "string", "enum": ["rgba8", "rgba8_srgb", "rgba16f", "rgba32f"] },
-        "supercompression": { "type": "string", "enum": ["none", "zlib"] },
+        "pixel_format": { "type": "string", "enum": ["rgba8", "rgba8_srgb", "rgba16f", "rgba32f", "bc7", "bc7_srgb", "etc2_rgb8", "etc2_rgb8_srgb", "etc2_rgba8", "etc2_rgba8_srgb"] },
+        "supercompression": { "type": "string", "enum": ["none", "zlib", "zstd"] },
         "color_space": { "type": "string", "enum": ["srgb", "linear", "hdr"] },
         "quality": { "type": "integer", "minimum": 1, "maximum": 100 },
         "bit_depth": { "type": "integer", "enum": [8, 16] },
