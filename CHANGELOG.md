@@ -4,6 +4,20 @@ All notable changes to `geode` are documented in this file.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-22
+
+### Added
+* **Global image decode limits (`Manifest::DecodeLimitsConfig`, `BuildContext`, `Executor`, `Checker`, `Inspector`):** Added manifest and profile-level `decode_limits` (`max_pixels`, `max_decoded_mb`) scoped across execution, checking, and inspection.
+* **New `luster.transform` & `luster.volume` providers (`Providers::LusterTransform`, `Providers::LusterVolume`):** Exposed 2D texture operations (crop, flip, rotate, pad, resize, channel/ORM unpack) and 2D slice sheet to native 3D KTX2 volume conversion with optional 3D mipmaps, plus `height_to_normal`, Toksvig roughness baking, `ktx2_rdo`, `png_compression`, `seam_aware`, and sky sizing/tonemap options in `luster.pbr` and `luster.sky`.
+* **Expanded `facet.3d` & `crystalline.geo` support (`Providers::Facet3D`, `Providers::CrystallineGeo`):** Exposed PBR slot/ORM binding, material preservation/replacement options, grounding/pivot/material check budgets, splat/collider budgets, and `uv_channels` inspection telemetry.
+* **Expanded `strata.*` 2D art pipeline (`Providers::Strata*`):** Wired 2D bevel/normal generation, `.cube` 3D LUT color grading, fixed palette remapping with Bayer dithering, PNG compression/auto-palette, KTX2/mipmap controls, and palette/max-colors auditing.
+* **Expanded `chime.audio` & Godot 4 audio imports (`Providers::ChimeAudio`, `Targets::Godot4`):** Wired `mp3_quality`, time-range slicing, zero-crossing snapping, `loop_find`, `CHIME_*` tag guards, `loop_globs`/`non_loop_globs`, `max_loop_seam_rms_db`, and `godot.audio_import_rules.create_missing`.
+* **Expanded `prism.*` providers (`Providers::Prism*`):** Wired `normal_map` overrides in `prism.bake`, space sky cubemap & `sky_format` options in `prism.ibl`, shader uniform checks in `prism.shader`, and mesh voxelization options in `prism.vol`.
+* **Legacy imports & JSON Schema (`Manifest::LegacyImports`, `schemas/geode.schema.json`):** Forwarded new `luster.yml`/`chime.yml` options and updated JSON Schema parity for all providers and budgets.
+
+### Changed
+* **Dependencies:** Updated sibling shard constraints to `facet ~> 0.10.0`, `luster ~> 0.13.0`, `chime ~> 0.10.0`, `strata ~> 0.8.0`, and `prism ~> 0.6.0` (`crystalline` remains `~> 0.3.0`).
+
 ## [0.11.0] - 2026-12-16
 
 ### Added
