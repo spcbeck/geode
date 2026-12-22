@@ -26,6 +26,10 @@ module Geode
         "forbid_fully_transparent",
         "forbid_semitransparent",
         "require_lossless",
+        "palette",
+        "palette_tolerance",
+        "palette_alpha_threshold",
+        "max_colors",
         "strict",
       }
 
@@ -105,7 +109,11 @@ module Geode
           require_lossless: pipeline.budget_bool("require_lossless") == true,
           target: ctx.manifest.target == "godot4" ? "godot4" : nil,
           strict: ctx.strict? || (pipeline.budget_bool("strict") == true),
-          expect_premultiplied: expect_premult
+          expect_premultiplied: expect_premult,
+          palette: resolve_sidecar_path(pipeline.budget_string("palette"), ctx),
+          palette_tolerance: pipeline.budget_float("palette_tolerance") || 0.0,
+          palette_alpha_threshold: pipeline.budget_int("palette_alpha_threshold") || 128,
+          max_colors: pipeline.budget_int("max_colors")
         )
       end
 
@@ -220,9 +228,18 @@ module Geode
         end
       end
 
+      def self.resolve_sidecar_path(rel_path : String?, ctx : Core::BuildContext?) : String?
+        return if rel_path.nil? || rel_path.empty?
+        if ctx
+          rel_path.starts_with?("res://") ? File.expand_path(rel_path.lchop("res://"), ctx.res_root) : File.expand_path(rel_path, ctx.base_dir)
+        else
+          rel_path
+        end
+      end
+
       def self.sidecar_file_hash(rel_path : String?, ctx : Core::BuildContext) : String
         return "" if rel_path.nil? || rel_path.empty?
-        abs = rel_path.starts_with?("res://") ? File.expand_path(rel_path.lchop("res://"), ctx.res_root) : File.expand_path(rel_path, ctx.base_dir)
+        abs = resolve_sidecar_path(rel_path, ctx) || return ""
         File.file?(abs) ? Engine::CacheStore.hash_file(abs) : "missing"
       end
 
@@ -231,14 +248,9 @@ module Geode
         ctx : Core::BuildContext? = nil,
         include_resize : Bool = true,
       ) : Strata::CookOptions
-        overlay_rel = pipeline.option_string("overlay_path")
-        overlay_abs = if overlay_rel && !overlay_rel.empty?
-                        if ctx
-                          overlay_rel.starts_with?("res://") ? File.expand_path(overlay_rel.lchop("res://"), ctx.res_root) : File.expand_path(overlay_rel, ctx.base_dir)
-                        else
-                          overlay_rel
-                        end
-                      end
+        overlay_abs = resolve_sidecar_path(pipeline.option_string("overlay_path"), ctx)
+        palette_abs = resolve_sidecar_path(pipeline.option_string("palette_path"), ctx)
+        lut_abs = resolve_sidecar_path(pipeline.option_string("lut_path"), ctx)
 
         Strata::CookOptions.new(
           format: Strata.parse_output_format(pipeline.option_string("format") || "png"),
@@ -273,10 +285,26 @@ module Geode
           shadow_expand: pipeline.option_bool("shadow_expand") != false,
           quantize_colors: pipeline.option_int("quantize_colors"),
           dither: pipeline.option_bool("dither") != false,
+          dither_mode: pipeline.option_string("dither_mode"),
+          dither_strength: pipeline.option_float("dither_strength") || 1.0,
+          palette_path: palette_abs,
           lossless: pipeline.option_bool("lossless") == true,
           overlay_path: overlay_abs,
           overlay_fit: pipeline.option_string("overlay_fit") || "stretch",
-          strip_opaque_alpha: pipeline.option_bool("strip_opaque_alpha") == true
+          strip_opaque_alpha: pipeline.option_bool("strip_opaque_alpha") == true,
+          png_level: pipeline.option_string("png_level") || "default",
+          png_auto_palette: pipeline.option_bool("png_auto_palette") == true,
+          ktx2_mode: pipeline.option_string("ktx2_mode"),
+          generate_mipmaps: pipeline.option_bool("generate_mipmaps") == true,
+          emit_normal: pipeline.option_bool("emit_normal") == true,
+          normal_only: pipeline.option_bool("normal_only") == true,
+          normal_strength: (pipeline.option_float("normal_strength") || 2.0).to_f32,
+          normal_bevel_width: pipeline.option_float("normal_bevel_width") || 4.0,
+          normal_luma_weight: (pipeline.option_float("normal_luma_weight") || 0.25).to_f32,
+          normal_filter: pipeline.option_string("normal_filter") || "sobel",
+          lut_path: lut_abs,
+          lut_strength: pipeline.option_float("lut_strength") || 1.0,
+          lut_space: pipeline.option_string("lut_space") || "srgb"
         )
       end
 
@@ -288,6 +316,15 @@ module Geode
         quantize_colors : Int32? = nil,
         dither : Bool = true,
         lossless : Bool = false,
+        strip_opaque_alpha : Bool = false,
+        png_level : Strata::PngCompressionLevel = Strata::PngCompressionLevel::Default,
+        png_auto_palette : Bool = false,
+        ktx2_mode : Luster::Ktx2Mode? = nil,
+        generate_mipmaps : Bool = false,
+        is_normal : Bool = false,
+        dither_mode : Strata::Transforms::Quantize::DitherMode? = nil,
+        dither_strength : Float64 = 1.0,
+        fixed_palette : Strata::Codec::Palette? = nil,
       ) : Nil
         Strata::Util.write_image_atomic(
           path,
@@ -296,7 +333,16 @@ module Geode
           quality,
           quantize_colors: quantize_colors,
           dither: dither,
-          lossless: lossless
+          lossless: lossless,
+          strip_opaque_alpha: strip_opaque_alpha,
+          png_level: png_level,
+          png_auto_palette: png_auto_palette,
+          ktx2_mode: ktx2_mode,
+          generate_mipmaps: generate_mipmaps,
+          is_normal: is_normal,
+          dither_mode: dither_mode,
+          dither_strength: dither_strength,
+          fixed_palette: fixed_palette
         )
       end
     end

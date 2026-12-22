@@ -14,6 +14,7 @@ module Geode
         "to",
         "face_size",
         "mips",
+        "seam_aware",
         "quality",
         "pixel_format",
         "supercompression",
@@ -24,6 +25,7 @@ module Geode
         "color_space",
         "bit_depth",
         "lossless",
+        "png_compression",
         "cicp",
         "max_cll",
         "max_fall",
@@ -93,10 +95,12 @@ module Geode
         out_width = p.option_int("width")
         out_height = p.option_int("height")
         mips = p.option_bool("mips") == true
+        seam_aware = p.option_bool("seam_aware") != false
         fmt = Luster::Format.parse(p.option_string("format") || "ktx2")
         quality = p.option_int("quality") || 90
         explicit_bit_depth = p.option_int("bit_depth")
         lossless = p.option_bool("lossless")
+        png_comp = p.option_string("png_compression").try { |str| Luster::PngCompression.parse(str) } || Luster::PngCompression::Default
         pixel_fmt = p.option_string("pixel_format").try { |str| Luster::GPUPixelFormat.parse(str) }
         supercomp = Luster::Codec::KTX2::Supercompression.parse(p.option_string("supercompression") || "none")
         ktx2_mode = p.option_string("ktx2_mode").try { |str| Luster::Ktx2Mode.parse(str) }
@@ -151,7 +155,11 @@ module Geode
             raise ProviderError.new("luster.sky cubemap output requires ktx2 or dds format (got '#{fmt.label}')")
           end
           cube = if existing_cube = cube_in
-                   existing_cube
+                   if (fs = face_size) && existing_cube.face_size != fs
+                     Luster::Cubemap.new(existing_cube.faces.map { |face| Luster::Transforms::Resize.call(face, width: fs, height: fs) })
+                   else
+                     existing_cube
+                   end
                  elsif base_img = img_in
                    if Luster::Transforms::Sky.detect_cross_layout?(base_img.width, base_img.height)
                      Luster::Transforms::Sky.cross_to_cubemap(base_img, layout: Luster::Transforms::Sky::CrossLayout::Auto)
@@ -161,7 +169,7 @@ module Geode
                  else
                    raise ProviderError.new("Missing skybox image input for '#{unit.id}'")
                  end
-          levels = mips ? Luster::Transforms::Mips.generate_cubemap(cube) : [cube.faces]
+          levels = mips ? Luster::Transforms::Mips.generate_cubemap(cube, seam_aware: seam_aware) : [cube.faces]
           if fmt.ktx2? && (km = ktx2_mode)
             unless km.hdr?
               raise ProviderError.new("luster.sky cubemap BasisU KTX2 encoding requires uastc_hdr_4x4 or uastc_hdr_6x6i (got '#{km.label}')")
@@ -174,7 +182,11 @@ module Geode
           end
         when "cross", "hcross", "horizontal", "vcross", "vertical", "strip"
           cube = if existing_cube = cube_in
-                   existing_cube
+                   if (fs = face_size) && existing_cube.face_size != fs
+                     Luster::Cubemap.new(existing_cube.faces.map { |face| Luster::Transforms::Resize.call(face, width: fs, height: fs) })
+                   else
+                     existing_cube
+                   end
                  elsif base_img = img_in
                    Luster::Transforms::Sky.equirect_to_cubemap(base_img, face_size: face_size)
                  else
@@ -182,7 +194,7 @@ module Geode
                  end
           layout = Luster::Transforms::Sky::CrossLayout.parse(to_mode)
           cross_img = Luster::Transforms::Sky.cubemap_to_cross(cube, layout: layout)
-          write_sky_2d(out_path, cross_img, fmt, mips, quality, bit_depth, lossless, pixel_fmt, supercomp, ktx2_mode, rdo, png_cicp, max_cll, max_fall)
+          write_sky_2d(out_path, cross_img, fmt, mips, quality, bit_depth, lossless, pixel_fmt, supercomp, ktx2_mode, rdo, png_cicp, max_cll, max_fall, png_comp)
         when "equirect"
           eq_img = if c = cube_in
                      Luster::Transforms::Sky.cubemap_to_equirect(c, width: out_width, height: out_height)
@@ -195,7 +207,7 @@ module Geode
                    else
                      raise ProviderError.new("Missing skybox image input for '#{unit.id}'")
                    end
-          write_sky_2d(out_path, eq_img, fmt, mips, quality, bit_depth, lossless, pixel_fmt, supercomp, ktx2_mode, rdo, png_cicp, max_cll, max_fall)
+          write_sky_2d(out_path, eq_img, fmt, mips, quality, bit_depth, lossless, pixel_fmt, supercomp, ktx2_mode, rdo, png_cicp, max_cll, max_fall, png_comp)
         else
           raise ProviderError.new("Unsupported luster.sky target layout '#{to_mode}' (expected cubemap, cross, vcross, strip, or equirect)")
         end
@@ -309,6 +321,7 @@ module Geode
         png_cicp : Luster::Cicp? = nil,
         max_cll : Float64? = nil,
         max_fall : Float64? = nil,
+        png_comp : Luster::PngCompression = Luster::PngCompression::Default,
       ) : Nil
         if fmt.ktx2? && (km = ktx2_mode)
           if km.hdr?
@@ -333,7 +346,7 @@ module Geode
           Luster.write_gpu_container(out_path, levels, format: fmt, pixel_format: pixel_fmt, supercompression: supercomp)
         else
           png_meta = build_png_color_metadata(img, fmt, png_cicp, max_cll, max_fall)
-          Luster.write(out_path, img, format: fmt, quality: quality, bit_depth: bit_depth, lossless: lossless, png_color_metadata: png_meta)
+          Luster.write(out_path, img, format: fmt, quality: quality, bit_depth: bit_depth, lossless: lossless, png_compression: png_comp, png_color_metadata: png_meta)
         end
       end
     end

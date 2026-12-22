@@ -606,6 +606,7 @@ module Geode
       property disable_godot_dsp : Bool? = nil
       property sync_wav_loop_markers : Bool? = nil
       property sync_beat_metadata : Bool? = nil
+      property create_missing : Bool? = nil
 
       def initialize(
         @loop_globs : Array(String)? = nil,
@@ -617,6 +618,7 @@ module Geode
         @disable_godot_dsp : Bool? = nil,
         @sync_wav_loop_markers : Bool? = nil,
         @sync_beat_metadata : Bool? = nil,
+        @create_missing : Bool? = nil,
       )
       end
 
@@ -630,7 +632,8 @@ module Geode
           enforce_non_loop_off: @enforce_non_loop_off,
           disable_godot_dsp: @disable_godot_dsp,
           sync_wav_loop_markers: @sync_wav_loop_markers,
-          sync_beat_metadata: @sync_beat_metadata
+          sync_beat_metadata: @sync_beat_metadata,
+          create_missing: @create_missing
         )
       end
     end
@@ -752,6 +755,27 @@ module Geode
       end
     end
 
+    # Global image decode safety limits passed to `Luster::Codec.decode_limits`.
+    class DecodeLimitsConfig
+      include YAML::Serializable
+
+      property max_pixels : Int64? = nil
+      property max_decoded_mb : Int32? = nil
+
+      def initialize(
+        @max_pixels : Int64? = nil,
+        @max_decoded_mb : Int32? = nil,
+      )
+      end
+
+      def clone : DecodeLimitsConfig
+        DecodeLimitsConfig.new(
+          max_pixels: @max_pixels,
+          max_decoded_mb: @max_decoded_mb
+        )
+      end
+    end
+
     # Named build profile (`dev`, `release`, etc.) overriding pipelines, providers, tags, budgets, and Godot/Web config.
     class ProfileOverride
       include YAML::Serializable
@@ -760,6 +784,7 @@ module Geode
       property providers : Hash(String, PipelineOverride) = {} of String => PipelineOverride
       property tags : Hash(String, PipelineOverride) = {} of String => PipelineOverride
       property budgets : ProjectBudgets? = nil
+      property decode_limits : DecodeLimitsConfig? = nil
       property godot : GodotConfig? = nil
       property web : WebConfig? = nil
 
@@ -768,6 +793,7 @@ module Geode
         @providers : Hash(String, PipelineOverride) = {} of String => PipelineOverride,
         @tags : Hash(String, PipelineOverride) = {} of String => PipelineOverride,
         @budgets : ProjectBudgets? = nil,
+        @decode_limits : DecodeLimitsConfig? = nil,
         @godot : GodotConfig? = nil,
         @web : WebConfig? = nil,
       )
@@ -790,6 +816,7 @@ module Geode
       property profiles : Hash(String, ProfileOverride) = {} of String => ProfileOverride
       property pipelines : Array(PipelineEntry) = [] of PipelineEntry
       property budgets : ProjectBudgets? = nil
+      property decode_limits : DecodeLimitsConfig? = nil
       property godot : GodotConfig? = nil
       property web : WebConfig? = nil
 
@@ -812,6 +839,7 @@ module Geode
         @profiles : Hash(String, ProfileOverride) = {} of String => ProfileOverride,
         @pipelines : Array(PipelineEntry) = [] of PipelineEntry,
         @budgets : ProjectBudgets? = nil,
+        @decode_limits : DecodeLimitsConfig? = nil,
         @godot : GodotConfig? = nil,
         @web : WebConfig? = nil,
       )
@@ -834,6 +862,7 @@ module Geode
           profiles: @profiles.dup,
           pipelines: @pipelines.map(&.clone),
           budgets: @budgets.try(&.clone),
+          decode_limits: @decode_limits.try(&.clone),
           godot: @godot.try(&.clone),
           web: @web.try(&.clone)
         )

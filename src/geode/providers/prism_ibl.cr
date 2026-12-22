@@ -15,6 +15,11 @@ module Geode
         "emit_gdshaderinc",
         "include_output_dir",
         "emit_godot_import",
+        "emit_sky_cubemap",
+        "sky_face_size",
+        "sky_mips",
+        "sky_format",
+        "sky_ktx2_mode",
       }
 
       KNOWN_BUDGETS = Set{
@@ -58,6 +63,9 @@ module Geode
           brdf_path = recipe.emit_brdf_lut? ? File.expand_path(recipe.brdf_lut_filename, unit_out_dir) : ""
           expected << brdf_path unless brdf_path.empty?
 
+          sky_path = recipe.emit_sky_cubemap? ? File.expand_path(recipe.sky_filename, unit_out_dir) : ""
+          expected << sky_path unless sky_path.empty?
+
           inc_dir = resolve_include_dir(pipeline, ctx, unit_out_dir)
           inc_path = recipe.emit_gdshaderinc? ? File.expand_path(recipe.include_filename, inc_dir) : ""
           expected << inc_path unless inc_path.empty?
@@ -75,14 +83,15 @@ module Geode
             expected_outputs: expected,
             depends_on_pipelines: pipeline.depends_on.dup,
             meta: {
-              "recipe_path"     => input_path,
-              "rel_path"        => rel_path,
-              "source_sky_abs"  => src_sky_abs,
-              "irradiance_path" => irr_path,
-              "radiance_path"   => rad_path,
-              "brdf_lut_path"   => brdf_path,
-              "include_dir"     => inc_dir,
-              "include_path"    => inc_path,
+              "recipe_path"      => input_path,
+              "rel_path"         => rel_path,
+              "source_sky_abs"   => src_sky_abs,
+              "irradiance_path"  => irr_path,
+              "radiance_path"    => rad_path,
+              "brdf_lut_path"    => brdf_path,
+              "sky_cubemap_path" => sky_path,
+              "include_dir"      => inc_dir,
+              "include_path"     => inc_path,
             }
           )
         end
@@ -131,6 +140,11 @@ module Geode
           imp_path = "#{bp}.import"
           artifacts << Helpers.build_artifact(imp_path, name, unit.pipeline.name, ctx, kind: "import") if File.file?(imp_path)
         end
+        if sp = res.sky_cubemap_path
+          artifacts << Helpers.build_artifact(sp, name, unit.pipeline.name, ctx, kind: "skybox")
+          imp_path = "#{sp}.import"
+          artifacts << Helpers.build_artifact(imp_path, name, unit.pipeline.name, ctx, kind: "import") if File.file?(imp_path)
+        end
         if inc = res.include_path
           artifacts << Helpers.build_artifact(inc, name, unit.pipeline.name, ctx, kind: "shader_include")
         end
@@ -153,9 +167,11 @@ module Geode
         irr_path = unit.meta["irradiance_path"]
         rad_path = unit.meta["radiance_path"]
         brdf_path = unit.meta["brdf_lut_path"]
+        sky_path = unit.meta["sky_cubemap_path"]? || ""
 
         tex_entries = [{irr_path, false}, {rad_path, true}]
         tex_entries << {brdf_path, false} unless brdf_path.empty?
+        tex_entries << {sky_path, true} unless sky_path.empty?
 
         tex_entries.each do |(path, has_mips)|
           next unless File.file?(path)
@@ -232,6 +248,32 @@ module Geode
           )
         end
 
+        sky_path = unit.meta["sky_cubemap_path"]? || ""
+        if !sky_path.empty? && File.file?(sky_path)
+          info = ctx.inspect_image(sky_path)
+          has_mips = info.mip_levels > 1
+          vram = estimate_ibl_vram(info, has_mips)
+          fmt_label = info.gpu_format || "rgba16f"
+          records << Core::AssetRecord.new(
+            path: sky_path,
+            logical_path: ctx.logical_path(sky_path),
+            provider: name,
+            pipeline: unit.pipeline.name,
+            category: "skybox",
+            disk_bytes: info.file_size,
+            vram_bytes: vram,
+            width: info.width,
+            height: info.height,
+            mip_levels: info.mip_levels,
+            format: fmt_label,
+            meta: {
+              "role"        => "sky_cubemap",
+              "face_count"  => info.face_count.to_s,
+              "file_format" => info.format.label,
+            }
+          )
+        end
+
         inc_path = unit.meta["include_path"]? || ""
         if !inc_path.empty? && File.file?(inc_path)
           records << Core::AssetRecord.new(
@@ -263,6 +305,11 @@ module Geode
         emit_brdf_opt = pipeline.option_bool("emit_brdf_lut")
         emit_inc_opt = pipeline.option_bool("emit_gdshaderinc")
         emit_imp_opt = pipeline.option_bool("emit_godot_import")
+        emit_sky_opt = pipeline.option_bool("emit_sky_cubemap")
+        sky_face_opt = pipeline.option_int("sky_face_size")
+        sky_mips_opt = pipeline.option_bool("sky_mips")
+        sky_fmt = pipeline.option_string("sky_format").try { |str| Luster::Format.parse(str) } || base.sky_format
+        sky_ktx2_mode = pipeline.option_string("sky_ktx2_mode").try { |str| Luster::Ktx2Mode.parse(str) } || base.sky_ktx2_mode
         default_imp = ctx.manifest.target == "godot4" && !pipeline.staging?
 
         Prism::IBL::Recipe.new(
@@ -285,6 +332,12 @@ module Geode
           emit_brdf_lut: emit_brdf_opt.nil? ? base.emit_brdf_lut? : emit_brdf_opt,
           emit_gdshaderinc: emit_inc_opt.nil? ? base.emit_gdshaderinc? : emit_inc_opt,
           emit_godot_import: emit_imp_opt.nil? ? (base.emit_godot_import? || default_imp) : emit_imp_opt,
+          emit_sky_cubemap: emit_sky_opt.nil? ? base.emit_sky_cubemap? : emit_sky_opt,
+          sky_face_size: sky_face_opt || base.sky_face_size,
+          sky_mips: sky_mips_opt.nil? ? base.sky_mips? : sky_mips_opt,
+          sky_format: sky_fmt,
+          sky_ktx2_mode: sky_ktx2_mode,
+          star_density_scale: base.star_density_scale,
           nebula_primary: base.nebula_primary,
           nebula_secondary: base.nebula_secondary,
           nebula_intensity: base.nebula_intensity,
@@ -325,8 +378,10 @@ module Geode
         if info.gpu_format.try(&.starts_with?("BASIS_UASTC_HDR"))
           return Luster::VramEstimate.from_image_info(info).astc_4x4_bytes
         end
-        base_vram = info.width.to_i64 * info.height.to_i64 * 8_i64
-        has_mips ? (base_vram * 4_i64) // 3_i64 : base_vram
+        faces = Math.max(1, info.face_count).to_i64
+        base_vram = info.width.to_i64 * info.height.to_i64 * 8_i64 * faces
+        use_mips = has_mips && (info.mip_levels > 1 || info.format.hdr?)
+        use_mips ? (base_vram * 4_i64) // 3_i64 : base_vram
       end
 
       private def diag(pipeline : String, path : String, rule : String, message : String, strict : Bool) : Core::Diagnostic

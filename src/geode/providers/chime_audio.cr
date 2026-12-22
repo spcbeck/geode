@@ -15,6 +15,7 @@ module Geode
         "formats",
         "quality",
         "bitrate",
+        "mp3_quality",
         "opus_profile",
         "bit_depth",
         "mono",
@@ -50,6 +51,22 @@ module Geode
         "bpm",
         "beat_count",
         "bar_beats",
+        "start_sec",
+        "duration_sec",
+        "end_sec",
+        "snap_zero_crossing",
+        "snap_window_ms",
+        "skip_crossfade_if_looped",
+        "respect_chime_tags",
+        "write_chime_tags",
+        "loop_globs",
+        "non_loop_globs",
+        "loop_find",
+        "loop_find_min_duration",
+        "loop_find_max_duration",
+        "loop_find_target_duration",
+        "loop_find_start_sec",
+        "loop_find_end_sec",
       }
 
       KNOWN_BUDGETS = Set{
@@ -73,6 +90,7 @@ module Geode
         "forbid_fake_stereo",
         "min_stereo_correlation",
         "max_loop_seam_db",
+        "max_loop_seam_rms_db",
         "max_lra_lu",
         "loop_globs",
         "non_loop_globs",
@@ -143,9 +161,35 @@ module Geode
         artifacts = [] of Core::Artifact
         warnings = [] of Core::Diagnostic
 
+        loop_find_start : Float64? = nil
+        loop_find_end : Float64? = nil
+        if unit.pipeline.option_bool("loop_find") == true
+          find_opts = Chime::Transforms::LoopFinder::FindOptions.new(
+            min_duration_sec: unit.pipeline.option_float("loop_find_min_duration") || 1.0,
+            max_duration_sec: unit.pipeline.option_float("loop_find_max_duration") || 4.0,
+            target_duration_sec: unit.pipeline.option_float("loop_find_target_duration"),
+            start_sec: unit.pipeline.option_float("loop_find_start_sec"),
+            end_sec: unit.pipeline.option_float("loop_find_end_sec"),
+            top: 1
+          )
+          buf = Chime.read(input_path)
+          candidates = Chime::Transforms::LoopFinder.find(buf, find_opts)
+          if candidates.empty?
+            raise ProviderError.new("chime.audio loop_find found no loop candidates for '#{input_path}'")
+          end
+          best = candidates[0]
+          loop_find_start = best.start_sec
+          loop_find_end = best.end_sec
+        end
+
         formats.each_with_index do |fmt, idx|
           out_path = out_paths[idx]
-          opts = build_cook_options(unit.pipeline, fmt)
+          opts = build_cook_options(unit.pipeline, ctx, fmt)
+          if loop_find_start && loop_find_end
+            opts.start_sec = loop_find_start
+            opts.end_sec = loop_find_end
+            opts.duration_sec = nil
+          end
           result = Chime::Cooker.cook_file(input_path, out_path, opts)
           artifacts << Helpers.build_artifact(out_path, name, unit.pipeline.name, ctx, kind: "audio")
           result.warnings.each do |msg|
@@ -266,7 +310,11 @@ module Geode
         [unit.meta["output_path"]]
       end
 
-      private def build_cook_options(pipeline : Manifest::PipelineEntry, fmt : Chime::Format? = nil) : Chime::CookOptions
+      private def build_cook_options(
+        pipeline : Manifest::PipelineEntry,
+        ctx : Core::BuildContext,
+        fmt : Chime::Format? = nil,
+      ) : Chime::CookOptions
         resolved_fmt = fmt || Chime::Format.parse(pipeline.option_string("format") || "ogg")
         quality = (pipeline.option_float("quality") || 0.6).to_f32
         bit_depth = pipeline.option_int("bit_depth") || 16
@@ -289,6 +337,7 @@ module Geode
           format: resolved_fmt,
           quality: quality,
           bitrate: pipeline.option_int("bitrate"),
+          mp3_quality: pipeline.option_int("mp3_quality") || Chime::Codec::MP3::DEFAULT_LAME_QUALITY,
           opus_profile: opus_profile,
           bit_depth: bit_depth,
           sample_rate: pipeline.option_int("sample_rate"),
@@ -320,7 +369,18 @@ module Geode
           verify_encoded: pipeline.option_bool("verify_encoded").nil? ? true : (pipeline.option_bool("verify_encoded") == true),
           bpm: pipeline.option_float("bpm"),
           beat_count: pipeline.option_int("beat_count"),
-          bar_beats: pipeline.option_int("bar_beats")
+          bar_beats: pipeline.option_int("bar_beats"),
+          start_sec: pipeline.option_float("start_sec"),
+          duration_sec: pipeline.option_float("duration_sec"),
+          end_sec: pipeline.option_float("end_sec"),
+          snap_zero_crossing: pipeline.option_bool("snap_zero_crossing") == true,
+          snap_window_ms: pipeline.option_float("snap_window_ms") || 25.0,
+          skip_crossfade_if_looped: pipeline.option_bool("skip_crossfade_if_looped") == true,
+          respect_chime_tags: pipeline.option_bool("respect_chime_tags") == true,
+          write_chime_tags: pipeline.option_bool("write_chime_tags") != false,
+          loop_globs: pipeline.option_string_array("loop_globs") || pipeline.budget_string_array("loop_globs"),
+          non_loop_globs: pipeline.option_string_array("non_loop_globs") || pipeline.budget_string_array("non_loop_globs"),
+          base_dir: ctx.source_root
         )
       end
 
@@ -405,9 +465,12 @@ module Geode
           forbid_fake_stereo: pipeline.budget_bool("forbid_fake_stereo") == true,
           min_stereo_correlation: pipeline.budget_float("min_stereo_correlation"),
           max_loop_seam_db: pipeline.budget_float("max_loop_seam_db"),
+          max_loop_seam_rms_db: pipeline.budget_float("max_loop_seam_rms_db"),
           max_lra_lu: pipeline.budget_float("max_lra_lu"),
           target: ctx.manifest.target == "godot4" ? Chime::Target::Godot4 : nil,
           loop_globs: pipeline.budget_string_array("loop_globs"),
+          non_loop_globs: pipeline.budget_string_array("non_loop_globs"),
+          base_dir: File.expand_path(ctx.resolve_output(pipeline.output)),
           strict: ctx.strict? || (pipeline.budget_bool("strict") == true)
         )
       end
@@ -454,14 +517,16 @@ module Geode
               buf = Chime::Codec.decode(bytes, format: fmt, filename: path)
               metrics = Chime::Analyzer.analyze(buf, loop_region: info.loop_region, compute_loop_seam: true)
               if metrics.loop_seam_db > max_seam
-                diagnostics << Core::Diagnostic.new(
-                  severity: Core::Severity::Error,
-                  provider: name,
-                  pipeline: pipeline.name,
-                  path: path,
-                  rule: "chime.loop_seam",
-                  message: "Loop seam discontinuity #{metrics.loop_seam_db.round(2)} dBFS exceeds max #{max_seam} dBFS"
-                )
+                unless diagnostics.any? { |existing_diag| existing_diag.path == path && existing_diag.rule == "chime.loop_seam" }
+                  diagnostics << Core::Diagnostic.new(
+                    severity: Core::Severity::Error,
+                    provider: name,
+                    pipeline: pipeline.name,
+                    path: path,
+                    rule: "chime.loop_seam",
+                    message: "Loop seam discontinuity #{metrics.loop_seam_db.round(2)} dBFS exceeds max #{max_seam} dBFS"
+                  )
+                end
               end
             end
 
@@ -471,14 +536,16 @@ module Geode
                 parsed = Chime::Godot::ImportAuditor.parse(File.read(imp_path))
                 is_wav = File.extname(path).downcase.in?(".wav", ".wave")
                 if (is_wav && parsed.param("edit/loop_mode") == "0") || (!is_wav && parsed.param("loop") == "false")
-                  diagnostics << Core::Diagnostic.new(
-                    severity: warn_sev,
-                    provider: name,
-                    pipeline: pipeline.name,
-                    path: imp_path,
-                    rule: "godot4.loop_disabled",
-                    message: "Looping audio (matched by loop_globs) has loop disabled in .import"
-                  )
+                  unless diagnostics.any? { |existing_diag| existing_diag.path == imp_path && existing_diag.rule == "godot4.loop_disabled" }
+                    diagnostics << Core::Diagnostic.new(
+                      severity: warn_sev,
+                      provider: name,
+                      pipeline: pipeline.name,
+                      path: imp_path,
+                      rule: "godot4.loop_disabled",
+                      message: "Looping audio (matched by loop_globs) has loop disabled in .import"
+                    )
+                  end
                 end
               end
             end
@@ -488,14 +555,16 @@ module Geode
               parsed = Chime::Godot::ImportAuditor.parse(File.read(imp_path))
               is_wav = File.extname(path).downcase.in?(".wav", ".wave")
               if (is_wav && (lm = parsed.param("edit/loop_mode")) && lm.in?("1", "2", "3")) || (!is_wav && parsed.param("loop") == "true")
-                diagnostics << Core::Diagnostic.new(
-                  severity: warn_sev,
-                  provider: name,
-                  pipeline: pipeline.name,
-                  path: imp_path,
-                  rule: "godot4.non_loop_enabled",
-                  message: "Non-looping audio (matched by non_loop_globs) has loop enabled in .import"
-                )
+                unless diagnostics.any? { |existing_diag| existing_diag.path == imp_path && existing_diag.rule == "godot4.non_loop_enabled" }
+                  diagnostics << Core::Diagnostic.new(
+                    severity: warn_sev,
+                    provider: name,
+                    pipeline: pipeline.name,
+                    path: imp_path,
+                    rule: "godot4.non_loop_enabled",
+                    message: "Non-looping audio (matched by non_loop_globs) has loop enabled in .import"
+                  )
+                end
               end
             end
           end

@@ -36,6 +36,8 @@ require "./geode/providers/facet_3d"
 require "./geode/providers/luster_helpers"
 require "./geode/providers/luster_pbr"
 require "./geode/providers/luster_sky"
+require "./geode/providers/luster_transform"
+require "./geode/providers/luster_volume"
 require "./geode/providers/chime_audio"
 require "./geode/providers/chime_randomizer"
 require "./geode/providers/chime_interactive"
@@ -90,6 +92,8 @@ module Geode
     registry.register(Providers::CrystallineGeo.new)
     registry.register(Providers::LusterPBR.new)
     registry.register(Providers::LusterSky.new)
+    registry.register(Providers::LusterTransform.new)
+    registry.register(Providers::LusterVolume.new)
     registry.register(Providers::ChimeAudio.new)
     registry.register(Providers::ChimeRandomizer.new)
     registry.register(Providers::ChimeInteractive.new)

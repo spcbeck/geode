@@ -49,11 +49,26 @@ module Geode
         "extract_slices",
         "quantize_colors",
         "dither",
+        "dither_mode",
+        "dither_strength",
+        "palette_path",
         "companion_suffixes",
         "emit_godot_canvas_texture",
         "emit_godot_polygon_mesh",
         "polygon_max_vertices",
         "lossless",
+        "png_level",
+        "png_auto_palette",
+        "ktx2_mode",
+        "generate_mipmaps",
+        "auto_normal",
+        "normal_strength",
+        "normal_bevel_width",
+        "normal_luma_weight",
+        "normal_filter",
+        "lut_path",
+        "lut_strength",
+        "lut_space",
         "emit_anchor_metrics",
         "anchor_alpha_threshold",
         "anchor_min_row_pixels",
@@ -84,6 +99,10 @@ module Geode
         "forbid_fully_transparent",
         "max_pages",
         "min_fill_ratio",
+        "palette",
+        "palette_tolerance",
+        "palette_alpha_threshold",
+        "max_colors",
         "strict",
       }
 
@@ -186,7 +205,9 @@ module Geode
         rel_out = Helpers.relative_posix(unit.output_dir, ctx.res_root)
         anim_hash = sidecar_hash(unit.pipeline.option_string("anim_config"), ctx)
         ns_hash = sidecar_hash(unit.pipeline.option_string("nine_slice_config"), ctx)
-        "strata.atlas|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|target=#{ctx.manifest.target}|rel_out=#{rel_out}|anim_cfg=#{anim_hash}|ns_cfg=#{ns_hash}"
+        lut_hash = StrataHelpers.sidecar_file_hash(unit.pipeline.option_string("lut_path"), ctx)
+        pal_hash = StrataHelpers.sidecar_file_hash(unit.pipeline.option_string("palette_path"), ctx)
+        "strata.atlas|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|target=#{ctx.manifest.target}|rel_out=#{rel_out}|anim_cfg=#{anim_hash}|ns_cfg=#{ns_hash}|lut=#{lut_hash}|pal=#{pal_hash}"
       end
 
       def cook(unit : Core::WorkUnit, ctx : Core::BuildContext) : Core::CookOutcome
@@ -401,6 +422,9 @@ module Geode
           res_root: ctx.manifest.target == "godot4" ? ctx.res_root : nil,
           quantize_colors: p.option_int("quantize_colors"),
           dither: p.option_bool("dither") != false,
+          dither_mode: p.option_string("dither_mode"),
+          dither_strength: p.option_float("dither_strength") || 1.0,
+          palette_path: StrataHelpers.resolve_sidecar_path(p.option_string("palette_path"), ctx),
           companion_suffixes: p.option_string_array("companion_suffixes"),
           emit_godot_canvas_texture: p.option_bool("emit_godot_canvas_texture") == true,
           emit_godot_polygon_mesh: p.option_bool("emit_godot_polygon_mesh") == true,
@@ -412,7 +436,19 @@ module Geode
           anchor_alpha_threshold: parse_alpha_threshold_u8(p, "anchor_alpha_threshold", 200_u8),
           anchor_min_row_pixels: p.option_int("anchor_min_row_pixels") || 2,
           emit_caster_mask: p.option_bool("emit_caster_mask") == true,
-          caster_alpha_threshold: parse_alpha_threshold_u8(p, "caster_alpha_threshold", 200_u8)
+          caster_alpha_threshold: parse_alpha_threshold_u8(p, "caster_alpha_threshold", 200_u8),
+          png_level: p.option_string("png_level") || "default",
+          png_auto_palette: p.option_bool("png_auto_palette") == true,
+          ktx2_mode: p.option_string("ktx2_mode"),
+          generate_mipmaps: p.option_bool("generate_mipmaps") == true,
+          auto_normal: p.option_bool("auto_normal") == true,
+          normal_strength: (p.option_float("normal_strength") || 2.0).to_f32,
+          normal_bevel_width: p.option_float("normal_bevel_width") || 4.0,
+          normal_luma_weight: (p.option_float("normal_luma_weight") || 0.25).to_f32,
+          normal_filter: p.option_string("normal_filter") || "sobel",
+          lut_path: StrataHelpers.resolve_sidecar_path(p.option_string("lut_path"), ctx),
+          lut_strength: p.option_float("lut_strength") || 1.0,
+          lut_space: p.option_string("lut_space") || "srgb"
         )
       end
 
@@ -495,7 +531,11 @@ module Geode
           min_fill_ratio: pipeline.budget_float("min_fill_ratio"),
           target: ctx.manifest.target == "godot4" ? "godot4" : nil,
           strict: ctx.strict? || (pipeline.budget_bool("strict") == true),
-          is_atlas: true
+          is_atlas: true,
+          palette: StrataHelpers.resolve_sidecar_path(pipeline.budget_string("palette"), ctx),
+          palette_tolerance: pipeline.budget_float("palette_tolerance") || 0.0,
+          palette_alpha_threshold: pipeline.budget_int("palette_alpha_threshold") || 128,
+          max_colors: pipeline.budget_int("max_colors")
         )
       end
 

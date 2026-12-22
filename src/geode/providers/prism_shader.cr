@@ -33,6 +33,8 @@ module Geode
         "check_hdr_output",
         "forbid_runtime_baked_branch",
         "forbid_duplicate_helpers",
+        "require_uniforms",
+        "require_global_uniforms",
         "validate_godot",
         "godot_bin",
         "strict",
@@ -61,18 +63,19 @@ module Geode
 
         files.map do |input_path|
           rel_path = File.file?(source_path) ? File.basename(input_path) : Helpers.relative_posix(input_path, source_path)
+          unit_pipeline = pipeline.resolve_overrides_for(rel_path)
           rel_dir = File.dirname(rel_path)
           unit_out_dir = File.expand_path(rel_dir == "." ? out_base : File.join(out_base, rel_dir))
           out_path = File.expand_path(File.join(unit_out_dir, File.basename(input_path)))
 
           Core::WorkUnit.new(
             id: "#{pipeline.name}:#{rel_path}",
-            pipeline: pipeline,
+            pipeline: unit_pipeline,
             provider_name: name,
             inputs: [input_path],
             output_dir: unit_out_dir,
             expected_outputs: [out_path],
-            depends_on_pipelines: pipeline.depends_on.dup,
+            depends_on_pipelines: unit_pipeline.depends_on.dup,
             meta: {"output_path" => out_path, "rel_path" => rel_path}
           )
         end
@@ -177,6 +180,10 @@ module Geode
         }
         meta["stencil_modes"] = m.stencil_modes.join(",") unless m.stencil_modes.empty?
         meta["use_baked_flags"] = m.use_baked_flags.join(",") unless m.use_baked_flags.empty?
+        unless m.global_uniform_names.empty?
+          meta["global_uniform_names"] = m.global_uniform_names.join(",")
+          meta["global_uniforms"] = m.global_uniform_names.size.to_s
+        end
 
         [
           Core::AssetRecord.new(
@@ -223,6 +230,8 @@ module Geode
           check_hdr_output: pipeline.budget_bool("check_hdr_output") == true || profile == "hdr",
           forbid_runtime_baked_branch: pipeline.budget_bool("forbid_runtime_baked_branch") == true,
           forbid_duplicate_helpers: include_duplicate_helpers && (pipeline.budget_bool("forbid_duplicate_helpers") == true),
+          require_uniforms: pipeline.budget_string_array("require_uniforms") || [] of String,
+          require_global_uniforms: pipeline.budget_string_array("require_global_uniforms") || [] of String,
           strict: strict
         )
         opts

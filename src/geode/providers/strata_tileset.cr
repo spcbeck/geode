@@ -38,7 +38,17 @@ module Geode
         "include_hidden",
         "quantize_colors",
         "dither",
+        "dither_mode",
+        "dither_strength",
+        "palette_path",
         "lossless",
+        "png_level",
+        "png_auto_palette",
+        "ktx2_mode",
+        "generate_mipmaps",
+        "lut_path",
+        "lut_strength",
+        "lut_space",
       }
 
       KNOWN_BUDGETS = Set{
@@ -60,6 +70,10 @@ module Geode
         "require_lossless",
         "forbid_unused_alpha",
         "forbid_fully_transparent",
+        "palette",
+        "palette_tolerance",
+        "palette_alpha_threshold",
+        "max_colors",
         "strict",
       }
 
@@ -145,7 +159,9 @@ module Geode
 
       def fingerprint(unit : Core::WorkUnit, ctx : Core::BuildContext) : String
         rel_out = Helpers.relative_posix(unit.output_dir, ctx.res_root)
-        "strata.tileset|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|target=#{ctx.manifest.target}|rel_out=#{rel_out}"
+        lut_hash = StrataHelpers.sidecar_file_hash(unit.pipeline.option_string("lut_path"), ctx)
+        pal_hash = StrataHelpers.sidecar_file_hash(unit.pipeline.option_string("palette_path"), ctx)
+        "strata.tileset|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|target=#{ctx.manifest.target}|rel_out=#{rel_out}|lut=#{lut_hash}|pal=#{pal_hash}"
       end
 
       def cook(unit : Core::WorkUnit, ctx : Core::BuildContext) : Core::CookOutcome
@@ -341,7 +357,17 @@ module Geode
           jobs: 1,
           quantize_colors: p.option_int("quantize_colors"),
           dither: p.option_bool("dither") != false,
-          lossless: p.option_bool("lossless") == true
+          dither_mode: p.option_string("dither_mode"),
+          dither_strength: p.option_float("dither_strength") || 1.0,
+          palette_path: StrataHelpers.resolve_sidecar_path(p.option_string("palette_path"), ctx),
+          lossless: p.option_bool("lossless") == true,
+          png_level: p.option_string("png_level") || "default",
+          png_auto_palette: p.option_bool("png_auto_palette") == true,
+          ktx2_mode: p.option_string("ktx2_mode"),
+          generate_mipmaps: p.option_bool("generate_mipmaps") == true,
+          lut_path: StrataHelpers.resolve_sidecar_path(p.option_string("lut_path"), ctx),
+          lut_strength: p.option_float("lut_strength") || 1.0,
+          lut_space: p.option_string("lut_space") || "srgb"
         )
       end
 
@@ -366,7 +392,11 @@ module Geode
           forbid_fully_transparent: pipeline.budget_bool("forbid_fully_transparent") == true,
           target: ctx.manifest.target == "godot4" ? "godot4" : nil,
           strict: ctx.strict? || (pipeline.budget_bool("strict") == true),
-          is_atlas: true
+          is_atlas: true,
+          palette: StrataHelpers.resolve_sidecar_path(pipeline.budget_string("palette"), ctx),
+          palette_tolerance: pipeline.budget_float("palette_tolerance") || 0.0,
+          palette_alpha_threshold: pipeline.budget_int("palette_alpha_threshold") || 128,
+          max_colors: pipeline.budget_int("max_colors")
         )
       end
     end

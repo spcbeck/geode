@@ -337,4 +337,118 @@ describe Geode::Providers::Facet3D do
       Facet.load(out_glb).root.materials.should be_nil
     end
   end
+
+  it "wires bind_slots, bind_orms, materials edits, atlas, grounding/material budgets, and uv_channels" do
+    with_temp_dir do |dir|
+      raw_dir = File.join(dir, "raw")
+      tex_dir = File.join(raw_dir, "tex")
+      models_dir = File.join(raw_dir, "models")
+      res_dir = File.join(dir, "game")
+      FileUtils.mkdir_p(tex_dir)
+      FileUtils.mkdir_p(models_dir)
+      FileUtils.mkdir_p(res_dir)
+
+      src_gltf = File.join(models_dir, "prop.gltf")
+      write_grid_gltf(src_gltf, cols: 2, rows: 2)
+      parsed = JSON.parse(File.read(src_gltf)).as_h
+      mats = [JSON.parse(%({"name":"Hull","pbrMetallicRoughness":{"baseColorFactor":[1,1,1,1],"metallicFactor":0.5,"roughnessFactor":0.5}}))]
+      parsed["materials"] = JSON::Any.new(mats)
+      meshes = parsed["meshes"].as_a
+      meshes[0].as_h["primitives"].as_a[0].as_h["material"] = JSON::Any.new(0_i64)
+      File.write(src_gltf, parsed.to_json)
+
+      albedo_png = File.join(tex_dir, "hull_albedo.png")
+      ao_png = File.join(tex_dir, "hull_ao.png")
+      rough_png = File.join(tex_dir, "hull_rough.png")
+      metal_png = File.join(tex_dir, "hull_metal.png")
+      write_solid_png(albedo_png, 8, 8, 0.8_f32, 0.2_f32, 0.1_f32)
+      write_solid_png(ao_png, 8, 8, 1.0_f32, 1.0_f32, 1.0_f32, color_space: Luster::ColorSpace::Linear)
+      write_solid_png(rough_png, 8, 8, 0.6_f32, 0.6_f32, 0.6_f32, color_space: Luster::ColorSpace::Linear)
+      write_solid_png(metal_png, 8, 8, 0.2_f32, 0.2_f32, 0.2_f32, color_space: Luster::ColorSpace::Linear)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: generic
+        source_root: ./raw
+        res_root: ./game
+        pipelines:
+          - name: props
+            provider: facet.3d
+            source: models
+            output: assets/models
+            options:
+              bind_slots:
+                - "Hull:baseColor=tex/hull_albedo.png"
+              bind_orms:
+                - material: "Hull"
+                  ao: tex/hull_ao.png
+                  roughness: tex/hull_rough.png
+                  metallic: tex/hull_metal.png
+              materials:
+                - match: "Hull"
+                  double_sided: true
+                  roughness_min: 0.7
+              atlas:
+                max_size: 256
+                padding: 2
+            budgets:
+              min_y: 0.0
+              y_tol: 0.05
+              require_materials: ["Hull"]
+              forbid_untextured_materials: true
+        YAML
+
+      cfg = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path)
+      provider = Geode::Providers::Facet3D.new
+
+      units = provider.discover(cfg.pipelines[0], ctx)
+      units.size.should eq(1)
+      unit = units[0]
+      unit.inputs.should contain(albedo_png)
+      unit.inputs.should contain(ao_png)
+      unit.inputs.should contain(rough_png)
+      unit.inputs.should contain(metal_png)
+
+      provider.cook(unit, ctx)
+      out_glb = File.join(res_dir, "assets", "models", "prop.glb")
+      File.file?(out_glb).should be_true
+
+      doc = Facet.load(out_glb)
+      hull = doc.root.materials.not_nil!.first
+      hull.double_sided.should be_true
+      hull.pbr_metallic_roughness.not_nil!.base_color_texture.should_not be_nil
+      hull.pbr_metallic_roughness.not_nil!.metallic_roughness_texture.should_not be_nil
+      (hull.pbr_metallic_roughness.not_nil!.roughness_factor.not_nil! >= 0.69).should be_true
+
+      provider.check(unit, ctx).select(&.error?).should be_empty
+
+      records = provider.inspect(unit, ctx)
+      records.size.should eq(1)
+      records[0].meta["uv_channels"]?.should eq("1")
+
+      # Verify failing grounding/material budgets propagate
+      fail_manifest = File.join(dir, "fail.yml")
+      File.write(fail_manifest, <<-YAML)
+        version: 1
+        target: generic
+        source_root: ./raw
+        res_root: ./game
+        pipelines:
+          - name: props
+            provider: facet.3d
+            source: models
+            output: assets/models
+            budgets:
+              min_y: 5.0
+              require_materials: ["MissingMat"]
+        YAML
+      fail_cfg = Geode.load_manifest(fail_manifest)
+      fail_ctx = Geode::Core::BuildContext.new(fail_cfg, fail_manifest)
+      fail_unit = provider.discover(fail_cfg.pipelines[0], fail_ctx)[0]
+      diags = provider.check(fail_unit, fail_ctx)
+      diags.any?(&.error?).should be_true
+    end
+  end
 end

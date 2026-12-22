@@ -39,10 +39,26 @@ module Geode
         "shadow_expand",
         "quantize_colors",
         "dither",
+        "dither_mode",
+        "dither_strength",
+        "palette_path",
         "lossless",
         "overlay_path",
         "overlay_fit",
         "strip_opaque_alpha",
+        "png_level",
+        "png_auto_palette",
+        "ktx2_mode",
+        "generate_mipmaps",
+        "emit_normal",
+        "normal_only",
+        "normal_strength",
+        "normal_bevel_width",
+        "normal_luma_weight",
+        "normal_filter",
+        "lut_path",
+        "lut_strength",
+        "lut_space",
         "frame",
         "layers",
         "exclude_layers",
@@ -80,16 +96,31 @@ module Geode
           unit_out_dir = rel_dir == "." ? out_base : File.join(out_base, rel_dir)
           stem = File.basename(input_path, File.extname(input_path))
           out_path = File.expand_path(File.join(unit_out_dir, "#{stem}#{out_fmt.extension}"))
+          expected = [out_path]
+          meta = {"output_path" => out_path, "rel_path" => rel_path}
+
+          if unit_pipeline.option_bool("emit_normal") == true
+            normal_path = File.expand_path(File.join(unit_out_dir, "#{stem}_n#{out_fmt.extension}"))
+            expected << normal_path
+            meta["normal_output_path"] = normal_path
+          end
+
+          inputs = [input_path]
+          {"overlay_path", "lut_path", "palette_path"}.each do |sidecar_key|
+            if sc_abs = StrataHelpers.resolve_sidecar_path(unit_pipeline.option_string(sidecar_key), ctx)
+              inputs << sc_abs if File.file?(sc_abs)
+            end
+          end
 
           Core::WorkUnit.new(
             id: "#{pipeline.name}:#{rel_path}",
             pipeline: unit_pipeline,
             provider_name: name,
-            inputs: [input_path],
+            inputs: inputs.uniq,
             output_dir: File.expand_path(unit_out_dir),
-            expected_outputs: [out_path],
+            expected_outputs: expected,
             depends_on_pipelines: unit_pipeline.depends_on.dup,
-            meta: {"output_path" => out_path, "rel_path" => rel_path}
+            meta: meta
           )
         end
       rescue ex : Strata::Error | Luster::Error
@@ -98,7 +129,9 @@ module Geode
 
       def fingerprint(unit : Core::WorkUnit, ctx : Core::BuildContext) : String
         overlay_hash = StrataHelpers.sidecar_file_hash(unit.pipeline.option_string("overlay_path"), ctx)
-        "strata.sprite|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|overlay=#{overlay_hash}"
+        lut_hash = StrataHelpers.sidecar_file_hash(unit.pipeline.option_string("lut_path"), ctx)
+        pal_hash = StrataHelpers.sidecar_file_hash(unit.pipeline.option_string("palette_path"), ctx)
+        "strata.sprite|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|overlay=#{overlay_hash}|lut=#{lut_hash}|pal=#{pal_hash}"
       end
 
       def cook(unit : Core::WorkUnit, ctx : Core::BuildContext) : Core::CookOutcome
@@ -117,7 +150,10 @@ module Geode
           exclude_layers: p.option_string_array("exclude_layers"),
           include_hidden: p.option_bool("include_hidden") == true
         )
-        artifact = Helpers.build_artifact(out_path, name, unit.pipeline.name, ctx, kind: "sprite")
+        artifacts = [Helpers.build_artifact(out_path, name, unit.pipeline.name, ctx, kind: "sprite")]
+        if (norm_path = result.normal_output_path) && File.file?(norm_path)
+          artifacts << Helpers.build_artifact(norm_path, name, unit.pipeline.name, ctx, kind: "sprite")
+        end
         warnings = result.warnings.map do |msg|
           Core::Diagnostic.new(
             severity: Core::Severity::Warning,
@@ -130,7 +166,7 @@ module Geode
         end
 
         elapsed = (Time.instant - started).total_milliseconds
-        Core::CookOutcome.new(unit_id: unit.id, artifacts: [artifact], warnings: warnings, duration_ms: elapsed)
+        Core::CookOutcome.new(unit_id: unit.id, artifacts: artifacts, warnings: warnings, duration_ms: elapsed)
       rescue ex : Strata::Error | Luster::Error
         raise ProviderError.new("strata.sprite cook failed for '#{unit.id}': #{ex.message}")
       end
@@ -152,24 +188,44 @@ module Geode
         out_path = unit.meta["output_path"]
         return [] of Core::AssetRecord unless File.file?(out_path)
 
+        records = [] of Core::AssetRecord
         info = Strata.inspect_file(out_path)
         ram_bytes = StrataHelpers.estimate_2d_vram_bytes(out_path, info, ctx)
-        [
-          Core::AssetRecord.new(
-            path: out_path,
-            logical_path: ctx.logical_path(out_path),
+        records << Core::AssetRecord.new(
+          path: out_path,
+          logical_path: ctx.logical_path(out_path),
+          provider: name,
+          pipeline: unit.pipeline.name,
+          category: "sprite",
+          disk_bytes: info.file_size,
+          vram_bytes: ram_bytes,
+          width: info.width,
+          height: info.height,
+          mip_levels: info.mip_levels,
+          format: info.format.label,
+          meta: {"has_alpha" => info.has_alpha?.to_s}
+        )
+
+        if (norm_path = unit.meta["normal_output_path"]?) && File.file?(norm_path)
+          n_info = Strata.inspect_file(norm_path)
+          n_ram = StrataHelpers.estimate_2d_vram_bytes(norm_path, n_info, ctx)
+          records << Core::AssetRecord.new(
+            path: norm_path,
+            logical_path: ctx.logical_path(norm_path),
             provider: name,
             pipeline: unit.pipeline.name,
             category: "sprite",
-            disk_bytes: info.file_size,
-            vram_bytes: ram_bytes,
-            width: info.width,
-            height: info.height,
-            mip_levels: info.mip_levels,
-            format: info.format.label,
-            meta: {"has_alpha" => info.has_alpha?.to_s}
-          ),
-        ]
+            disk_bytes: n_info.file_size,
+            vram_bytes: n_ram,
+            width: n_info.width,
+            height: n_info.height,
+            mip_levels: n_info.mip_levels,
+            format: n_info.format.label,
+            meta: {"has_alpha" => n_info.has_alpha?.to_s, "role" => "normal"}
+          )
+        end
+
+        records
       rescue ex : Strata::Error | Luster::Error
         raise ProviderError.new("strata.sprite inspect failed for '#{unit.id}': #{ex.message}")
       end

@@ -221,7 +221,7 @@ describe Geode::Providers::LusterSky do
       target = Geode::Targets.resolve(cfg.target)
       cache = Geode::Engine::CacheStore.new(ctx.cache_dir)
 
-      plan = Geode::Engine::Planner.plan(ctx, registry)
+      plan = Geode::Engine::Planner.plan(ctx, registry, defer_dependent_waves: true)
       plan.total_units.should eq(2)
       report = Geode::Engine::Executor.run(plan, ctx, registry, target, cache)
       report.failed_units.should eq(0)
@@ -229,6 +229,223 @@ describe Geode::Providers::LusterSky do
       File.file?(File.join(res_dir, "assets", "textures", "ships", "normal.png")).should be_true
       File.file?(File.join(res_dir, "assets", "textures", "ships", "hull_a_albedo.png")).should be_true
       File.file?(File.join(res_dir, "assets", "textures", "ships", "hull_b_albedo.png")).should be_true
+    end
+  end
+
+  it "wires luster.pbr toksvig/height/png_compression, luster.sky seam_aware/png_compression, and sky_max_size budget" do
+    with_temp_dir do |dir|
+      raw_dir = File.join(dir, "raw")
+      mat_dir = File.join(raw_dir, "mat")
+      sky_dir = File.join(raw_dir, "sky")
+      res_dir = File.join(dir, "dist")
+      FileUtils.mkdir_p(mat_dir)
+      FileUtils.mkdir_p(sky_dir)
+      FileUtils.mkdir_p(res_dir)
+
+      write_solid_png(File.join(mat_dir, "stone_albedo.png"), 16, 16, 0.5_f32, 0.5_f32, 0.5_f32)
+      write_solid_png(File.join(mat_dir, "stone_roughness.png"), 16, 16, 0.3_f32, 0.3_f32, 0.3_f32, color_space: Luster::ColorSpace::Linear)
+      write_noisy_png(File.join(mat_dir, "stone_height.png"), 16, 16)
+      write_solid_hdr(File.join(sky_dir, "env.hdr"), 64, 32)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: generic
+        source_root: ./raw
+        res_root: ./dist
+        pipelines:
+          - name: stone
+            provider: luster.pbr
+            source: mat
+            output: textures/stone
+            options:
+              format: png
+              png_compression: fast
+              ktx2_rdo: false
+              mips: false
+              emit_material: false
+              height_to_normal: true
+              height_filter: scharr
+              height_strength: 2.0
+              height_wrap: true
+              toksvig: true
+              toksvig_strength: 1.0
+          - name: skies
+            provider: luster.sky
+            source: sky
+            output: skies
+            options:
+              to: cubemap
+              face_size: 16
+              mips: true
+              seam_aware: true
+              format: ktx2
+              png_compression: fast
+            budgets:
+              sky_max_size: 16
+        YAML
+
+      cfg = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path)
+      pbr_prov = Geode::Providers::LusterPBR.new
+      sky_prov = Geode::Providers::LusterSky.new
+
+      pbr_unit = pbr_prov.discover(cfg.pipelines[0], ctx)[0]
+      pbr_prov.cook(pbr_unit, ctx)
+      File.file?(File.join(res_dir, "textures", "stone", "stone_normal.png")).should be_true
+      File.file?(File.join(res_dir, "textures", "stone", "stone_orm.png")).should be_true
+
+      sky_unit = sky_prov.discover(cfg.pipelines[1], ctx)[0]
+      sky_prov.cook(sky_unit, ctx)
+      sky_ktx2 = File.join(res_dir, "skies", "env.ktx2")
+      File.file?(sky_ktx2).should be_true
+      sky_prov.check(sky_unit, ctx).select(&.error?).should be_empty
+    end
+  end
+
+  it "runs luster.transform geometry/unpack and luster.volume 3D KTX2 roundtrip" do
+    with_temp_dir do |dir|
+      raw_dir = File.join(dir, "raw")
+      tex_dir = File.join(raw_dir, "tex")
+      orm_dir = File.join(raw_dir, "orm")
+      vol_dir = File.join(raw_dir, "vol")
+      res_dir = File.join(dir, "dist")
+      FileUtils.mkdir_p(tex_dir)
+      FileUtils.mkdir_p(orm_dir)
+      FileUtils.mkdir_p(vol_dir)
+      FileUtils.mkdir_p(res_dir)
+
+      # Write asymmetric 8x8 normal-like image for transform crop/flip/rotate/pad
+      norm_img = Luster::Image.new(8, 8, Luster::ColorSpace::Linear)
+      8.times do |y|
+        8.times do |x|
+          norm_img.set_pixel(x, y, 0.8_f32, 0.5_f32, 1.0_f32, 1.0_f32)
+        end
+      end
+      Luster.write(File.join(tex_dir, "panel.png"), norm_img, format: Luster::Format::PNG)
+
+      write_solid_png(File.join(orm_dir, "metal_orm.png"), 4, 4, 0.9_f32, 0.4_f32, 0.1_f32, color_space: Luster::ColorSpace::Linear)
+
+      # 2x2 slice sheet of 4x4 slices => 4x4x4 volume
+      write_noisy_png(File.join(vol_dir, "noise_sheet.png"), 8, 8)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: generic
+        source_root: ./raw
+        res_root: ./dist
+        pipelines:
+          - name: xform_norm
+            provider: luster.transform
+            source: tex
+            output: out/norm
+            options:
+              crop: "1,1,4,4"
+              flip_h: true
+              rotate: 90
+              pad_width: 8
+              pad_height: 8
+              pad_mode: "#000000ff"
+              pad_anchor: center
+              normal_map: true
+              format: png
+          - name: unpack_orm
+            provider: luster.transform
+            source: orm
+            output: out/orm
+            options:
+              unpack_orm: true
+              format: png
+          - name: vol_ktx2
+            provider: luster.volume
+            source: vol
+            output: out/vol
+            options:
+              to: ktx2
+              slice_cols: 2
+              slice_rows: 2
+              mips: true
+              format: ktx2
+          - name: vol_sheet
+            provider: luster.volume
+            depends_on: [vol_ktx2]
+            source: out/vol
+            output: out/vol_sheet
+            options:
+              to: sheet
+              format: png
+        YAML
+
+      cfg = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path)
+      registry = Geode.default_registry
+      target = Geode::Targets.resolve(cfg.target)
+      cache = Geode::Engine::CacheStore.new(ctx.cache_dir)
+
+      plan = Geode::Engine::Planner.plan(ctx, registry, defer_dependent_waves: true)
+      report = Geode::Engine::Executor.run(plan, ctx, registry, target, cache)
+      report.failed_units.should eq(0)
+
+      out_norm = Luster.inspect_file(File.join(res_dir, "out", "norm", "panel.png"))
+      out_norm.width.should eq(8)
+      out_norm.height.should eq(8)
+
+      File.file?(File.join(res_dir, "out", "orm", "metal_orm_ao.png")).should be_true
+      File.file?(File.join(res_dir, "out", "orm", "metal_orm_roughness.png")).should be_true
+      File.file?(File.join(res_dir, "out", "orm", "metal_orm_metallic.png")).should be_true
+
+      ktx2_path = File.join(res_dir, "out", "vol", "noise_sheet.ktx2")
+      File.file?(ktx2_path).should be_true
+      ktx2_info = Luster.inspect_file(ktx2_path)
+      ktx2_info.width.should eq(4)
+      ktx2_info.height.should eq(4)
+      ktx2_info.depth.should eq(4)
+      (ktx2_info.mip_levels > 1).should be_true
+
+      sheet_path = File.join(res_dir, "out", "vol_sheet", "noise_sheet.png")
+      File.file?(sheet_path).should be_true
+      sheet_info = Luster.inspect_file(sheet_path)
+      sheet_info.width.should eq(8)
+      sheet_info.height.should eq(8)
+    end
+  end
+
+  it "enforces global decode_limits during Executor.run" do
+    with_temp_dir do |dir|
+      raw_dir = File.join(dir, "raw")
+      FileUtils.mkdir_p(raw_dir)
+      write_solid_png(File.join(raw_dir, "big.png"), 16, 16, 0.2_f32, 0.4_f32, 0.6_f32)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: generic
+        source_root: ./raw
+        res_root: ./dist
+        decode_limits:
+          max_pixels: 100
+        pipelines:
+          - name: xform
+            provider: luster.transform
+            source: .
+            output: out
+            options:
+              flip_h: true
+        YAML
+
+      cfg = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path)
+      registry = Geode.default_registry
+      target = Geode::Targets.resolve(cfg.target)
+      cache = Geode::Engine::CacheStore.new(ctx.cache_dir)
+      plan = Geode::Engine::Planner.plan(ctx, registry, defer_dependent_waves: true)
+
+      expect_raises(Geode::ProviderError, /limit/i) do
+        Geode::Engine::Executor.run(plan, ctx, registry, target, cache)
+      end
+      # Ensure global decode limits were restored cleanly.
+      Luster.decode_limits.max_pixels.should eq(Luster::DecodeLimits::DEFAULT_MAX_PIXELS)
     end
   end
 end

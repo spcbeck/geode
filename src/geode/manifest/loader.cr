@@ -125,6 +125,15 @@ module Geode
           end
         end
 
+        if dl = config.decode_limits
+          if (mp = dl.max_pixels) && mp <= 0_i64
+            raise ConfigError.new("decode_limits.max_pixels must be positive (got #{mp})")
+          end
+          if (mb = dl.max_decoded_mb) && mb <= 0
+            raise ConfigError.new("decode_limits.max_decoded_mb must be positive (got #{mb})")
+          end
+        end
+
         if audio_rules = config.godot.try(&.audio_import_rules)
           if thresh = audio_rules.large_wav_ram_threshold
             Core::Units.parse_bytes(thresh)

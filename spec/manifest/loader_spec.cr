@@ -253,6 +253,8 @@ describe Geode::Manifest::Loader do
       "crystalline.geo"   => {"crystallineGeoOptions", "crystallineGeoBudgets"},
       "luster.pbr"        => {"lusterPbrOptions", "lusterBudgets"},
       "luster.sky"        => {"lusterSkyOptions", "lusterBudgets"},
+      "luster.transform"  => {"lusterTransformOptions", "lusterBudgets"},
+      "luster.volume"     => {"lusterVolumeOptions", "lusterBudgets"},
       "chime.audio"       => {"chimeAudioOptions", "chimeAudioBudgets"},
       "chime.randomizer"  => {"chimeRandomizerOptions", "chimeRandomizerBudgets"},
       "chime.interactive" => {"chimeInteractiveOptions", "chimeInteractiveBudgets"},
@@ -280,6 +282,58 @@ describe Geode::Manifest::Loader do
 
       schema_opts.should eq(prov.known_option_keys.not_nil!)
       schema_bdgs.should eq(prov.known_budget_keys.not_nil!)
+    end
+  end
+
+  it "parses, merges, and validates top-level and profile decode_limits" do
+    with_temp_dir do |dir|
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: generic
+        source_root: ./raw
+        res_root: ./dist
+        decode_limits:
+          max_pixels: 4000000
+          max_decoded_mb: 64
+        profiles:
+          tight:
+            decode_limits:
+              max_pixels: 100000
+        pipelines: []
+        YAML
+
+      base_cfg = Geode.load_manifest(manifest_path)
+      base_dl = base_cfg.decode_limits.not_nil!
+      base_dl.max_pixels.should eq(4_000_000_i64)
+      base_dl.max_decoded_mb.should eq(64)
+
+      tight_cfg = Geode.load_manifest(manifest_path, profile: "tight")
+      tight_dl = tight_cfg.decode_limits.not_nil!
+      tight_dl.max_pixels.should eq(100_000_i64)
+      tight_dl.max_decoded_mb.should eq(64)
+
+      bad_pixels = File.join(dir, "bad_pixels.yml")
+      File.write(bad_pixels, <<-YAML)
+        version: 1
+        decode_limits:
+          max_pixels: 0
+        pipelines: []
+        YAML
+      expect_raises(Geode::ConfigError, /decode_limits\.max_pixels/) do
+        Geode.load_manifest(bad_pixels)
+      end
+
+      bad_mb = File.join(dir, "bad_mb.yml")
+      File.write(bad_mb, <<-YAML)
+        version: 1
+        decode_limits:
+          max_decoded_mb: -4
+        pipelines: []
+        YAML
+      expect_raises(Geode::ConfigError, /decode_limits\.max_decoded_mb/) do
+        Geode.load_manifest(bad_mb)
+      end
     end
   end
 end

@@ -60,6 +60,18 @@ module Geode
         target : Target,
         min_dup_bytes : Int64 = 1024_i64,
       ) : CheckReport
+        ctx.with_decode_limits do
+          run_inner(plan, ctx, registry, target, min_dup_bytes)
+        end
+      end
+
+      private def self.run_inner(
+        plan : Engine::BuildPlan,
+        ctx : Core::BuildContext,
+        registry : Providers::Registry,
+        target : Target,
+        min_dup_bytes : Int64 = 1024_i64,
+      ) : CheckReport
         started = Time.instant
         diagnostics = Manifest::Loader.audit(ctx.manifest, registry, ctx.manifest_path)
 

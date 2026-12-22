@@ -38,6 +38,12 @@ module Geode
           merged.budgets = target_budgets
         end
 
+        if ov_dl = profile.decode_limits
+          target_dl = merged.decode_limits || DecodeLimitsConfig.new
+          merge_decode_limits!(target_dl, ov_dl)
+          merged.decode_limits = target_dl
+        end
+
         if ov_godot = profile.godot
           target_godot = merged.godot || GodotConfig.new
           merge_godot_config!(target_godot, ov_godot)
@@ -306,6 +312,12 @@ module Geode
         target.disable_godot_dsp = ov.disable_godot_dsp unless ov.disable_godot_dsp.nil?
         target.sync_wav_loop_markers = ov.sync_wav_loop_markers unless ov.sync_wav_loop_markers.nil?
         target.sync_beat_metadata = ov.sync_beat_metadata unless ov.sync_beat_metadata.nil?
+        target.create_missing = ov.create_missing unless ov.create_missing.nil?
+      end
+
+      private def self.merge_decode_limits!(target : DecodeLimitsConfig, ov : DecodeLimitsConfig) : Nil
+        target.max_pixels = ov.max_pixels unless ov.max_pixels.nil?
+        target.max_decoded_mb = ov.max_decoded_mb unless ov.max_decoded_mb.nil?
       end
 
       private def self.merge_web_config!(target : WebConfig, ov : WebConfig) : Nil

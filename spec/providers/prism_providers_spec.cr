@@ -424,7 +424,7 @@ describe "Prism providers (prism.bake, prism.atmo, prism.shader)" do
       target = Geode::Targets.resolve(config.target)
       cache = Geode::Engine::CacheStore.new(ctx.cache_dir)
 
-      plan = Geode::Engine::Planner.plan(ctx, registry)
+      plan = Geode::Engine::Planner.plan(ctx, registry, defer_dependent_waves: true)
       report = Geode::Engine::Executor.run(plan, ctx, registry, target, cache)
       report.failed_units.should eq(0)
       report.cooked_units.should eq(3)
@@ -540,6 +540,307 @@ describe "Prism providers (prism.bake, prism.atmo, prism.shader)" do
       ctx_staging = Geode::Core::BuildContext.new(cfg_staging, manifest_path, jobs: 1)
       plan_staging = Geode::Engine::Planner.plan(ctx_staging, registry)
       provider.fingerprint(plan_staging.waves[0].units[0], ctx_staging).should_not eq(fp_res)
+    end
+  end
+
+  it "enforces require_uniforms and require_global_uniforms with per-file overrides in prism.shader" do
+    with_temp_dir do |dir|
+      File.write(File.join(dir, "project.godot"), "config_version=5\n")
+      shader_dir = File.join(dir, "shaders")
+      FileUtils.mkdir_p(shader_dir)
+
+      File.write(File.join(shader_dir, "surface.gdshader"), <<-GD)
+        shader_type spatial;
+        global uniform vec3 world_origin_offset;
+        uniform float wetness = 0.0;
+        void fragment() {
+        \tALBEDO = world_origin_offset * wetness;
+        }
+        GD
+
+      File.write(File.join(shader_dir, "ui.gdshader"), <<-GD)
+        shader_type canvas_item;
+        void fragment() {
+        \tCOLOR = vec4(1.0);
+        }
+        GD
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: .
+        res_root: .
+        cache_dir: .geode-cache
+
+        pipelines:
+          - name: shader_contracts
+            provider: prism.shader
+            source: shaders
+            output: shaders
+            overrides:
+              - match: "surface.gdshader"
+                budgets:
+                  require_uniforms: [wetness]
+                  require_global_uniforms: [world_origin_offset]
+        YAML
+
+      config = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(config, manifest_path, jobs: 2)
+      registry = Geode.default_registry
+      target = Geode::Targets.resolve(config.target)
+
+      plan = Geode::Engine::Planner.plan(ctx, registry)
+      ok_report = Geode::Reporting::Checker.run(plan, ctx, registry, target)
+      ok_report.passed?.should be_true
+
+      snapshot = Geode::Reporting::Inspector.run(plan, ctx, registry)
+      surf = snapshot.assets.find!(&.logical_path.ends_with?("surface.gdshader"))
+      surf.meta["global_uniform_names"]?.should eq("world_origin_offset")
+      surf.meta["global_uniforms"]?.should eq("1")
+
+      # Requiring a non-global uniform as global fails only that shader
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: .
+        res_root: .
+        cache_dir: .geode-cache
+
+        pipelines:
+          - name: shader_contracts
+            provider: prism.shader
+            source: shaders
+            output: shaders
+            overrides:
+              - match: "surface.gdshader"
+                budgets:
+                  require_global_uniforms: [wetness]
+        YAML
+
+      cfg_fail = Geode.load_manifest(manifest_path)
+      ctx_fail = Geode::Core::BuildContext.new(cfg_fail, manifest_path, jobs: 2)
+      plan_fail = Geode::Engine::Planner.plan(ctx_fail, registry)
+      fail_report = Geode::Reporting::Checker.run(plan_fail, ctx_fail, registry, target)
+      fail_report.passed?.should be_false
+      fail_report.diagnostics.map(&.rule).should contain("shader.missing_global_uniform")
+    end
+  end
+
+  it "bridges prism.ibl sky cubemap output through cache:// into luster.sky with face_size downscaling" do
+    with_temp_dir do |dir|
+      File.write(File.join(dir, "project.godot"), "config_version=5\n")
+      ibl_src = File.join(dir, "src", "ibl")
+      FileUtils.mkdir_p(ibl_src)
+
+      File.write(File.join(ibl_src, "campaign.ibl.yml"), <<-YAML)
+        name: campaign
+        preset: deep_space
+        source_size: [32, 16]
+        irradiance_size: [16, 8]
+        radiance_size: [32, 16]
+        radiance_samples: 4
+        emit_brdf_lut: false
+        emit_gdshaderinc: false
+        emit_sky_cubemap: true
+        sky_face_size: 32
+        sky_mips: true
+        YAML
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./src
+        res_root: ./game
+        cache_dir: .geode-cache
+
+        pipelines:
+          - name: campaign_ibl_stage
+            provider: prism.ibl
+            source: ibl
+            output: cache://sky_stage
+            options:
+              emit_sky_cubemap: true
+              sky_face_size: 32
+              sky_mips: true
+
+          - name: campaign_sky_mobile
+            provider: luster.sky
+            depends_on: [campaign_ibl_stage]
+            source: cache://sky_stage
+            match: ["*_sky.ktx2"]
+            output: assets/skies
+            options:
+              to: cubemap
+              format: ktx2
+              face_size: 16
+              mips: true
+        YAML
+
+      config = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(config, manifest_path, jobs: 2)
+      registry = Geode.default_registry
+      target = Geode::Targets.resolve(config.target)
+      cache = Geode::Engine::CacheStore.new(ctx.cache_dir)
+
+      plan = Geode::Engine::Planner.plan(ctx, registry, defer_dependent_waves: true)
+      report = Geode::Engine::Executor.run(plan, ctx, registry, target, cache)
+      report.failed_units.should eq(0)
+
+      mobile_sky = File.join(dir, "game", "assets", "skies", "campaign_sky.ktx2")
+      File.file?(mobile_sky).should be_true
+      info = Luster.inspect_file(mobile_sky)
+      info.width.should eq(16)
+      info.height.should eq(16)
+      info.face_count.should eq(6)
+      info.mip_levels.should eq(5)
+    end
+  end
+
+  it "voxelizes a crystalline.geo mesh staged in cache:// via prism.vol" do
+    with_temp_dir do |dir|
+      File.write(File.join(dir, "project.godot"), "config_version=5\n")
+      geo_src = File.join(dir, "src", "geo")
+      vol_src = File.join(dir, "src", "volumes")
+      FileUtils.mkdir_p(geo_src)
+      FileUtils.mkdir_p(vol_src)
+
+      File.write(File.join(geo_src, "tower.cryst.yml"), Crystalline.starter_recipe_yaml("truss"))
+      File.write(File.join(vol_src, "tower_occ.vol.yml"), <<-YAML)
+        name: tower_occ
+        source_mesh: cache://geo_stage/tower.glb
+        output_dimensions: [8, 8, 8]
+        mode: six_axis
+        march_steps: 6
+        ao_rays: 8
+        ao_steps: 4
+        emit_gdshaderinc: true
+        YAML
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./src
+        res_root: ./game
+        cache_dir: .geode-cache
+
+        pipelines:
+          - name: geo_stage
+            provider: crystalline.geo
+            source: geo
+            output: cache://geo_stage
+
+          - name: tower_vol
+            provider: prism.vol
+            depends_on: [geo_stage]
+            source: volumes
+            output: assets/volumes
+            options:
+              voxel_padding: 0.08
+        YAML
+
+      config = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(config, manifest_path, jobs: 2)
+      registry = Geode.default_registry
+      target = Geode::Targets.resolve(config.target)
+      cache = Geode::Engine::CacheStore.new(ctx.cache_dir)
+
+      plan = Geode::Engine::Planner.plan(ctx, registry, defer_dependent_waves: true)
+      report = Geode::Engine::Executor.run(plan, ctx, registry, target, cache)
+      report.failed_units.should eq(0)
+
+      inc_path = File.join(dir, "game", "assets", "volumes", "tower_occ_vol.gdshaderinc")
+      File.file?(inc_path).should be_true
+      inc = File.read(inc_path)
+      inc.should contain("PRISM_VOL_BOUNDS_MIN")
+      inc.should contain("prism_vol_world_to_uvw")
+    end
+  end
+
+  it "preserves prism.bake recipe normal_map and supports normal_map and prism.ibl sky_format overrides" do
+    with_temp_dir do |dir|
+      raw_dir = File.join(dir, "raw")
+      bake_dir = File.join(raw_dir, "bake")
+      ibl_dir = File.join(raw_dir, "ibl")
+      res_dir = File.join(dir, "dist")
+      FileUtils.mkdir_p(bake_dir)
+      FileUtils.mkdir_p(ibl_dir)
+      FileUtils.mkdir_p(res_dir)
+
+      File.write(File.join(bake_dir, "rock.prism.yml"), <<-YAML)
+        name: rock_n
+        dimensions: [16, 16]
+        format: png
+        normal_map: true
+        emit_godot_import: true
+        channels:
+          r:
+            generator: perlin2
+            period: 4.0
+        YAML
+
+      File.write(File.join(ibl_dir, "space.ibl.yml"), <<-YAML)
+        name: space
+        preset: deep_space
+        source_width: 32
+        source_height: 16
+        irradiance_width: 16
+        irradiance_height: 8
+        radiance_width: 32
+        radiance_height: 16
+        radiance_samples: 4
+        emit_sky_cubemap: true
+        sky_face_size: 16
+        sky_mips: false
+        sky_format: ktx2
+        YAML
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: generic
+        source_root: ./raw
+        res_root: ./dist
+        pipelines:
+          - name: bakes
+            provider: prism.bake
+            source: bake
+            output: textures/bake
+          - name: bakes_flat
+            provider: prism.bake
+            source: bake
+            output: textures/bake_flat
+            options:
+              normal_map: false
+          - name: ibl_dds
+            provider: prism.ibl
+            source: ibl
+            output: env
+            options:
+              sky_format: dds
+        YAML
+
+      cfg = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path)
+      bake_prov = Geode::Providers::PrismBake.new
+      ibl_prov = Geode::Providers::PrismIbl.new
+
+      bake_unit = bake_prov.discover(cfg.pipelines[0], ctx)[0]
+      bake_prov.cook(bake_unit, ctx)
+      norm_imp = File.read(File.join(res_dir, "textures", "bake", "rock_n.png.import"))
+      norm_imp.should contain("compress/normal_map=1")
+
+      flat_unit = bake_prov.discover(cfg.pipelines[1], ctx)[0]
+      bake_prov.cook(flat_unit, ctx)
+      flat_imp = File.read(File.join(res_dir, "textures", "bake_flat", "rock_n.png.import"))
+      flat_imp.should contain("compress/normal_map=0")
+
+      ibl_unit = ibl_prov.discover(cfg.pipelines[2], ctx)[0]
+      ibl_unit.expected_outputs.any?(&.ends_with?(".dds")).should be_true
+      ibl_prov.cook(ibl_unit, ctx)
+      File.file?(File.join(res_dir, "env", "space_sky.dds")).should be_true
     end
   end
 end

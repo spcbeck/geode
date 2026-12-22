@@ -77,6 +77,21 @@ module Geode
         @unit_jobs_mutex = Sync::Mutex.new
       end
 
+      def with_decode_limits(&)
+        dl = @manifest.decode_limits
+        if dl && (dl.max_pixels || dl.max_decoded_mb)
+          limits = Luster::DecodeLimits.from_mb(
+            max_pixels: dl.max_pixels,
+            max_decoded_mb: dl.max_decoded_mb
+          )
+          Luster.with_decode_limits(limits) do
+            yield
+          end
+        else
+          yield
+        end
+      end
+
       def inspect_image(path : String) : Luster::ImageInfo
         expanded = File.expand_path(path)
         if st = File.info?(expanded)

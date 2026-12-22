@@ -14,6 +14,7 @@ module Geode
         "scale",
         "vram_compress",
         "mipmaps",
+        "normal_map",
       }
 
       KNOWN_BUDGETS = Set{
@@ -204,6 +205,7 @@ module Geode
         emit_imp_opt = pipeline.option_bool("emit_godot_import")
         vram_comp_opt = pipeline.option_bool("vram_compress")
         mipmaps_opt = pipeline.option_bool("mipmaps")
+        normal_map_opt = pipeline.option_bool("normal_map")
 
         fmt_override, depth_from_fmt = resolve_format(fmt_str, bit_depth_opt)
         default_godot_imp = ctx.manifest.target == "godot4" && !pipeline.staging?
@@ -219,6 +221,7 @@ module Geode
           emit_imp = emit_imp_opt.nil? ? (r.emit_godot_import? || default_godot_imp) : emit_imp_opt
           vram_comp = vram_comp_opt.nil? ? r.vram_compress? : vram_comp_opt
           mips = mipmaps_opt.nil? ? r.mipmaps? : mipmaps_opt
+          normal_map = normal_map_opt.nil? ? r.normal_map? : normal_map_opt
           fmt = fmt_override || r.format
           depth = depth_from_fmt || r.bit_depth
 
@@ -233,7 +236,8 @@ module Geode
             vram_compress: vram_comp,
             mipmaps: mips,
             channels: r.channels,
-            output: r.output
+            output: r.output,
+            normal_map: normal_map
           )
         end
       end

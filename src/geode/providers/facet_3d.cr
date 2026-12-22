@@ -68,6 +68,14 @@ module Geode
         "lod_remesh_resolution",
         "externalize_images",
         "replace_images",
+        "bind_slots",
+        "bind_orms",
+        "replace_material_slots",
+        "replace_preserve_format",
+        "replace_lossless",
+        "replace_quality",
+        "materials",
+        "atlas",
         "collider",
         "bake_maps",
         "bake_size",
@@ -119,6 +127,21 @@ module Geode
         "max_splats",
         "forbid_uncompressed_splats",
         "require_physics_collider",
+        "min_y",
+        "max_y",
+        "y_tol",
+        "min_y_min",
+        "min_y_max",
+        "max_y_min",
+        "max_y_max",
+        "center_x_tol",
+        "center_z_tol",
+        "require_materials",
+        "require_material_prefixes",
+        "forbid_material_prefixes",
+        "forbid_material_regexes",
+        "forbid_untextured_materials",
+        "allow_untextured_materials",
       }
 
       def known_option_keys : Set(String)?
@@ -144,9 +167,7 @@ module Geode
 
         imported_pipelines = ctx.manifest.imported_facet_pipelines
         has_overrides = !pipeline.overrides.empty?
-        base_replacement_paths = resolve_replace_images(pipeline, ctx).compact_map do |rep|
-          File.file?(rep.file_path) ? rep.file_path : nil
-        end
+        base_replacement_paths = resolve_external_texture_inputs(pipeline, ctx)
 
         files.compact_map do |input_path|
           if imported_pipelines.any? { |cfg| Facet::PipelineConfig.excluded?(input_path, cfg) }
@@ -168,9 +189,7 @@ module Geode
             [] of String
           end
           replacement_paths = if has_overrides && !unit_pipeline.same?(pipeline)
-                                resolve_replace_images(unit_pipeline, ctx).compact_map do |rep|
-                                  File.file?(rep.file_path) ? rep.file_path : nil
-                                end
+                                resolve_external_texture_inputs(unit_pipeline, ctx)
                               else
                                 base_replacement_paths
                               end
@@ -213,7 +232,9 @@ module Geode
         lod_opts = build_lod_options(unit.pipeline, unit.output_dir, input_path, opt_opts, ctx)
         bake_opts = build_bake_options(unit.pipeline, unit.output_dir, opt_opts, ctx)
         ext_opts = build_externalize_images_options(unit.pipeline, ctx)
-        replacements = resolve_replace_images(unit.pipeline, ctx)
+        replace_opts = build_replace_image_options(unit.pipeline, ctx)
+        mat_edits = build_mat_options(unit.pipeline)
+        atlas_opts = build_atlas_options(unit.pipeline)
         collider_opts = build_collider_options(unit.pipeline)
 
         artifacts = [] of Core::Artifact
@@ -225,14 +246,14 @@ module Geode
           prep_opts = build_prep_optimize_options(opt_opts)
 
           if b_opts = bake_opts
-            apply_pre_optimize_transforms!(base_doc, replacements, nil)
+            apply_pre_optimize_transforms!(base_doc, replace_opts, mat_edits, atlas_opts, nil)
             Facet::Transforms::Optimize.apply(base_doc, build_pre_bake_optimize_options(prep_opts))
             bake_rep = Facet::Transforms::Bake.apply(base_doc, b_opts, output_path: out_path, input_label: input_path, input_bytes: input_bytes)
             append_bake_sidecar_artifacts(artifacts, bake_rep, unit.pipeline.name, ctx)
-            apply_pre_optimize_transforms!(base_doc, [] of Facet::Transforms::ImageReplacement, collider_opts)
+            apply_pre_optimize_transforms!(base_doc, nil, [] of Facet::Transforms::MatOptions, nil, collider_opts)
             Facet::Transforms::Optimize.apply(base_doc, build_post_bake_prep_optimize_options(prep_opts))
           else
-            apply_pre_optimize_transforms!(base_doc, replacements, collider_opts)
+            apply_pre_optimize_transforms!(base_doc, replace_opts, mat_edits, atlas_opts, collider_opts)
             # Prepare geometry/scene transforms without texture encoding, quantization, or meshopt compression
             # so both LOD0 and simplified LOD tiers branch from full-precision float geometry & raw textures.
             Facet::Transforms::Optimize.apply(base_doc, prep_opts)
@@ -278,11 +299,11 @@ module Geode
         elsif b_opts = bake_opts
           doc = Facet.load(input_path, strict: true)
           input_bytes = File.size(input_path).to_i64
-          apply_pre_optimize_transforms!(doc, replacements, nil)
+          apply_pre_optimize_transforms!(doc, replace_opts, mat_edits, atlas_opts, nil)
           Facet::Transforms::Optimize.apply(doc, build_pre_bake_optimize_options(opt_opts))
           bake_rep = Facet::Transforms::Bake.apply(doc, b_opts, output_path: out_path, input_label: input_path, input_bytes: input_bytes)
           append_bake_sidecar_artifacts(artifacts, bake_rep, unit.pipeline.name, ctx)
-          apply_pre_optimize_transforms!(doc, [] of Facet::Transforms::ImageReplacement, collider_opts)
+          apply_pre_optimize_transforms!(doc, nil, [] of Facet::Transforms::MatOptions, nil, collider_opts)
           Facet::Transforms::Optimize.apply(doc, build_post_bake_full_optimize_options(opt_opts))
           if ext = ext_opts
             ext_report = Facet::Transforms::ExternalizeImages.apply(doc, out_path, ext, input_label: input_path)
@@ -292,9 +313,9 @@ module Geode
             Facet::Packer.save_document(doc, out_path)
           end
           append_output_artifacts(artifacts, out_path, unit.pipeline.name, ctx, kind: "mesh")
-        elsif !replacements.empty? || collider_opts || !ext_opts.nil?
+        elsif replace_opts || !mat_edits.empty? || atlas_opts || collider_opts || !ext_opts.nil?
           doc = Facet.load(input_path, strict: true)
-          apply_pre_optimize_transforms!(doc, replacements, collider_opts)
+          apply_pre_optimize_transforms!(doc, replace_opts, mat_edits, atlas_opts, collider_opts)
           Facet::Transforms::Optimize.apply(doc, opt_opts)
           if ext = ext_opts
             ext_report = Facet::Transforms::ExternalizeImages.apply(doc, out_path, ext, input_label: input_path)
@@ -1010,7 +1031,22 @@ module Geode
           include_metrics: pipeline.budget_bool("include_metrics") == true,
           max_splats: parse_optional_count(pipeline.budgets["max_splats"]?),
           forbid_uncompressed_splats: pipeline.budget_bool("forbid_uncompressed_splats") == true,
-          require_physics_collider: pipeline.budget_bool("require_physics_collider") == true
+          require_physics_collider: pipeline.budget_bool("require_physics_collider") == true,
+          min_y: pipeline.budget_float("min_y"),
+          max_y: pipeline.budget_float("max_y"),
+          y_tol: pipeline.budget_float("y_tol") || 0.02,
+          min_y_min: pipeline.budget_float("min_y_min"),
+          min_y_max: pipeline.budget_float("min_y_max"),
+          max_y_min: pipeline.budget_float("max_y_min"),
+          max_y_max: pipeline.budget_float("max_y_max"),
+          center_x_tol: pipeline.budget_float("center_x_tol"),
+          center_z_tol: pipeline.budget_float("center_z_tol"),
+          require_materials: pipeline.budget_string_array("require_materials") || [] of String,
+          require_material_prefixes: parse_require_node_prefixes(pipeline.budgets["require_material_prefixes"]?),
+          forbid_material_prefixes: pipeline.budget_string_array("forbid_material_prefixes") || [] of String,
+          forbid_material_regexes: pipeline.budget_string_array("forbid_material_regexes") || [] of String,
+          forbid_untextured_materials: pipeline.budget_bool("forbid_untextured_materials") == true,
+          allow_untextured_materials: pipeline.budget_string_array("allow_untextured_materials") || [] of String
         )
 
         imported = ctx.manifest.imported_facet_budgets
@@ -1083,6 +1119,24 @@ module Geode
         dst.max_texel_density = src.max_texel_density unless src.max_texel_density.nil?
         dst.check_non_manifold = src.check_non_manifold unless src.check_non_manifold.nil?
         dst.include_metrics = src.include_metrics unless src.include_metrics.nil?
+        dst.max_splats = src.max_splats unless src.max_splats.nil?
+        dst.forbid_uncompressed_splats = src.forbid_uncompressed_splats unless src.forbid_uncompressed_splats.nil?
+        dst.require_physics_collider = src.require_physics_collider unless src.require_physics_collider.nil?
+        dst.min_y = src.min_y unless src.min_y.nil?
+        dst.max_y = src.max_y unless src.max_y.nil?
+        dst.y_tol = src.y_tol unless src.y_tol.nil?
+        dst.min_y_min = src.min_y_min unless src.min_y_min.nil?
+        dst.min_y_max = src.min_y_max unless src.min_y_max.nil?
+        dst.max_y_min = src.max_y_min unless src.max_y_min.nil?
+        dst.max_y_max = src.max_y_max unless src.max_y_max.nil?
+        dst.center_x_tol = src.center_x_tol unless src.center_x_tol.nil?
+        dst.center_z_tol = src.center_z_tol unless src.center_z_tol.nil?
+        dst.require_materials = src.require_materials unless src.require_materials.nil?
+        dst.require_material_prefixes = src.require_material_prefixes unless src.require_material_prefixes.nil?
+        dst.forbid_material_prefixes = src.forbid_material_prefixes unless src.forbid_material_prefixes.nil?
+        dst.forbid_material_regexes = src.forbid_material_regexes unless src.forbid_material_regexes.nil?
+        dst.forbid_untextured_materials = src.forbid_untextured_materials unless src.forbid_untextured_materials.nil?
+        dst.allow_untextured_materials = src.allow_untextured_materials unless src.allow_untextured_materials.nil?
       end
 
       private def build_externalize_images_options(
@@ -1179,6 +1233,55 @@ module Geode
         result
       end
 
+      private def resolve_external_texture_inputs(
+        pipeline : Manifest::PipelineEntry,
+        ctx : Core::BuildContext,
+      ) : Array(String)
+        paths = [] of String
+        resolve_replace_images(pipeline, ctx).each do |rep|
+          paths << rep.file_path if File.file?(rep.file_path)
+        end
+        resolve_replace_material_slots(pipeline, ctx).each do |rep|
+          paths << rep.file_path if File.file?(rep.file_path)
+        end
+        resolve_bind_slots(pipeline, ctx).each do |spec|
+          paths << spec.file_path if File.file?(spec.file_path)
+        end
+        resolve_bind_orms(pipeline, ctx).each do |spec|
+          if (ao = spec.ao_path) && File.file?(ao)
+            paths << ao
+          end
+          if (rough = spec.roughness_path) && File.file?(rough)
+            paths << rough
+          end
+          if (metal = spec.metallic_path) && File.file?(metal)
+            paths << metal
+          end
+        end
+        paths.uniq
+      end
+
+      private def build_replace_image_options(
+        pipeline : Manifest::PipelineEntry,
+        ctx : Core::BuildContext,
+      ) : Facet::Transforms::ReplaceImageOptions?
+        replacements = resolve_replace_images(pipeline, ctx)
+        material_slots = resolve_replace_material_slots(pipeline, ctx)
+        bind_slots = resolve_bind_slots(pipeline, ctx)
+        bind_orms = resolve_bind_orms(pipeline, ctx)
+        return if replacements.empty? && material_slots.empty? && bind_slots.empty? && bind_orms.empty?
+
+        Facet::Transforms::ReplaceImageOptions.new(
+          replacements: replacements,
+          material_slots: material_slots,
+          bind_slots: bind_slots,
+          bind_orms: bind_orms,
+          preserve_format: pipeline.option_bool("replace_preserve_format") == true,
+          lossless: pipeline.option_bool("replace_lossless") == true,
+          quality: pipeline.option_int("replace_quality") || 90
+        )
+      end
+
       private def resolve_replace_images(
         pipeline : Manifest::PipelineEntry,
         ctx : Core::BuildContext,
@@ -1199,6 +1302,212 @@ module Geode
           replacements << Facet::Transforms::ImageReplacement.new(target_key, resolved)
         end
         replacements
+      end
+
+      private def resolve_replace_material_slots(
+        pipeline : Manifest::PipelineEntry,
+        ctx : Core::BuildContext,
+      ) : Array(Facet::Transforms::MaterialSlotReplacement)
+        val = pipeline.options["replace_material_slots"]?
+        return [] of Facet::Transforms::MaterialSlotReplacement unless val
+        raw = val.raw
+        unless raw.is_a?(Array)
+          raise ConfigError.new("Pipeline '#{pipeline.name}' options.replace_material_slots must be an array of {material, slot, path} objects")
+        end
+
+        result = [] of Facet::Transforms::MaterialSlotReplacement
+        raw.each do |entry_any|
+          entry = entry_any.raw
+          unless entry.is_a?(Hash)
+            raise ConfigError.new("Pipeline '#{pipeline.name}' options.replace_material_slots entries must be objects")
+          end
+          mat = entry["material"]?.try(&.raw).try(&.to_s)
+          slot = entry["slot"]?.try(&.raw).try(&.to_s)
+          path_raw = entry["path"]?.try(&.raw).try(&.to_s)
+          if mat.nil? || mat.empty? || slot.nil? || slot.empty? || path_raw.nil? || path_raw.empty?
+            raise ConfigError.new("Pipeline '#{pipeline.name}' options.replace_material_slots entry requires non-empty material, slot, and path")
+          end
+          new_name = entry["new_name"]?.try(&.raw).try(&.to_s)
+          result << Facet::Transforms::MaterialSlotReplacement.new(
+            material_glob: mat,
+            slot: slot,
+            file_path: resolve_asset_reference(path_raw, ctx),
+            new_name: new_name
+          )
+        end
+        result
+      end
+
+      private def resolve_bind_slots(
+        pipeline : Manifest::PipelineEntry,
+        ctx : Core::BuildContext,
+      ) : Array(Facet::Transforms::SlotBindingSpec)
+        val = pipeline.options["bind_slots"]?
+        return [] of Facet::Transforms::SlotBindingSpec unless val
+        raw = val.raw
+        unless raw.is_a?(Array)
+          raise ConfigError.new("Pipeline '#{pipeline.name}' options.bind_slots must be an array of 'MATERIAL_GLOB:SLOT=PATH' strings or objects")
+        end
+
+        result = [] of Facet::Transforms::SlotBindingSpec
+        raw.each do |entry_any|
+          case entry = entry_any.raw
+          when String
+            eq_idx = entry.index('=')
+            unless eq_idx
+              raise ConfigError.new("Pipeline '#{pipeline.name}' options.bind_slots entry '#{entry}' must be 'MATERIAL_GLOB:SLOT=PATH'")
+            end
+            lhs = entry[0...eq_idx]
+            path_raw = entry[(eq_idx + 1)..].strip
+            colon_idx = lhs.rindex(':')
+            if colon_idx.nil? || path_raw.empty?
+              raise ConfigError.new("Pipeline '#{pipeline.name}' options.bind_slots entry '#{entry}' must be 'MATERIAL_GLOB:SLOT=PATH'")
+            end
+            mat = lhs[0...colon_idx].strip
+            slot = lhs[(colon_idx + 1)..].strip
+            if mat.empty? || slot.empty?
+              raise ConfigError.new("Pipeline '#{pipeline.name}' options.bind_slots entry '#{entry}' must be 'MATERIAL_GLOB:SLOT=PATH'")
+            end
+            result << Facet::Transforms::SlotBindingSpec.new(
+              material_glob: mat,
+              slot: slot,
+              file_path: resolve_asset_reference(path_raw, ctx)
+            )
+          when Hash
+            mat = entry["material"]?.try(&.raw).try(&.to_s)
+            slot = entry["slot"]?.try(&.raw).try(&.to_s)
+            path_raw = entry["path"]?.try(&.raw).try(&.to_s)
+            if mat.nil? || mat.empty? || slot.nil? || slot.empty? || path_raw.nil? || path_raw.empty?
+              raise ConfigError.new("Pipeline '#{pipeline.name}' options.bind_slots entry requires non-empty material, slot, and path")
+            end
+            image_name = entry["image_name"]?.try(&.raw).try(&.to_s)
+            result << Facet::Transforms::SlotBindingSpec.new(
+              material_glob: mat,
+              slot: slot,
+              file_path: resolve_asset_reference(path_raw, ctx),
+              image_name: image_name
+            )
+          else
+            raise ConfigError.new("Pipeline '#{pipeline.name}' options.bind_slots entries must be strings or objects")
+          end
+        end
+        result
+      end
+
+      private def resolve_bind_orms(
+        pipeline : Manifest::PipelineEntry,
+        ctx : Core::BuildContext,
+      ) : Array(Facet::Transforms::OrmBindingSpec)
+        val = pipeline.options["bind_orms"]?
+        return [] of Facet::Transforms::OrmBindingSpec unless val
+        raw = val.raw
+        unless raw.is_a?(Array)
+          raise ConfigError.new("Pipeline '#{pipeline.name}' options.bind_orms must be an array of objects")
+        end
+
+        result = [] of Facet::Transforms::OrmBindingSpec
+        raw.each do |entry_any|
+          entry = entry_any.raw
+          unless entry.is_a?(Hash)
+            raise ConfigError.new("Pipeline '#{pipeline.name}' options.bind_orms entries must be objects")
+          end
+          mat = entry["material"]?.try(&.raw).try(&.to_s)
+          if mat.nil? || mat.empty?
+            raise ConfigError.new("Pipeline '#{pipeline.name}' options.bind_orms entry requires non-empty material")
+          end
+          ao_path = entry["ao"]?.try(&.raw).try(&.to_s).try { |p_str| p_str.empty? ? nil : resolve_asset_reference(p_str, ctx) }
+          rough_path = entry["roughness"]?.try(&.raw).try(&.to_s).try { |p_str| p_str.empty? ? nil : resolve_asset_reference(p_str, ctx) }
+          metal_path = entry["metallic"]?.try(&.raw).try(&.to_s).try { |p_str| p_str.empty? ? nil : resolve_asset_reference(p_str, ctx) }
+          format = entry["format"]?.try(&.raw).try(&.to_s) || "png"
+          quality = entry["quality"]?.try(&.as_i?) || 90
+          image_name = entry["image_name"]?.try(&.raw).try(&.to_s)
+          result << Facet::Transforms::OrmBindingSpec.new(
+            material_glob: mat,
+            ao_path: ao_path,
+            roughness_path: rough_path,
+            metallic_path: metal_path,
+            format: format,
+            quality: quality,
+            image_name: image_name
+          )
+        end
+        result
+      end
+
+      private def build_mat_options(pipeline : Manifest::PipelineEntry) : Array(Facet::Transforms::MatOptions)
+        val = pipeline.options["materials"]?
+        return [] of Facet::Transforms::MatOptions unless val
+        raw = val.raw
+        unless raw.is_a?(Array)
+          raise ConfigError.new("Pipeline '#{pipeline.name}' options.materials must be an array of material edit objects")
+        end
+
+        result = [] of Facet::Transforms::MatOptions
+        raw.each do |entry_any|
+          entry = entry_any.raw
+          unless entry.is_a?(Hash)
+            raise ConfigError.new("Pipeline '#{pipeline.name}' options.materials entries must be objects")
+          end
+          match_globs = if m_any = entry["match"]?
+                          parsed = parse_yaml_string_array(m_any)
+                          parsed.empty? ? ["*"] : parsed
+                        else
+                          ["*"]
+                        end
+          result << Facet::Transforms::MatOptions.new(
+            match_globs: match_globs,
+            roughness: optional_yaml_float(entry["roughness"]?),
+            roughness_min: optional_yaml_float(entry["roughness_min"]?),
+            roughness_max: optional_yaml_float(entry["roughness_max"]?),
+            metallic: optional_yaml_float(entry["metallic"]?),
+            metallic_min: optional_yaml_float(entry["metallic_min"]?),
+            metallic_max: optional_yaml_float(entry["metallic_max"]?),
+            double_sided: entry["double_sided"]?.try(&.as_bool?),
+            alpha_mode: entry["alpha_mode"]?.try(&.raw).try(&.to_s),
+            alpha_cutoff: optional_yaml_float(entry["alpha_cutoff"]?),
+            remove_extensions: parse_yaml_string_array(entry["remove_extensions"]?)
+          )
+        end
+        result
+      end
+
+      private def build_atlas_options(pipeline : Manifest::PipelineEntry) : Facet::Transforms::AtlasOptions?
+        val = pipeline.options["atlas"]?
+        return unless val
+
+        case raw = val.raw
+        when Nil
+          nil
+        when Bool
+          raw ? Facet::Transforms::AtlasOptions.new : nil
+        when Hash
+          max_size = raw["max_size"]?.try(&.as_i?) || 4096
+          padding = raw["padding"]?.try(&.as_i?) || 4
+          format = raw["format"]?.try(&.raw).try(&.to_s) || "png"
+          quality = raw["quality"]?.try(&.as_i?) || 90
+          lossless = raw["lossless"]?.try(&.as_bool?)
+          join = raw["join"]?.try(&.as_bool?)
+          inc_untex = raw["include_untextured"]?.try(&.as_bool?)
+          Facet::Transforms::AtlasOptions.new(
+            max_size: max_size,
+            padding: padding,
+            format: format,
+            quality: quality,
+            lossless: lossless.nil? ? true : lossless,
+            join: join.nil? ? true : join,
+            include_untextured: inc_untex.nil? ? true : inc_untex,
+            preserve_materials: parse_yaml_string_array(raw["preserve_materials"]?),
+            preserve_nodes: parse_yaml_string_array(raw["preserve_nodes"]?)
+          )
+        else
+          raise ConfigError.new("Pipeline '#{pipeline.name}' options.atlas must be a boolean or object")
+        end
+      end
+
+      private def optional_yaml_float(val : YAML::Any?) : Float64?
+        return unless val
+        return if val.raw.nil?
+        val.as_f? || val.as_i?.try(&.to_f64)
       end
 
       private def resolve_asset_reference(raw : String, ctx : Core::BuildContext) : String
@@ -1263,6 +1572,7 @@ module Geode
       end
 
       private def append_phase3_meta(meta : Hash(String, String), report : Facet::Inspector::Report) : Nil
+        meta["uv_channels"] = report.uv_channels.to_s if report.uv_channels > 0
         meta["splats"] = report.splats.to_s if report.splats > 0
         meta["splat_primitives"] = report.splat_primitives.to_s if report.splat_primitives > 0
         meta["compressed_splat_primitives"] = report.compressed_splat_primitives.to_s if report.compressed_splat_primitives > 0
@@ -1273,11 +1583,19 @@ module Geode
 
       private def apply_pre_optimize_transforms!(
         doc : Facet::Document,
-        replacements : Array(Facet::Transforms::ImageReplacement),
+        replace_opts : Facet::Transforms::ReplaceImageOptions?,
+        mat_edits : Array(Facet::Transforms::MatOptions),
+        atlas_opts : Facet::Transforms::AtlasOptions?,
         collider_opts : Facet::Transforms::ColliderOptions?,
       ) : Nil
-        unless replacements.empty?
-          Facet::Transforms::ReplaceImage.apply(doc, Facet::Transforms::ReplaceImageOptions.new(replacements))
+        if rep = replace_opts
+          Facet::Transforms::ReplaceImage.apply(doc, rep)
+        end
+        mat_edits.each do |mat_opts|
+          Facet::Transforms::Mat.apply(doc, mat_opts)
+        end
+        if ao = atlas_opts
+          Facet::Transforms::Atlas.apply(doc, ao)
         end
         if opts = collider_opts
           Facet::Transforms::Collider.apply(doc, opts)

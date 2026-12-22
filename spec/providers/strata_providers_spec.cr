@@ -1171,4 +1171,136 @@ describe "Geode Strata providers (strata.sprite & strata.atlas)" do
       fleet_frames.should contain("\"name\": &\"cruiser/thrust\"")
     end
   end
+
+  it "wires bevel normals, .cube LUT grading, fixed palettes, Bayer dithering, png_level, and palette/max_colors budgets" do
+    with_temp_dir do |dir|
+      raw_dir = File.join(dir, "raw")
+      sprite_dir = File.join(raw_dir, "sprites")
+      atlas_dir = File.join(raw_dir, "atlas")
+      tile_dir = File.join(raw_dir, "tiles")
+      res_dir = File.join(dir, "dist")
+      FileUtils.mkdir_p(sprite_dir)
+      FileUtils.mkdir_p(atlas_dir)
+      FileUtils.mkdir_p(tile_dir)
+      FileUtils.mkdir_p(res_dir)
+
+      # Write a 4-color sprite with transparent border so bevel normal generation is non-trivial.
+      gem_img = Luster::Image.new(12, 12, Luster::ColorSpace::SRGB)
+      12.times do |y|
+        12.times do |x|
+          if x >= 2 && x <= 9 && y >= 2 && y <= 9
+            gem_img.set_pixel(x, y, (x * 20 / 255.0).to_f32, 0.4_f32, (y * 20 / 255.0).to_f32, 1.0_f32)
+          else
+            gem_img.set_pixel(x, y, 0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32)
+          end
+        end
+      end
+      Luster.write(File.join(sprite_dir, "gem.png"), gem_img, format: Luster::Format::PNG)
+      Luster.write(File.join(atlas_dir, "gem.png"), gem_img, format: Luster::Format::PNG)
+      write_solid_png(File.join(tile_dir, "sheet.png"), 16, 8, 0.2_f32, 0.6_f32, 0.9_f32)
+
+      # Minimal identity 2x2x2 .cube LUT
+      lut_path = File.join(raw_dir, "identity.cube")
+      File.write(lut_path, <<-CUBE)
+        LUT_3D_SIZE 2
+        0.0 0.0 0.0
+        1.0 0.0 0.0
+        0.0 1.0 0.0
+        1.0 1.0 0.0
+        0.0 0.0 1.0
+        1.0 0.0 1.0
+        0.0 1.0 1.0
+        1.0 1.0 1.0
+        CUBE
+
+      # Minimal 2-color hex palette
+      pal_path = File.join(raw_dir, "tiny.hex")
+      File.write(pal_path, "#000000\n#ffffff\n")
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: generic
+        source_root: ./raw
+        res_root: ./dist
+        pipelines:
+          - name: gem_sprite
+            provider: strata.sprite
+            source: sprites
+            output: out/sprites
+            options:
+              emit_normal: true
+              normal_strength: 3.0
+              normal_bevel_width: 2.0
+              normal_filter: scharr
+              lut_path: raw/identity.cube
+              lut_strength: 0.5
+              lut_space: srgb
+              palette_path: raw/tiny.hex
+              dither_mode: bayer4
+              dither_strength: 0.8
+              png_level: fast
+            budgets:
+              palette: raw/tiny.hex
+              max_colors: 2
+              palette_tolerance: 0.05
+          - name: gem_atlas
+            provider: strata.atlas
+            source: atlas
+            output: out/atlas
+            options:
+              name: props
+              auto_normal: true
+              normal_strength: 2.5
+              lut_path: raw/identity.cube
+              palette_path: raw/tiny.hex
+              dither_mode: bayer2
+              png_level: fast
+            budgets:
+              max_colors: 4
+          - name: world_tiles
+            provider: strata.tileset
+            source: tiles
+            output: out/tiles
+            options:
+              tile_width: 8
+              tile_height: 8
+              lut_path: raw/identity.cube
+              palette_path: raw/tiny.hex
+              dither_mode: none
+              png_level: fast
+            budgets:
+              max_colors: 4
+        YAML
+
+      cfg = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path)
+      sprite_prov = Geode::Providers::StrataSprite.new
+      atlas_prov = Geode::Providers::StrataAtlas.new
+      tile_prov = Geode::Providers::StrataTileSet.new
+
+      sprite_unit = sprite_prov.discover(cfg.pipelines[0], ctx)[0]
+      sprite_unit.inputs.should contain(lut_path)
+      sprite_unit.inputs.should contain(pal_path)
+      sprite_unit.expected_outputs.any?(&.ends_with?("gem_n.png")).should be_true
+
+      s_out = sprite_prov.cook(sprite_unit, ctx)
+      norm_file = File.join(res_dir, "out", "sprites", "gem_n.png")
+      File.file?(norm_file).should be_true
+      s_out.artifacts.map(&.path).should contain(norm_file)
+      sprite_prov.check(sprite_unit, ctx).select(&.error?).should be_empty
+      s_recs = sprite_prov.inspect(sprite_unit, ctx)
+      s_recs.size.should eq(2)
+      s_recs.any? { |rec| rec.meta["role"]? == "normal" }.should be_true
+
+      atlas_unit = atlas_prov.discover(cfg.pipelines[1], ctx)[0]
+      a_out = atlas_prov.cook(atlas_unit, ctx)
+      a_out.artifacts.any?(&.path.ends_with?("props_0_n.png")).should be_true
+      atlas_prov.check(atlas_unit, ctx).select(&.error?).should be_empty
+
+      tile_unit = tile_prov.discover(cfg.pipelines[2], ctx)[0]
+      tile_prov.cook(tile_unit, ctx)
+      tile_prov.check(tile_unit, ctx).select(&.error?).should be_empty
+    end
+  end
 end

@@ -12,6 +12,17 @@ module Geode
         registry : Providers::Registry,
         unit_pipelines_out : Hash(String, Manifest::PipelineEntry)? = nil,
       ) : InventorySnapshot
+        ctx.with_decode_limits do
+          run_inner(plan, ctx, registry, unit_pipelines_out)
+        end
+      end
+
+      private def self.run_inner(
+        plan : Engine::BuildPlan,
+        ctx : Core::BuildContext,
+        registry : Providers::Registry,
+        unit_pipelines_out : Hash(String, Manifest::PipelineEntry)? = nil,
+      ) : InventorySnapshot
         by_path = {} of String => Core::AssetRecord
         pipe_by_path = {} of String => Manifest::PipelineEntry
 

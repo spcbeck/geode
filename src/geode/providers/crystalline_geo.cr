@@ -154,6 +154,7 @@ module Geode
             "meshes"    => report.meshes.to_s,
             "materials" => report.materials.to_s,
           }
+          meta_map["uv_channels"] = report.uv_channels.to_s if report.uv_channels > 0
           meta_map["physics_rigid_bodies"] = report.physics_rigid_bodies.to_s if report.physics_rigid_bodies > 0
           meta_map["physics_colliders"] = report.physics_colliders.to_s if report.physics_colliders > 0
           meta_map["implicit_shapes"] = report.implicit_shapes.to_s if report.implicit_shapes > 0

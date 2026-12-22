@@ -26,9 +26,23 @@ module Geode
         "pixel_format",
         "supercompression",
         "ktx2_mode",
+        "ktx2_rdo",
         "bit_depth",
         "lossless",
+        "png_compression",
         "include_unmatched",
+        "height_to_normal",
+        "height_filter",
+        "height_strength",
+        "height_wrap",
+        "toksvig",
+        "toksvig_strength",
+        "sky_max_size",
+        "sky_exposure",
+        "sky_tonemap",
+        "sky_format",
+        "sky_layout",
+        "sky_face_size",
       }
 
       KNOWN_BUDGETS = LusterHelpers::LUSTER_BUDGETS
@@ -262,6 +276,12 @@ module Geode
                       Luster::Codec::KTX2::Supercompression::None
                     end
         ktx2_mode = p.option_string("ktx2_mode").try { |mode_str| Luster::Ktx2Mode.parse(mode_str) }
+        png_comp = p.option_string("png_compression").try { |pc_str| Luster::PngCompression.parse(pc_str) } || Luster::PngCompression::Default
+        height_filter = p.option_string("height_filter").try { |hf_str| Luster::Transforms::Normal::HeightFilter.parse(hf_str) } || Luster::Transforms::Normal::HeightFilter::Sobel
+        sky_tonemap = p.option_string("sky_tonemap").try { |tm_str| Luster::Transforms::Sky::ToneMap.parse(tm_str) } || Luster::Transforms::Sky::ToneMap::None
+        sky_format = p.option_string("sky_format").try { |sf_str| Luster::Format.parse(sf_str) }
+        sky_layout = p.option_string("sky_layout").try { |sl_str| Luster::PBR::SkyLayout.parse(sl_str) }
+        h2n_opt = p.option_bool("height_to_normal")
 
         Luster::PBR::CookOptions.new(
           output_dir: unit.output_dir,
@@ -273,6 +293,12 @@ module Geode
           orm_max_size: p.option_int("orm_max_size"),
           emissive_max_size: p.option_int("emissive_max_size"),
           data_max_size: p.option_int("data_max_size"),
+          sky_max_size: p.option_int("sky_max_size"),
+          sky_exposure: p.option_float("sky_exposure").try(&.to_f32),
+          sky_tonemap: sky_tonemap,
+          sky_format: sky_format,
+          sky_layout: sky_layout,
+          sky_face_size: p.option_int("sky_face_size"),
           format: fmt,
           quality: p.option_int("quality") || 90,
           filter: filter,
@@ -287,9 +313,17 @@ module Geode
           pixel_format: pixel_fmt,
           supercompression: supercomp,
           ktx2_mode: ktx2_mode,
+          ktx2_rdo: p.option_bool("ktx2_rdo") != false,
           bit_depth: p.option_int("bit_depth") || 8,
           lossless: p.option_bool("lossless"),
-          include_unmatched: p.option_bool("include_unmatched") == true
+          png_compression: png_comp,
+          include_unmatched: p.option_bool("include_unmatched") == true,
+          height_to_normal: h2n_opt.nil? ? true : h2n_opt,
+          height_filter: height_filter,
+          height_strength: (p.option_float("height_strength") || 1.0).to_f32,
+          height_wrap: p.option_bool("height_wrap") == true,
+          toksvig: p.option_bool("toksvig") == true,
+          toksvig_strength: (p.option_float("toksvig_strength") || 1.0).to_f32
         )
       end
 
@@ -304,12 +338,19 @@ module Geode
                 Luster::Format::PNG
               end
         ext = fmt.extension
+        exts = [ext]
+        if sky_str = unit.pipeline.option_string("sky_format")
+          sky_ext = Luster::Format.parse(sky_str).extension
+          exts << sky_ext unless exts.includes?(sky_ext)
+        end
         base = File.basename(set_name)
         found = Set(String).new
 
-        {"_albedo", "_orm", "_normal", "_emissive", "_data", ""}.each do |suffix|
-          full = File.join(set_dir, "#{base}#{suffix}#{ext}")
-          found << File.expand_path(full) if File.file?(full)
+        exts.each do |cur_ext|
+          {"_albedo", "_orm", "_normal", "_emissive", "_data", "_sky", ""}.each do |suffix|
+            full = File.join(set_dir, "#{base}#{suffix}#{cur_ext}")
+            found << File.expand_path(full) if File.file?(full)
+          end
         end
 
         if raw_shared = unit.meta["shared_slots"]?

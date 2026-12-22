@@ -725,10 +725,25 @@ module Geode
                                collect_audio_import_files(ctx.res_root, ctx, effective_cfg)
                              end
         audio_opts = build_audio_enforcer_options(ctx, dry_run: dry_run, check_only: check_only)
-        audio_report, audio_modified_set = run_audio_import_enforcer(audio_import_paths, ctx, audio_opts, dry_run: dry_run, check_only: check_only)
+        audio_target_paths = if audio_opts.create_missing?
+                               missing_audio = if scoped_targets
+                                                 scoped_targets.audio_files.reject { |audio_path| File.file?("#{audio_path}.import") }
+                                               else
+                                                 collect_missing_audio_files(ctx.res_root, ctx, effective_cfg)
+                                               end
+                               (audio_import_paths + missing_audio).uniq.sort!
+                             else
+                               audio_import_paths
+                             end
+        audio_report, audio_modified_set = run_audio_import_enforcer(audio_target_paths, ctx, audio_opts, dry_run: dry_run, check_only: check_only)
 
+        loop_glob_paths = if audio_opts.create_missing?
+                            (audio_import_paths + audio_report.created_paths).select { |imp| File.file?(imp) }.uniq!.sort!
+                          else
+                            audio_import_paths
+                          end
         loop_glob_modified, loop_glob_compliant_delta = enforce_audio_loop_globs(
-          audio_import_paths,
+          loop_glob_paths,
           ctx,
           check_only: check_only,
           dry_run: dry_run,
@@ -954,6 +969,8 @@ module Geode
         Chime::Godot::ImportEnforcer::Options.new(
           dry_run: dry_run,
           check: check_only,
+          create_missing: rules.try(&.create_missing) == true,
+          res_root: ctx.res_root,
           large_wav_ram_threshold: thresh,
           large_wav_compress_mode: rules.try(&.large_wav_compress_mode) || 2,
           small_wav_compress_mode: rules.try(&.small_wav_compress_mode) || 0,
@@ -1121,6 +1138,8 @@ module Geode
           pipe_opts = Chime::Godot::ImportEnforcer::Options.new(
             dry_run: dry_run,
             check: check_only,
+            create_missing: base_opts.create_missing?,
+            res_root: base_opts.res_root,
             large_wav_ram_threshold: base_opts.large_wav_ram_threshold,
             large_wav_compress_mode: base_opts.large_wav_compress_mode,
             small_wav_compress_mode: base_opts.small_wav_compress_mode,
@@ -1137,9 +1156,11 @@ module Geode
         end
 
         mod_paths = [] of String
+        created_paths = [] of String
         miss_paths = [] of String
         total = 0
         modified = 0
+        created = 0
         compliant = 0
         missing = 0
         duration = 0.0
@@ -1147,11 +1168,13 @@ module Geode
         sub_reports.each do |rep|
           total += rep.total_files
           modified += rep.modified_files
+          created += rep.created_files
           compliant += rep.compliant_files
           missing += rep.missing_asset_files
           duration += rep.duration_ms
           passed = false unless rep.passed?
           mod_paths.concat(rep.modified_paths)
+          created_paths.concat(rep.created_paths)
           miss_paths.concat(rep.missing_asset_paths)
         end
 
@@ -1163,9 +1186,12 @@ module Geode
           modified_paths: mod_paths,
           missing_asset_paths: miss_paths,
           duration_ms: duration,
-          passed: passed
+          passed: passed,
+          created_files: created,
+          created_paths: created_paths
         )
-        {merged, mod_paths.map { |path| File.expand_path(path) }.to_set}
+        changed_set = (mod_paths + created_paths).map { |path| File.expand_path(path) }.to_set
+        {merged, changed_set}
       end
 
       private def expand_pipeline_audio_globs(globs : Array(String)?, rel_out : String) : Array(String)?
@@ -1619,7 +1645,8 @@ module Geode
         end
 
         if in_output_dirs?(img_path, prism_ibl_outputs)
-          check_no_mips = !(img_path.downcase.ends_with?("_radiance.hdr") || img_path.downcase.ends_with?("_radiance.ktx2"))
+          lower_path = img_path.downcase
+          check_no_mips = !(lower_path.ends_with?("_radiance.hdr") || lower_path.ends_with?("_radiance.ktx2") || lower_path.ends_with?("_sky.ktx2"))
           audit_lossless_lut_import(import_path, "godot4.ibl_compressed", "godot4.ibl_lut_mipmaps", "IBL map", check_no_mips, strict, out_diags)
           return true
         end
@@ -1700,6 +1727,35 @@ module Geode
           resolve_image_rule_kind(asset_path, ctx, import_cfg).in?("excluded", "ignore")
         end
         collected.to_a.sort!
+      end
+
+      private def collect_missing_audio_files(
+        root : String,
+        ctx : Core::BuildContext,
+        import_cfg : Facet::GodotImports::GodotImportConfigFile?,
+      ) : Array(String)
+        collected = Set(String).new
+        walk_missing_audio_files(root, collected)
+        collected.reject! do |asset_path|
+          resolve_image_rule_kind(asset_path, ctx, import_cfg).in?("excluded", "ignore")
+        end
+        collected.to_a.sort!
+      end
+
+      private def walk_missing_audio_files(dir : String, out_audio : Set(String)) : Nil
+        Dir.children(dir).sort!.each do |entry|
+          next if entry.starts_with?('.') || SKIP_DIRS.includes?(entry)
+          full = File.join(dir, entry)
+          next if File.symlink?(full)
+          if File.directory?(full)
+            walk_missing_audio_files(full, out_audio)
+          elsif File.file?(full)
+            le = entry.downcase
+            if Chime::Godot::ImportEnforcer::AUDIO_SUFFIXES.any? { |sfx| le.ends_with?(sfx) } && !File.file?("#{full}.import")
+              out_audio << full
+            end
+          end
+        end
       end
 
       private def walk_audio_imports(dir : String, out_imports : Set(String)) : Nil

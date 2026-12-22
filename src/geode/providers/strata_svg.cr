@@ -42,10 +42,26 @@ module Geode
         "shadow_expand",
         "quantize_colors",
         "dither",
+        "dither_mode",
+        "dither_strength",
+        "palette_path",
         "lossless",
         "overlay_path",
         "overlay_fit",
         "strip_opaque_alpha",
+        "png_level",
+        "png_auto_palette",
+        "ktx2_mode",
+        "generate_mipmaps",
+        "emit_normal",
+        "normal_only",
+        "normal_strength",
+        "normal_bevel_width",
+        "normal_luma_weight",
+        "normal_filter",
+        "lut_path",
+        "lut_strength",
+        "lut_space",
         "slug_bands_x",
         "slug_bands_y",
         "slug_tolerance",
@@ -119,16 +135,30 @@ module Geode
             )
           else
             out_path = File.expand_path(File.join(unit_out_dir, "#{stem}#{out_fmt.extension}"))
+            expected = [out_path]
+            meta = {"output_path" => out_path, "rel_path" => rel_path}
+            if unit_pipeline.option_bool("emit_normal") == true
+              norm_path = File.expand_path(File.join(unit_out_dir, "#{stem}_n#{out_fmt.extension}"))
+              expected << norm_path
+              meta["normal_output_path"] = norm_path
+            end
+
+            inputs = [input_path]
+            {"overlay_path", "lut_path", "palette_path"}.each do |sidecar_key|
+              if sc_abs = StrataHelpers.resolve_sidecar_path(unit_pipeline.option_string(sidecar_key), ctx)
+                inputs << sc_abs if File.file?(sc_abs)
+              end
+            end
 
             Core::WorkUnit.new(
               id: "#{pipeline.name}:#{rel_path}",
               pipeline: unit_pipeline,
               provider_name: name,
-              inputs: [input_path],
+              inputs: inputs.uniq,
               output_dir: File.expand_path(unit_out_dir),
-              expected_outputs: [out_path],
+              expected_outputs: expected,
               depends_on_pipelines: unit_pipeline.depends_on.dup,
-              meta: {"output_path" => out_path, "rel_path" => rel_path}
+              meta: meta
             )
           end
         end
@@ -143,7 +173,9 @@ module Geode
         requested = unit.pipeline.option_string("backend") || "auto"
         backend_name = detect_backend_name(requested)
         overlay_hash = StrataHelpers.sidecar_file_hash(unit.pipeline.option_string("overlay_path"), ctx)
-        "strata.svg|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|backend=#{backend_name}|overlay=#{overlay_hash}"
+        lut_hash = StrataHelpers.sidecar_file_hash(unit.pipeline.option_string("lut_path"), ctx)
+        pal_hash = StrataHelpers.sidecar_file_hash(unit.pipeline.option_string("palette_path"), ctx)
+        "strata.svg|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|backend=#{backend_name}|overlay=#{overlay_hash}|lut=#{lut_hash}|pal=#{pal_hash}"
       end
 
       def cook(unit : Core::WorkUnit, ctx : Core::BuildContext) : Core::CookOutcome
@@ -182,18 +214,57 @@ module Geode
           end
 
           cook_opts = StrataHelpers.build_cook_options(p, ctx: ctx, include_resize: false)
+          extra_artifacts = [] of Core::Artifact
           if needs_post_process?(cook_opts)
+            if cook_opts.emit_normal? && cook_opts.normal_only?
+              raise Strata::ValidationError.new("Cannot combine emit_normal with normal_only")
+            end
+            if cook_opts.palette_path && cook_opts.quantize_colors
+              raise Strata::ValidationError.new("Cannot combine palette_path with quantize_colors")
+            end
             img = Luster.read(tmp_png, color_space: Luster::ColorSpace::SRGB)
-            processed = Strata::Cooker.cook_image(img, cook_opts)
+            fixed_pal = cook_opts.palette_path.try { |pal_p| Strata::Codec::Palette.load_file(pal_p) }
+            cooked, normal_img = Strata::Cooker.cook_image_with_normal(img, cook_opts)
+            primary = cook_opts.normal_only? ? (normal_img || cooked) : cooked
             StrataHelpers.write_image_atomic(
               out_path,
-              processed,
+              primary,
               cook_opts.format,
               cook_opts.quality,
-              quantize_colors: cook_opts.quantize_colors,
-              dither: cook_opts.dither?,
-              lossless: cook_opts.lossless?
+              quantize_colors: cook_opts.normal_only? ? nil : cook_opts.quantize_colors,
+              dither: cook_opts.normal_only? ? false : cook_opts.dither?,
+              lossless: cook_opts.lossless?,
+              strip_opaque_alpha: cook_opts.normal_only? ? false : cook_opts.strip_opaque_alpha?,
+              png_level: cook_opts.png_level,
+              png_auto_palette: cook_opts.normal_only? ? false : cook_opts.png_auto_palette?,
+              ktx2_mode: cook_opts.ktx2_mode,
+              generate_mipmaps: cook_opts.generate_mipmaps?,
+              is_normal: cook_opts.normal_only?,
+              dither_mode: cook_opts.normal_only? ? nil : cook_opts.effective_dither_mode,
+              dither_strength: cook_opts.dither_strength,
+              fixed_palette: cook_opts.normal_only? ? nil : fixed_pal
             )
+            if cook_opts.emit_normal? && (n_img = normal_img)
+              ext = File.extname(out_path)
+              out_ext = ext.empty? ? cook_opts.format.extension : ext
+              norm_path = File.join(File.dirname(out_path), "#{File.basename(out_path, ext)}_n#{out_ext}")
+              StrataHelpers.write_image_atomic(
+                norm_path,
+                n_img,
+                cook_opts.format,
+                cook_opts.quality,
+                quantize_colors: nil,
+                dither: false,
+                lossless: cook_opts.lossless?,
+                strip_opaque_alpha: false,
+                png_level: cook_opts.png_level,
+                png_auto_palette: false,
+                ktx2_mode: cook_opts.ktx2_mode,
+                generate_mipmaps: cook_opts.generate_mipmaps?,
+                is_normal: true
+              )
+              extra_artifacts << Helpers.build_artifact(norm_path, name, p.name, ctx, kind: "sprite")
+            end
           else
             File.rename(tmp_png, out_path)
           end
@@ -201,9 +272,10 @@ module Geode
           File.delete(tmp_png) if File.file?(tmp_png)
         end
 
-        artifact = Helpers.build_artifact(out_path, name, p.name, ctx, kind: "sprite")
+        artifacts = [Helpers.build_artifact(out_path, name, p.name, ctx, kind: "sprite")]
+        artifacts.concat(extra_artifacts)
         elapsed = (Time.instant - started).total_milliseconds
-        Core::CookOutcome.new(unit_id: unit.id, artifacts: [artifact], duration_ms: elapsed)
+        Core::CookOutcome.new(unit_id: unit.id, artifacts: artifacts, duration_ms: elapsed)
       rescue ex : Strata::Error | Luster::Error
         raise ProviderError.new("strata.svg cook failed for '#{unit.id}': #{ex.message}")
       end
@@ -238,7 +310,7 @@ module Geode
 
         info = Strata.inspect_file(out_path)
         ram_bytes = StrataHelpers.estimate_2d_vram_bytes(out_path, info, ctx)
-        [
+        records = [
           Core::AssetRecord.new(
             path: out_path,
             logical_path: ctx.logical_path(out_path),
@@ -254,6 +326,25 @@ module Geode
             meta: {"has_alpha" => info.has_alpha?.to_s, "source_ext" => ".svg"}
           ),
         ]
+        if (norm_path = unit.meta["normal_output_path"]?) && File.file?(norm_path)
+          n_info = Strata.inspect_file(norm_path)
+          n_ram = StrataHelpers.estimate_2d_vram_bytes(norm_path, n_info, ctx)
+          records << Core::AssetRecord.new(
+            path: norm_path,
+            logical_path: ctx.logical_path(norm_path),
+            provider: name,
+            pipeline: unit.pipeline.name,
+            category: "sprite",
+            disk_bytes: n_info.file_size,
+            vram_bytes: n_ram,
+            width: n_info.width,
+            height: n_info.height,
+            mip_levels: n_info.mip_levels,
+            format: n_info.format.label,
+            meta: {"has_alpha" => n_info.has_alpha?.to_s, "source_ext" => ".svg", "role" => "normal"}
+          )
+        end
+        records
       rescue ex : Strata::Error | Luster::Error
         raise ProviderError.new("strata.svg inspect failed for '#{unit.id}': #{ex.message}")
       end
@@ -383,7 +474,15 @@ module Geode
           opts.shadow_offset_y != 0 ||
           opts.lossless? ||
           !opts.overlay_path.nil? ||
-          opts.strip_opaque_alpha?
+          opts.strip_opaque_alpha? ||
+          !opts.lut_path.nil? ||
+          !opts.palette_path.nil? ||
+          opts.emit_normal? ||
+          opts.normal_only? ||
+          !opts.ktx2_mode.nil? ||
+          opts.generate_mipmaps? ||
+          opts.png_auto_palette? ||
+          opts.png_level != Strata::PngCompressionLevel::Default
       end
 
       private def slug_mode?(pipeline : Manifest::PipelineEntry) : Bool

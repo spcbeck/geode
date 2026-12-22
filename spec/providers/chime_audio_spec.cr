@@ -231,4 +231,91 @@ describe Geode::Providers::ChimeAudio do
       chk["duplicate_audio_groups"].as_i.should eq(0)
     end
   end
+
+  it "wires range slicing, snap_zero_crossing, skip_crossfade_if_looped, chime tags, loop_find, max_loop_seam_rms_db, and godot audio create_missing" do
+    with_temp_dir do |dir|
+      raw_dir = File.join(dir, "raw")
+      sfx_dir = File.join(raw_dir, "sfx")
+      res_dir = File.join(dir, "game")
+      FileUtils.mkdir_p(sfx_dir)
+      FileUtils.mkdir_p(res_dir)
+      File.write(File.join(res_dir, "project.godot"), "; dummy\n")
+
+      # Write a 2.5s clean sine wave (440 Hz @ 22050 Hz) for range slicing and loop-find.
+      sr = 22_050
+      frames = (sr * 2.5).to_i32
+      samples = Slice(Float32).new(frames) do |i|
+        (Math.sin(2.0 * Math::PI * 440.0 * i.to_f64 / sr.to_f64) * 0.5).to_f32
+      end
+      buf = Chime::AudioBuffer.new(samples, 1, sr)
+      Chime.write(File.join(sfx_dir, "hum.wav"), buf, format: Chime::Format::WAV)
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        godot:
+          enforce_imports_on_build: true
+          audio_import_rules:
+            create_missing: true
+        pipelines:
+          - name: sliced
+            provider: chime.audio
+            source: sfx
+            output: audio/sliced
+            options:
+              format: wav
+              start_sec: 0.2
+              duration_sec: 0.5
+              snap_zero_crossing: true
+              snap_window_ms: 10.0
+              skip_crossfade_if_looped: true
+              respect_chime_tags: true
+              write_chime_tags: true
+              mp3_quality: 3
+            budgets:
+              max_loop_seam_rms_db: -6.0
+          - name: looped
+            provider: chime.audio
+            source: sfx
+            output: audio/looped
+            options:
+              format: wav
+              loop_find: true
+              loop_find_min_duration: 0.3
+              loop_find_max_duration: 1.0
+        YAML
+
+      cfg = Geode.load_manifest(manifest_path)
+      ctx = Geode::Core::BuildContext.new(cfg, manifest_path)
+      registry = Geode.default_registry
+      target = Geode::Targets.resolve(cfg.target)
+      cache = Geode::Engine::CacheStore.new(ctx.cache_dir)
+
+      plan = Geode::Engine::Planner.plan(ctx, registry)
+      report = Geode::Engine::Executor.run(plan, ctx, registry, target, cache)
+      report.failed_units.should eq(0)
+
+      sliced_wav = File.join(res_dir, "audio", "sliced", "hum.wav")
+      looped_wav = File.join(res_dir, "audio", "looped", "hum.wav")
+      File.file?(sliced_wav).should be_true
+      File.file?(looped_wav).should be_true
+
+      sliced_info = Chime.inspect_file(sliced_wav)
+      (sliced_info.duration_sec > 0.4 && sliced_info.duration_sec < 0.6).should be_true
+
+      looped_info = Chime.inspect_file(looped_wav)
+      (looped_info.duration_sec >= 0.25 && looped_info.duration_sec <= 1.05).should be_true
+
+      # godot.audio_import_rules.create_missing should have generated .import sidecars for cooked WAVs
+      File.file?("#{sliced_wav}.import").should be_true
+      File.file?("#{looped_wav}.import").should be_true
+
+      audio_prov = Geode::Providers::ChimeAudio.new
+      sliced_unit = audio_prov.discover(cfg.pipelines[0], ctx)[0]
+      audio_prov.check(sliced_unit, ctx).select(&.error?).should be_empty
+    end
+  end
 end

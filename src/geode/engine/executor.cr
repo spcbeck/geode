@@ -101,6 +101,19 @@ module Geode
         cache : CacheStore,
         progress_io : IO? = nil,
       ) : BuildReport
+        ctx.with_decode_limits do
+          run_inner(plan, ctx, registry, target, cache, progress_io)
+        end
+      end
+
+      private def self.run_inner(
+        plan : BuildPlan,
+        ctx : Core::BuildContext,
+        registry : Providers::Registry,
+        target : Target,
+        cache : CacheStore,
+        progress_io : IO? = nil,
+      ) : BuildReport
         started = Time.instant
         warnings = Manifest::Loader.audit(ctx.manifest, registry, ctx.manifest_path)
         warnings.concat(target.validate_project(ctx))

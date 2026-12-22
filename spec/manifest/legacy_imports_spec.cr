@@ -233,4 +233,116 @@ describe Geode::Manifest::LegacyImports do
       (hero_insp.triangles < small_insp.triangles).should be_true
     end
   end
+
+  it "imports new luster.yml and chime.yml options and budgets" do
+    with_temp_dir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "raw", "tex"))
+      FileUtils.mkdir_p(File.join(dir, "raw", "sfx"))
+
+      File.write(File.join(dir, "luster.yml"), <<-YAML)
+        version: 1
+        check:
+          sky_max_size: 1024
+        defaults:
+          height_to_normal: true
+          height_filter: scharr
+          height_strength: 2.5
+          height_wrap: true
+          toksvig: true
+          toksvig_strength: 1.4
+          ktx2_rdo: false
+          png_compression: fast
+          sky_max_size: 512
+          sky_exposure: 1.25
+          sky_tonemap: aces
+          sky_format: png
+          sky_layout: equirect
+          sky_face_size: 128
+        sets:
+          - name: rock_pbr
+            source: ./raw/tex
+            output: ./dist/tex
+        YAML
+
+      File.write(File.join(dir, "chime.yml"), <<-YAML)
+        version: 1
+        defaults:
+          mp3_quality: 2
+          opus_profile: voip
+          start_sec: 0.25
+          duration_sec: 1.5
+          snap_zero_crossing: true
+          snap_window_ms: 15.0
+          skip_crossfade_if_looped: true
+          respect_chime_tags: true
+          write_chime_tags: false
+          loop_globs: ["*_loop.*"]
+          non_loop_globs: ["*_oneshot.*"]
+          budgets:
+            max_loop_seam_rms_db: -28.0
+            non_loop_globs: ["*_oneshot.*"]
+        sets:
+          - name: voice_fx
+            source: ./raw/sfx
+            output: ./dist/sfx
+          - name: voice_end
+            source: ./raw/sfx
+            output: ./dist/sfx_end
+            duration_sec: null
+            end_sec: 1.75
+        YAML
+
+      geode_path = File.join(dir, "geode.yml")
+      File.write(geode_path, <<-YAML)
+        version: 1
+        target: generic
+        source_root: ./raw
+        res_root: ./dist
+        imports:
+          luster_manifests:
+            - ./luster.yml
+          chime_manifests:
+            - ./chime.yml
+        pipelines: []
+        YAML
+
+      cfg = Geode.load_manifest(geode_path)
+      Geode::Manifest::Loader.audit(cfg, Geode.default_registry, geode_path).should be_empty
+
+      luster_pipe = cfg.pipelines.find! { |entry| entry.name == "rock_pbr" }
+      luster_pipe.option_bool("height_to_normal").should be_true
+      luster_pipe.option_string("height_filter").should eq("scharr")
+      luster_pipe.option_float("height_strength").should eq(2.5)
+      luster_pipe.option_bool("height_wrap").should be_true
+      luster_pipe.option_bool("toksvig").should be_true
+      luster_pipe.option_float("toksvig_strength").not_nil!.should be_close(1.4, 1e-6)
+      luster_pipe.option_bool("ktx2_rdo").should be_false
+      luster_pipe.option_string("png_compression").should eq("fast")
+      luster_pipe.option_int("sky_max_size").should eq(512)
+      luster_pipe.option_float("sky_exposure").should eq(1.25)
+      luster_pipe.option_string("sky_tonemap").should eq("aces")
+      luster_pipe.option_string("sky_format").should eq("png")
+      luster_pipe.option_string("sky_layout").should eq("equirect")
+      luster_pipe.option_int("sky_face_size").should eq(128)
+      luster_pipe.budget_int("sky_max_size").should eq(1024)
+
+      chime_pipe = cfg.pipelines.find! { |entry| entry.name == "voice_fx" }
+      chime_pipe.option_int("mp3_quality").should eq(2)
+      chime_pipe.option_string("opus_profile").should eq("voip")
+      chime_pipe.option_float("start_sec").should eq(0.25)
+      chime_pipe.option_float("duration_sec").should eq(1.5)
+      chime_pipe.option_bool("snap_zero_crossing").should be_true
+      chime_pipe.option_float("snap_window_ms").should eq(15.0)
+      chime_pipe.option_bool("skip_crossfade_if_looped").should be_true
+      chime_pipe.option_bool("respect_chime_tags").should be_true
+      chime_pipe.option_bool("write_chime_tags").should be_false
+      chime_pipe.option_string_array("loop_globs").should eq(["*_loop.*"])
+      chime_pipe.option_string_array("non_loop_globs").should eq(["*_oneshot.*"])
+      chime_pipe.budget_float("max_loop_seam_rms_db").should eq(-28.0)
+      chime_pipe.budget_string_array("non_loop_globs").should eq(["*_oneshot.*"])
+
+      chime_end = cfg.pipelines.find! { |entry| entry.name == "voice_end" }
+      chime_end.option_float("end_sec").should eq(1.75)
+    end
+  end
 end

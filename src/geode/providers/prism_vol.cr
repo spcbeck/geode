@@ -16,6 +16,8 @@ module Geode
         "include_output_dir",
         "emit_godot_import",
         "vram_compress",
+        "exclude_materials",
+        "voxel_padding",
       }
 
       KNOWN_BUDGETS = Set{
@@ -65,13 +67,16 @@ module Geode
           expected << inc_path unless inc_path.empty?
 
           src_vol_abs = resolve_source_volume(recipe.source_volume, ctx)
+          src_mesh_abs = resolve_source_mesh(recipe.source_mesh, File.dirname(File.expand_path(input_path)), ctx)
           inputs = [input_path]
           inputs << src_vol_abs if !src_vol_abs.empty? && File.file?(src_vol_abs)
+          inputs << src_mesh_abs if !src_mesh_abs.empty? && File.file?(src_mesh_abs)
 
           meta = {
             "recipe_path"       => input_path,
             "rel_path"          => rel_path,
             "source_volume_abs" => src_vol_abs,
+            "source_mesh_abs"   => src_mesh_abs,
             "volume_paths"      => vol_paths.join("|"),
             "scatter_lut_path"  => lut_path,
             "include_dir"       => inc_dir,
@@ -96,7 +101,9 @@ module Geode
       def fingerprint(unit : Core::WorkUnit, ctx : Core::BuildContext) : String
         src_vol = unit.meta["source_volume_abs"]? || ""
         src_sig = !src_vol.empty? && File.file?(src_vol) ? Engine::CacheStore.hash_file(src_vol) : "none"
-        "prism.vol|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|target=#{ctx.manifest.target}|staging=#{unit.pipeline.staging?}|src=#{src_sig}"
+        src_mesh = unit.meta["source_mesh_abs"]? || ""
+        mesh_sig = !src_mesh.empty? && File.file?(src_mesh) ? Engine::CacheStore.hash_file(src_mesh) : "none"
+        "prism.vol|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|target=#{ctx.manifest.target}|staging=#{unit.pipeline.staging?}|src=#{src_sig}|mesh=#{mesh_sig}"
       end
 
       def cook(unit : Core::WorkUnit, ctx : Core::BuildContext) : Core::CookOutcome
@@ -294,11 +301,24 @@ module Geode
                      base.output_dimensions
                    end
 
+        src_mesh_resolved = if raw_mesh = base.source_mesh
+                              resolve_source_mesh(raw_mesh, File.dirname(File.expand_path(recipe_path)), ctx)
+                            end
+        excl_opt = pipeline.option_string_array("exclude_materials")
+        pad_opt = pipeline.option_float("voxel_padding")
+        src_dims = (base.source_mesh && scale_opt) ? out_dims : base.source_dimensions
+
         Prism::Volume::Recipe.new(
           name: base.name,
           source_volume: base.source_volume,
           preset: base.preset,
-          source_dimensions: base.source_dimensions,
+          source_mesh: src_mesh_resolved,
+          exclude_materials: excl_opt || base.exclude_materials,
+          voxel_padding: pad_opt || base.voxel_padding,
+          shell_thickness: base.shell_thickness,
+          ray_bias_voxels: base.ray_bias_voxels,
+          wrap_mode: base.wrap_mode,
+          source_dimensions: src_dims,
           source_slice_layout: base.source_slice_layout,
           output_dimensions: out_dims,
           output_slice_layout: scale_opt ? nil : base.output_slice_layout,
@@ -347,6 +367,18 @@ module Geode
         return src if Path[src].absolute?
         cand_res = File.expand_path(src, ctx.res_root)
         return cand_res if File.file?(cand_res)
+        cand_src = File.expand_path(src, ctx.source_root)
+        File.file?(cand_src) ? cand_src : cand_res
+      end
+
+      private def resolve_source_mesh(source_mesh : String?, recipe_dir : String, ctx : Core::BuildContext) : String
+        return "" unless src = source_mesh
+        return File.expand_path(ctx.resolve_output(src)) if src.starts_with?("cache://")
+        return src if Path[src].absolute?
+        cand_res = File.expand_path(src, ctx.res_root)
+        return cand_res if File.file?(cand_res)
+        cand_recipe = File.expand_path(src, recipe_dir)
+        return cand_recipe if File.file?(cand_recipe)
         cand_src = File.expand_path(src, ctx.source_root)
         File.file?(cand_src) ? cand_src : cand_res
       end
