@@ -564,4 +564,114 @@ describe Geode::Providers::LusterSky do
       end
     end
   end
+
+  it "cooks godot4 BC7+zstd KTX2 concurrently with empty PATH using in-process zstd hooks and emits BC7_UNORM header" do
+    Luster::Codec::KTX2.in_process_zstd_compressor.should_not be_nil
+    Luster::Codec::KTX2.in_process_zstd_decompressor.should_not be_nil
+
+    with_temp_dir do |dir|
+      raw_dir = File.join(dir, "raw")
+      res_dir = File.join(dir, "game")
+      FileUtils.mkdir_p(res_dir)
+      File.write(File.join(res_dir, "project.godot"), "config_version=5\n")
+
+      4.times do |i|
+        mat_dir = File.join(raw_dir, "mats", "hull_#{i}")
+        FileUtils.mkdir_p(mat_dir)
+        write_solid_png(File.join(mat_dir, "hull_#{i}_albedo.png"), 16, 16, 0.214_f32, 0.214_f32, 0.214_f32)
+        write_solid_png(File.join(mat_dir, "hull_#{i}_roughness.png"), 16, 16, 0.4_f32, 0.4_f32, 0.4_f32, color_space: Luster::ColorSpace::Linear)
+        write_noisy_png(File.join(mat_dir, "hull_#{i}_height.png"), 16, 16)
+      end
+
+      manifest_path = File.join(dir, "geode.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        source_root: ./raw
+        res_root: ./game
+        pipelines:
+          - name: godot_bc7_zstd
+            provider: luster.pbr
+            source: mats
+            output: assets/textures
+            options:
+              recursive: true
+              format: ktx2
+              pixel_format: bc7
+              supercompression: zstd
+              mips: true
+              toksvig: true
+              emit_material: false
+        YAML
+
+      orig_path = ENV["PATH"]?
+      orig_block_hook = Luster::Codec::BlockEncoder.in_process_block_encoder
+      seen_mutex = Sync::Mutex.new
+      seen_formats = [] of Luster::GPUPixelFormat
+
+      begin
+        ENV["PATH"] = ""
+        Process.find_executable("basisu").should be_nil
+        Process.find_executable("zstd").should be_nil
+
+        Luster::Codec::BlockEncoder.in_process_block_encoder = ->(mip_levels : Array(Array(Luster::Image)), pixel_format : Luster::GPUPixelFormat, quality : Int32) do
+          seen_mutex.synchronize { seen_formats << pixel_format }
+          orig_block_hook.not_nil!.call(mip_levels, pixel_format, quality)
+        end
+
+        cfg = Geode.load_manifest(manifest_path)
+        ctx = Geode::Core::BuildContext.new(cfg, manifest_path, jobs: 4)
+        registry = Geode.default_registry
+        target = Geode::Targets.resolve(cfg.target)
+        cache = Geode::Engine::CacheStore.new(ctx.cache_dir)
+
+        plan = Geode::Engine::Planner.plan(ctx, registry)
+        plan.total_units.should eq(4)
+        report = Geode::Engine::Executor.run(plan, ctx, registry, target, cache)
+        report.failed_units.should eq(0)
+        report.cooked_units.should eq(4)
+
+        seen_formats.count(Luster::GPUPixelFormat::BC7SRGB).should eq(4)
+        seen_formats.count(Luster::GPUPixelFormat::BC7Unorm).should eq(8)
+
+        4.times do |i|
+          albedo_path = File.join(res_dir, "assets", "textures", "hull_#{i}", "hull_#{i}_albedo.ktx2")
+          albedo_bytes = Luster.read_file_bytes(albedo_path)
+          info = Luster::Codec::KTX2.inspect(albedo_bytes)
+          info.vk_format.should eq(145_u32)
+          info.vk_format_name.should eq("BC7_UNORM_BLOCK")
+          info.supercompression_name.should eq("zstd")
+          info.level_count.should be > 1
+          dfd_off = IO::ByteFormat::LittleEndian.decode(UInt32, albedo_bytes[48, 4]).to_i32
+          albedo_bytes[dfd_off + 14].should eq(1_u8)
+        end
+
+        # Verify in-process zstd compress + decompress round-trip and bomb guard with empty PATH.
+        img = Luster::Image.solid(8, 8, 0.25_f32, 0.5_f32, 0.75_f32, 1.0_f32, Luster::ColorSpace::Linear)
+        mips = Luster::Transforms::Mips.generate(img)
+        rgba_ktx = Luster.encode_gpu_container(
+          mips,
+          format: Luster::Format::KTX2,
+          pixel_format: Luster::GPUPixelFormat::RGBA8Unorm,
+          supercompression: Luster::Codec::KTX2::Supercompression::Zstd
+        )
+        decoded = Luster.decode_container(rgba_ktx)
+        decoded.level_count.should eq(4)
+        decoded.supercompression.should eq(Luster::Codec::KTX2::Supercompression::Zstd)
+        decoded.base_image.pixel(0, 0)[1].should be_close(0.5_f32, 0.01_f32)
+
+        bomb_payload = Luster::Codec::KTX2.in_process_zstd_compressor.not_nil!.call(Bytes.new(64, 0xAA_u8), 3)
+        expect_raises(Luster::FormatError) do
+          Luster::Codec::KTX2.in_process_zstd_decompressor.not_nil!.call(bomb_payload, 16)
+        end
+      ensure
+        Luster::Codec::BlockEncoder.in_process_block_encoder = orig_block_hook
+        if orig_path
+          ENV["PATH"] = orig_path
+        else
+          ENV.delete("PATH")
+        end
+      end
+    end
+  end
 end

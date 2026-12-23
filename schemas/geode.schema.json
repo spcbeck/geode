@@ -14,7 +14,7 @@
     },
     "target": {
       "type": "string",
-      "enum": ["godot4", "generic", "web"],
+      "enum": ["godot4", "generic", "web", "ue5"],
       "default": "godot4",
       "description": "Target engine, web/browser output, or generic output layout."
     },
@@ -76,6 +76,9 @@
     },
     "web": {
       "$ref": "#/$defs/webConfig"
+    },
+    "ue5": {
+      "$ref": "#/$defs/ue5Config"
     }
   },
   "$defs": {
@@ -331,6 +334,23 @@
         "check_stale_files": { "type": ["boolean", "null"] }
       }
     },
+    "ue5Config": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "uproject": { "type": ["string", "null"] },
+        "content_root": { "type": ["string", "null"] },
+        "game_mount_prefix": { "type": ["string", "null"] },
+        "editor_cmd": { "type": ["string", "null"] },
+        "emit_import_manifest": { "type": ["string", "null"] },
+        "emit_sync_script": { "type": ["string", "null"] },
+        "enforce_naming": { "type": ["boolean", "null"] },
+        "max_path_length": { "type": ["integer", "null"], "minimum": 1 },
+        "master_material": { "type": ["string", "null"] },
+        "check_stale_files": { "type": ["boolean", "null"] },
+        "strict_import": { "type": ["boolean", "null"] }
+      }
+    },
     "assetOverride": {
       "type": "object",
       "required": ["match"],
@@ -398,6 +418,9 @@
         },
         "web": {
           "oneOf": [{ "$ref": "#/$defs/webConfig" }, { "type": "null" }]
+        },
+        "ue5": {
+          "oneOf": [{ "$ref": "#/$defs/ue5Config" }, { "type": "null" }]
         }
       }
     },
@@ -778,6 +801,9 @@
         "normalize_center": { "type": "boolean" },
         "normalize_ground": { "type": "boolean" },
         "normalize_scale_to": { "type": ["number", "null"] },
+        "normalize_preset": { "type": ["string", "null"], "enum": ["ue5", null] },
+        "nanite": { "type": "boolean" },
+        "usda_convert_coords": { "type": "boolean" },
         "quantize": { "type": "boolean" },
         "compress": { "type": "boolean" },
         "emit_lods": { "type": ["boolean", "null"] },
@@ -932,6 +958,7 @@
                 "shell": { "type": "boolean" },
                 "solve": { "type": "boolean" },
                 "khr_physics": { "type": "boolean" },
+                "convention": { "type": "string", "enum": ["gltf", "ue5"] },
                 "mass": { "type": ["number", "null"], "exclusiveMinimum": 0 }
               }
             }
@@ -1032,13 +1059,24 @@
         "forbid_material_prefixes": { "type": "array", "items": { "type": "string" } },
         "forbid_material_regexes": { "type": "array", "items": { "type": "string" } },
         "forbid_untextured_materials": { "type": "boolean" },
-        "allow_untextured_materials": { "type": "array", "items": { "type": "string" } }
+        "allow_untextured_materials": { "type": "array", "items": { "type": "string" } },
+        "check_watertight": { "type": "boolean" },
+        "check_sliver_tris": { "type": "boolean" },
+        "sliver_aspect_ratio": { "type": "number", "exclusiveMinimum": 0 },
+        "max_material_slots": { "type": ["integer", "null"], "minimum": 1 },
+        "max_bone_influences": { "type": ["integer", "null"], "enum": [4, 8, null] },
+        "require_single_root_bone": { "type": "boolean" },
+        "check_uv1_non_overlap": { "type": "boolean" },
+        "max_uv1_overlap": { "type": ["number", "null"], "minimum": 0 },
+        "require_tangents": { "type": "boolean" }
       }
     },
     "crystallineGeoOptions": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "output_ext": { "type": "string", "enum": [".glb", ".usda"] },
+        "usda_convert_coords": { "type": "boolean" },
         "seed": { "type": "integer", "minimum": 0 },
         "seed_offset": { "type": "integer" },
         "seed_step": { "type": "integer", "minimum": 1 },
@@ -1046,9 +1084,41 @@
         "variation_pattern": { "type": "string" },
         "emit_uv2": { "type": "boolean" },
         "uv2_margin": { "type": "number", "minimum": 0, "exclusiveMaximum": 0.25 },
+        "uv2_lightmap_res": { "type": ["integer", "null"], "minimum": 16 },
+        "uv2_pad_px": { "type": ["number", "null"], "minimum": 0 },
         "emit_physics": { "type": "boolean" },
         "physics_shape": { "type": "string", "enum": ["auto", "box", "sphere", "capsule"] },
         "physics_mass": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "collision_convention": { "type": "string", "enum": ["gltf", "ue5"] },
+        "emit_sockets": { "type": "boolean" },
+        "sockets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "position"],
+            "properties": {
+              "name": { "type": "string" },
+              "position": {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "rotation": {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 4,
+                "maxItems": 4
+              }
+            }
+          }
+        },
+        "lumen_safe": { "type": "boolean" },
+        "min_wall_thickness": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "grid_snap_cm": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "pcg_export": { "type": ["string", "null"], "enum": ["json", "csv", "both", null] },
+        "tags": { "type": "array", "items": { "type": "string" } },
         "params": { "type": ["object", "null"] }
       }
     },
@@ -1065,6 +1135,13 @@
         "check_degenerate_tris": { "type": "boolean" },
         "check_non_manifold": { "type": "boolean" },
         "require_physics_collider": { "type": "boolean" },
+        "check_watertight": { "type": "boolean" },
+        "check_sliver_tris": { "type": "boolean" },
+        "sliver_aspect_ratio": { "type": "number", "exclusiveMinimum": 0 },
+        "max_material_slots": { "type": ["integer", "null"], "minimum": 1 },
+        "check_uv1_non_overlap": { "type": "boolean" },
+        "max_uv1_overlap": { "type": ["number", "null"], "minimum": 0 },
+        "require_tangents": { "type": "boolean" },
         "deep": { "type": "boolean" },
         "strict": { "type": "boolean" }
       }

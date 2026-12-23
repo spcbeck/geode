@@ -6,7 +6,7 @@ module Geode
   module CLI
     COMMANDS = %w[init build sync check inspect diff watch imports audit-unused clean doctor completions]
 
-    # Unified JSON report emitted by `geode sync --json`.
+    # Unified JSON report emitted by `geode sync --json` for Godot 4 targets.
     struct SyncCommandReport
       include JSON::Serializable
 
@@ -21,6 +21,28 @@ module Geode
       def initialize(
         @passed : Bool,
         @sync : Targets::GodotSyncReport,
+        @duration_ms : Float64,
+        @build : Engine::BuildReport? = nil,
+        @check : Reporting::CheckReport? = nil,
+      )
+      end
+    end
+
+    # Unified JSON report emitted by `geode sync --json` for UE5 targets.
+    struct Ue5SyncCommandReport
+      include JSON::Serializable
+
+      getter? passed : Bool
+      @[JSON::Field(emit_null: false)]
+      getter build : Engine::BuildReport? = nil
+      getter sync : Targets::Unreal5SyncReport
+      @[JSON::Field(emit_null: false)]
+      getter check : Reporting::CheckReport? = nil
+      getter duration_ms : Float64
+
+      def initialize(
+        @passed : Bool,
+        @sync : Targets::Unreal5SyncReport,
         @duration_ms : Float64,
         @build : Engine::BuildReport? = nil,
         @check : Reporting::CheckReport? = nil,
@@ -200,7 +222,7 @@ module Geode
         opts.banner = "Usage: geode init [options]"
         opts.on("--source-root PATH", "Raw source assets directory") { |v| source_root = v }
         opts.on("--res-root PATH", "Target root directory (Godot 4 res:// or output dist)") { |v| res_root = v }
-        opts.on("--target NAME", "Target engine/runtime (godot4, web, generic; default: godot4)") { |v| target = v }
+        opts.on("--target NAME", "Target engine/runtime (godot4, ue5, web, generic; default: godot4)") { |v| target = v }
         opts.on("--force", "Overwrite existing geode.yml") { force = true }
         opts.on("--json", "Emit machine-readable JSON output") { json_output = true }
         opts.on("-h", "--help", "Show this help") { help_requested = true; stdout.puts opts }
@@ -250,7 +272,10 @@ module Geode
       verbose = false
       quiet = false
       sync_godot = false
+      sync_ue5 = false
       godot_bin : String? = nil
+      ue5_editor_cmd : String? = nil
+      emit_script_only = false
       no_seed_imports = false
       jobs = Geode.default_jobs
       json_output = false
@@ -272,6 +297,9 @@ module Geode
         opts.on("--strict", "Fail build (exit 2) when diagnostics include warnings or errors") { strict = true }
         opts.on("--sync-godot", "Run Godot headless import + geode imports + conditional reimport after build") { sync_godot = true }
         opts.on("--godot-bin PATH", "Path to Godot 4 executable for --sync-godot") { |v| godot_bin = v }
+        opts.on("--sync-ue5", "Run UE 5.5+ Interchange sync after build") { sync_ue5 = true }
+        opts.on("--ue5-editor-cmd PATH", "Path to UnrealEditor-Cmd executable for --sync-ue5") { |v| ue5_editor_cmd = v }
+        opts.on("--emit-script-only", "Emit ue5_sync.py without invoking UnrealEditor-Cmd") { emit_script_only = true }
         opts.on("--no-seed-imports", "Skip generating initial .import sidecars when --sync-godot runs") { no_seed_imports = true }
         opts.on("--verbose", "Print per-wave and per-unit build progress") { verbose = true }
         opts.on("-q", "--quiet", "Suppress normal build output") { quiet = true }
@@ -299,6 +327,10 @@ module Geode
 
       if sync_godot && config.target != "godot4"
         raise ConfigError.new("geode build --sync-godot requires target 'godot4' (got '#{config.target}')")
+      end
+
+      if sync_ue5 && config.target != "ue5"
+        raise ConfigError.new("geode build --sync-ue5 requires target 'ue5' (got '#{config.target}')")
       end
 
       if cow && !dry_run
@@ -364,6 +396,16 @@ module Geode
         )
         sync_process_failed = sync_report.diagnostics.any? { |diag| diag.rule == "godot4.sync.godot_failed" }
         report = report.with_godot_sync(sync_report)
+      elsif sync_ue5 && report.failed_units == 0 && target.is_a?(Targets::Unreal5)
+        ue5_report = target.sync_ue5(
+          ctx,
+          editor_cmd_override: ue5_editor_cmd,
+          emit_script_only: emit_script_only,
+          dry_run: false,
+          force: force
+        )
+        sync_process_failed = !ue5_report.passed?
+        report = report.with_ue5_sync(ue5_report)
       end
 
       if json_output
@@ -398,6 +440,8 @@ module Geode
       prune_orphans : Bool? = nil
       dry_run = false
       godot_bin : String? = nil
+      ue5_editor_cmd : String? = nil
+      emit_script_only = false
       jobs = Geode.default_jobs
       json_output = false
       help_requested = false
@@ -412,6 +456,8 @@ module Geode
         opts.on("-f PATTERN", "--filter PATTERN", "Filter assets by path or glob pattern (repeatable)") { |v| filters_raw << v }
         opts.on("--output-root PATH", "Sync cooked outputs under an alternate target root directory") { |v| output_root = v }
         opts.on("--godot-bin PATH", "Path to Godot 4 executable") { |v| godot_bin = v }
+        opts.on("--ue5-editor-cmd PATH", "Path to UnrealEditor-Cmd executable") { |v| ue5_editor_cmd = v }
+        opts.on("--emit-script-only", "Emit ue5_sync.py without invoking UnrealEditor-Cmd") { emit_script_only = true }
         opts.on("--no-build", "Skip the geode build step and sync existing cooked outputs") { no_build = true }
         opts.on("--no-check", "Skip the trailing geode check step") { no_check = true }
         opts.on("--no-seed-imports", "Skip generating initial .import sidecars before Godot import") { no_seed_imports = true }
@@ -443,8 +489,8 @@ module Geode
       registry = Geode.default_registry
       Manifest::Loader.validate_providers!(config, registry)
       target = Targets.resolve(config.target)
-      unless target.is_a?(Targets::Godot4)
-        raise ConfigError.new("geode sync requires target 'godot4' (got '#{config.target}')")
+      unless target.is_a?(Targets::Godot4) || target.is_a?(Targets::Unreal5)
+        raise ConfigError.new("geode sync requires target 'godot4' or 'ue5' (got '#{config.target}')")
       end
 
       only_set = resolve_pipeline_selection(config, only_raw, tags_raw, include_deps: include_deps)
@@ -464,6 +510,25 @@ module Geode
         path_filters: path_filters
       )
       ctx.path_filter.try(&.validate_literal_paths!)
+
+      if target.is_a?(Targets::Unreal5)
+        return handle_ue5_sync(
+          target: target,
+          ctx: ctx,
+          registry: registry,
+          started: started,
+          no_build: no_build,
+          no_check: no_check,
+          dry_run: dry_run,
+          force: force,
+          verbose: verbose,
+          quiet: quiet,
+          json_output: json_output,
+          ue5_editor_cmd: ue5_editor_cmd,
+          emit_script_only: emit_script_only,
+          stdout: stdout
+        )
+      end
 
       build_report : Engine::BuildReport? = nil
       plan = Engine::Planner.plan(ctx, registry, defer_dependent_waves: true)
@@ -531,6 +596,84 @@ module Geode
       end
 
       return 1 if godot_failed
+      passed ? 0 : 2
+    end
+
+    private def self.handle_ue5_sync(
+      target : Targets::Unreal5,
+      ctx : Core::BuildContext,
+      registry : Providers::Registry,
+      started : Time::Instant,
+      no_build : Bool,
+      no_check : Bool,
+      dry_run : Bool,
+      force : Bool,
+      verbose : Bool,
+      quiet : Bool,
+      json_output : Bool,
+      ue5_editor_cmd : String?,
+      emit_script_only : Bool,
+      stdout : IO,
+    ) : Int32
+      build_report : Engine::BuildReport? = nil
+      if !no_build && !dry_run
+        plan = Engine::Planner.plan(ctx, registry, defer_dependent_waves: true)
+        cache = Engine::CacheStore.new(ctx.cache_dir)
+        progress_io = (verbose && !json_output) ? stdout : nil
+        br = Engine::Executor.run(plan, ctx, registry, target, cache, progress_io: progress_io)
+        build_report = br
+        if br.failed_units > 0
+          manifest_abs = File.expand_path(Targets::Unreal5.manifest_filename(ctx), ctx.res_root)
+          script_abs = File.expand_path(Targets::Unreal5.sync_script_filename(ctx) || Targets::Unreal5::DEFAULT_SYNC_SCRIPT, ctx.res_root)
+          sync_stub = Targets::Unreal5SyncReport.new(
+            editor_cmd: Targets::Unreal5Sync.resolve_editor_cmd(ctx, ue5_editor_cmd),
+            manifest_path: manifest_abs,
+            script_path: script_abs,
+            passed: false
+          )
+          elapsed = (Time.instant - started).total_milliseconds
+          if json_output
+            stdout.puts Ue5SyncCommandReport.new(passed: false, build: br, sync: sync_stub, duration_ms: elapsed).to_pretty_json
+          elsif !quiet
+            emit_build_text(stdout, br)
+          end
+          return 1
+        end
+      end
+
+      sync_report = target.sync_ue5(
+        ctx,
+        editor_cmd_override: ue5_editor_cmd,
+        emit_script_only: emit_script_only,
+        dry_run: dry_run,
+        force: force
+      )
+
+      check_report : Reporting::CheckReport? = nil
+      if !no_check && !dry_run && sync_report.passed?
+        check_plan = Engine::Planner.plan(ctx, registry)
+        check_report = Reporting::Checker.run(check_plan, ctx, registry, target)
+      end
+
+      passed = (build_report.nil? || build_report.passed?) &&
+               sync_report.passed? &&
+               (check_report.nil? || check_report.passed?)
+      elapsed = (Time.instant - started).total_milliseconds
+      cmd_report = Ue5SyncCommandReport.new(
+        passed: passed,
+        build: build_report,
+        sync: sync_report,
+        check: check_report,
+        duration_ms: elapsed
+      )
+
+      if json_output
+        stdout.puts cmd_report.to_pretty_json
+      elsif !quiet
+        Reporting::Formatters.ue5_sync_text(stdout, passed, build_report, sync_report, check_report, elapsed)
+      end
+
+      return 1 unless sync_report.passed?
       passed ? 0 : 2
     end
 
@@ -1525,9 +1668,21 @@ module Geode
       if pruned = report.cache_pruned_bytes
         io.puts "  cache gc:  #{Reporting::Formatters.format_bytes(pruned)} freed (max_cache_size)"
       end
+      if mp = report.target_report.manifest_path
+        io.puts "  manifest:  #{mp}"
+      end
+      if sp = report.target_report.sync_script_path
+        io.puts "  sync script: #{sp}"
+      end
       if gsync = report.godot_sync
         io.puts "  godot:     #{gsync.godot_passes} pass(es), #{gsync.imports_seeded} seeded, #{gsync.imports_modified} modified, #{gsync.glb_textures_synced} glb tex synced"
         gsync.diagnostics.each do |diag|
+          io.puts "    [#{diag.severity}] #{diag.rule} (#{diag.path}): #{diag.message}"
+        end
+      end
+      if usync = report.ue5_sync
+        io.puts "  ue5 sync:  #{usync.assets_total} total (#{usync.assets_imported} imported, #{usync.assets_skipped} skipped)"
+        usync.diagnostics.each do |diag|
           io.puts "    [#{diag.severity}] #{diag.rule} (#{diag.path}): #{diag.message}"
         end
       end

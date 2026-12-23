@@ -77,6 +77,7 @@ module Geode
         base_dir = File.dirname(dest)
         source_root_abs = File.expand_path(options.source_root, base_dir)
         res_root, detected_godot = detect_res_root(base_dir, options.res_root, target_name)
+        detected_uproject = target_name == "ue5" ? detect_uproject(base_dir) : nil
         detected_imports = [] of String
 
         dirs : DetectedDirs = {
@@ -131,6 +132,7 @@ module Geode
           facet_pipeline: facet_pipeline,
           facet_budget: facet_budget,
           godot_import_cfg: godot_import_cfg,
+          detected_uproject: detected_uproject,
           dirs: dirs
         )
 
@@ -180,10 +182,19 @@ module Geode
         providers
       end
 
+      private def self.detect_uproject(base_dir : String) : String?
+        Dir.glob(File.join(base_dir, "*.uproject")).sort!.first?.try { |uproj_path| "./#{File.basename(uproj_path)}" } ||
+          Dir.glob(File.join(File.expand_path("..", base_dir), "*.uproject")).sort!.first?.try { |uproj_path| "../#{File.basename(uproj_path)}" }
+      end
+
       private def self.detect_res_root(base_dir : String, explicit : String?, target_name : String) : {String, Bool}
         if exp = explicit
           has_proj = target_name == "godot4" && File.file?(File.join(File.expand_path(exp, base_dir), "project.godot"))
           return {exp, has_proj}
+        end
+
+        if target_name == "ue5"
+          return {"./ArtStaging", false}
         end
 
         unless target_name == "godot4"
@@ -211,10 +222,12 @@ module Geode
         facet_pipeline : String?,
         facet_budget : String?,
         godot_import_cfg : String?,
+        detected_uproject : String?,
         dirs : DetectedDirs,
       ) : String
         is_godot = target_name == "godot4"
         is_web = target_name == "web"
+        is_ue5 = target_name == "ue5"
         audio_source = dirs[:audio]
         sprite_source = dirs[:sprite]
 
@@ -424,7 +437,35 @@ module Geode
           end
 
           unless chime_manifest
-            if src = audio_source
+            if is_ue5
+              if src = audio_source
+                io.puts <<-YAML
+                    - name: audio
+                      provider: chime.audio
+                      source: #{src}
+                      output: assets/audio
+                      options:
+                        format: wav
+                        sample_rate: 48000
+                        target_lufs: -16.0
+                      budgets:
+                        forbid_clipping: true
+                  YAML
+              else
+                io.puts <<-YAML
+                    # - name: audio
+                    #   provider: chime.audio
+                    #   source: audio
+                    #   output: assets/audio
+                    #   options:
+                    #     format: wav
+                    #     sample_rate: 48000
+                    #     target_lufs: -16.0
+                    #   budgets:
+                    #     forbid_clipping: true
+                  YAML
+              end
+            elsif src = audio_source
               io.puts <<-YAML
                   - name: audio
                     provider: chime.audio
@@ -552,6 +593,19 @@ module Geode
                 emit_manifest: asset-manifest.json
                 content_hash_filenames: true
                 check_stale_files: true
+              YAML
+          elsif is_ue5
+            io.puts ""
+            io.puts "ue5:"
+            if uproj = detected_uproject
+              io.puts "  uproject: #{uproj}"
+            end
+            io.puts <<-YAML
+                game_mount_prefix: /Game/Imported
+                emit_import_manifest: ue5_import_manifest.json
+                emit_sync_script: ue5_sync.py
+                enforce_naming: false
+                max_path_length: 240
               YAML
           end
         end

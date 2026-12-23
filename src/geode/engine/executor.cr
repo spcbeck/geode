@@ -46,6 +46,8 @@ module Geode
       getter cache_pruned_bytes : Int64? = nil
       @[JSON::Field(emit_null: false)]
       getter godot_sync : Targets::GodotSyncReport? = nil
+      @[JSON::Field(emit_null: false)]
+      getter ue5_sync : Targets::Unreal5SyncReport? = nil
 
       def initialize(
         @profile : String?,
@@ -64,6 +66,7 @@ module Geode
         @passed : Bool = true,
         @cache_pruned_bytes : Int64? = nil,
         @godot_sync : Targets::GodotSyncReport? = nil,
+        @ue5_sync : Targets::Unreal5SyncReport? = nil,
       )
       end
 
@@ -84,7 +87,30 @@ module Geode
           cow_staged: @cow_staged,
           passed: @passed && sync.passed?,
           cache_pruned_bytes: @cache_pruned_bytes,
-          godot_sync: sync
+          godot_sync: sync,
+          ue5_sync: @ue5_sync
+        )
+      end
+
+      def with_ue5_sync(sync : Targets::Unreal5SyncReport) : BuildReport
+        BuildReport.new(
+          profile: @profile,
+          target: @target,
+          total_units: @total_units,
+          cooked_units: @cooked_units,
+          cached_units: @cached_units,
+          artifacts: @artifacts,
+          warnings: @warnings,
+          target_report: @target_report,
+          duration_ms: @duration_ms,
+          failed_units: @failed_units,
+          failures: @failures,
+          output_root: @output_root,
+          cow_staged: @cow_staged,
+          passed: @passed && sync.passed?,
+          cache_pruned_bytes: @cache_pruned_bytes,
+          godot_sync: @godot_sync,
+          ue5_sync: sync
         )
       end
     end

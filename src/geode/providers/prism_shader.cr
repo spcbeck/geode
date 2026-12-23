@@ -207,7 +207,7 @@ module Geode
         ctx : Core::BuildContext,
         include_duplicate_helpers : Bool = true,
       ) : Prism::Shader::CheckOptions
-        target = ctx.manifest.target == "godot4" ? Luster::Target::Godot4 : nil
+        target = LusterHelpers.luster_target(ctx)
         profile = pipeline.budget_string("profile").try(&.strip.downcase)
         strict = ctx.strict? || (pipeline.budget_bool("strict") == true)
 

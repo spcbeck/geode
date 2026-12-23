@@ -8,6 +8,8 @@ module Geode
       DEFAULT_GLOBS = ["**/*.cryst.yml", "**/*.cryst.yaml", "**/*.geo.yml", "**/*.geo.yaml"]
 
       KNOWN_OPTIONS = Set{
+        "output_ext",
+        "usda_convert_coords",
         "seed",
         "seed_offset",
         "seed_step",
@@ -15,9 +17,19 @@ module Geode
         "variation_pattern",
         "emit_uv2",
         "uv2_margin",
+        "uv2_lightmap_res",
+        "uv2_pad_px",
         "emit_physics",
         "physics_shape",
         "physics_mass",
+        "collision_convention",
+        "emit_sockets",
+        "sockets",
+        "lumen_safe",
+        "min_wall_thickness",
+        "grid_snap_cm",
+        "pcg_export",
+        "tags",
         "params",
       }
 
@@ -31,6 +43,13 @@ module Geode
         "check_degenerate_tris",
         "check_non_manifold",
         "require_physics_collider",
+        "check_watertight",
+        "check_sliver_tris",
+        "sliver_aspect_ratio",
+        "max_material_slots",
+        "check_uv1_non_overlap",
+        "max_uv1_overlap",
+        "require_tangents",
         "deep",
         "strict",
       }
@@ -67,7 +86,16 @@ module Geode
           rel_dir = File.dirname(rel_path)
           unit_out_dir = File.expand_path(rel_dir == "." ? out_base : File.join(out_base, rel_dir))
           plan = resolve_recipe_plan(input_path, unit_out_dir, unit_pipeline)
-          expected = plan.map(&.output_path)
+          expected = plan.flat_map do |entry|
+            outs = [entry.output_path]
+            if pcg = entry.recipe.pcg_export
+              dir = File.dirname(entry.output_path)
+              stem = Crystalline.stem_from_path(entry.output_path)
+              outs << File.join(dir, "#{stem}.pcg.json") if pcg == "json" || pcg == "both"
+              outs << File.join(dir, "#{stem}.pcg.csv") if pcg == "csv" || pcg == "both"
+            end
+            outs
+          end
 
           Core::WorkUnit.new(
             id: "#{pipeline.name}:#{rel_path}",
@@ -98,8 +126,29 @@ module Geode
         plan.each do |entry|
           Helpers.ensure_dir(File.dirname(entry.output_path))
           doc = Crystalline.generate(entry.recipe)
-          Crystalline::GlbWriter.write(doc, entry.output_path)
+          if File.extname(entry.output_path).downcase == ".usda"
+            tmp_glb = "#{entry.output_path}.tmp.#{Random::Secure.hex(6)}.glb"
+            begin
+              Crystalline::GlbWriter.write(doc, tmp_glb)
+              facet_doc = Facet.load(tmp_glb, strict: true)
+              convert = unit.pipeline.option_bool("usda_convert_coords")
+              Facet::USDA.write(
+                facet_doc,
+                entry.output_path,
+                Facet::USDA::WriteOptions.new(convert_coords: convert.nil? ? true : convert)
+              )
+            ensure
+              File.delete?(tmp_glb)
+            end
+          else
+            Crystalline::GlbWriter.write(doc, entry.output_path)
+          end
           artifacts << Helpers.build_artifact(entry.output_path, name, unit.pipeline.name, ctx, kind: "mesh")
+          if entry.recipe.pcg_export
+            Crystalline::PcgExporter.write_for_recipe(doc, entry.recipe, entry.output_path).each do |pcg_path|
+              artifacts << Helpers.build_artifact(pcg_path, name, unit.pipeline.name, ctx, kind: "pcg")
+            end
+          end
         end
 
         elapsed = (Time.instant - started).total_milliseconds
@@ -112,6 +161,24 @@ module Geode
         diagnostics = [] of Core::Diagnostic
         unit.expected_outputs.each do |path|
           next unless File.file?(path)
+          ext = File.extname(path).downcase
+          next if ext == ".json" || ext == ".csv"
+          if ext == ".usda"
+            urep = Facet::USDA.inspect(path)
+            if max_slots = unit.pipeline.budget_int("max_material_slots")
+              if urep.materials > max_slots
+                diagnostics << Core::Diagnostic.new(
+                  severity: Core::Severity::Error,
+                  provider: name,
+                  pipeline: unit.pipeline.name,
+                  path: path,
+                  rule: "crystalline.BUDGET_MAX_MATERIAL_SLOTS",
+                  message: "Material count #{urep.materials} exceeds max_material_slots=#{max_slots}"
+                )
+              end
+            end
+            next
+          end
           cfg = build_check_config(unit.pipeline, ctx)
           result = Facet.check(path, cfg)
           result.issues.each do |issue|
@@ -146,6 +213,33 @@ module Geode
         plan.each do |entry|
           path = entry.output_path
           next unless File.file?(path)
+          if File.extname(path).downcase == ".usda"
+            urep = Facet::USDA.inspect(path)
+            meta_map = {
+              "kind"      => entry.recipe.kind,
+              "seed"      => entry.seed.to_s,
+              "meshes"    => urep.meshes.to_s,
+              "materials" => urep.materials.to_s,
+            }
+            meta_map["uv_channels"] = urep.uv_channels.to_s if urep.uv_channels > 0
+            meta_map["ue5_collision_nodes"] = urep.ue5_collision_nodes.join(",") unless urep.ue5_collision_nodes.empty?
+            meta_map["socket_nodes"] = urep.socket_nodes.join(",") unless urep.socket_nodes.empty?
+            meta_map["material_slots"] = urep.material_names.join(",") unless urep.material_names.empty?
+            records << Core::AssetRecord.new(
+              path: path,
+              logical_path: ctx.logical_path(path),
+              provider: name,
+              pipeline: unit.pipeline.name,
+              category: "3d",
+              disk_bytes: urep.file_size,
+              vram_bytes: 0_i64,
+              triangles: urep.triangles,
+              draw_calls: urep.meshes,
+              format: "usda",
+              meta: meta_map
+            )
+            next
+          end
           report = Facet.inspect(path)
 
           meta_map = {
@@ -158,6 +252,11 @@ module Geode
           meta_map["physics_rigid_bodies"] = report.physics_rigid_bodies.to_s if report.physics_rigid_bodies > 0
           meta_map["physics_colliders"] = report.physics_colliders.to_s if report.physics_colliders > 0
           meta_map["implicit_shapes"] = report.implicit_shapes.to_s if report.implicit_shapes > 0
+          ue_cols = report.ue5_collision_nodes
+          meta_map["ue5_collision_nodes"] = ue_cols.join(",") unless ue_cols.empty?
+          socks = report.socket_nodes
+          meta_map["socket_nodes"] = socks.join(",") unless socks.empty?
+          meta_map["material_slots"] = report.material_names.join(",") unless report.material_names.empty?
 
           records << Core::AssetRecord.new(
             path: path,
@@ -223,6 +322,25 @@ module Geode
         if physics_mass_opt && (physics_mass_opt <= 0.0 || !physics_mass_opt.finite?)
           raise ConfigError.new("Pipeline '#{pipeline.name}' options.physics_mass must be > 0.0 (got #{physics_mass_opt})")
         end
+        collision_conv_opt = pipeline.option_string("collision_convention").try(&.downcase)
+        if collision_conv_opt && !Crystalline::Recipe::VALID_COLLISION_CONVENTIONS.includes?(collision_conv_opt)
+          raise ConfigError.new("Pipeline '#{pipeline.name}' options.collision_convention must be gltf or ue5 (got '#{collision_conv_opt}')")
+        end
+        emit_sockets_opt = pipeline.option_bool("emit_sockets")
+        sockets_opt = parse_socket_overrides(pipeline)
+        lumen_safe_opt = pipeline.option_bool("lumen_safe")
+        min_wall_opt = pipeline.option_float("min_wall_thickness")
+        grid_snap_opt = pipeline.option_float("grid_snap_cm")
+        uv2_res_opt = pipeline.option_int("uv2_lightmap_res")
+        uv2_pad_opt = pipeline.option_float("uv2_pad_px")
+        pcg_export_opt = pipeline.option_string("pcg_export").try(&.downcase)
+        if pcg_export_opt && !Crystalline::Recipe::VALID_PCG_EXPORTS.includes?(pcg_export_opt)
+          raise ConfigError.new("Pipeline '#{pipeline.name}' options.pcg_export must be json, csv, or both (got '#{pcg_export_opt}')")
+        end
+        tags_opt = pipeline.option_string_array("tags")
+        out_ext = pipeline.option_string("output_ext") || ".glb"
+        out_ext = ".#{out_ext}" unless out_ext.starts_with?('.')
+        out_ext = out_ext.downcase
 
         unit_out_abs = File.expand_path(unit_out_dir)
         width = variations >= 100 ? 3 : 2
@@ -239,17 +357,27 @@ module Geode
             uv2_margin_override: uv2_margin_opt,
             emit_physics_override: emit_physics_opt,
             physics_shape_override: physics_shape_opt,
-            physics_mass_override: physics_mass_opt
+            physics_mass_override: physics_mass_opt,
+            collision_convention_override: collision_conv_opt,
+            emit_sockets_override: emit_sockets_opt,
+            sockets_override: sockets_opt,
+            lumen_safe_override: lumen_safe_opt,
+            min_wall_thickness_override: min_wall_opt,
+            grid_snap_cm_override: grid_snap_opt,
+            uv2_lightmap_res_override: uv2_res_opt,
+            uv2_pad_px_override: uv2_pad_opt,
+            pcg_export_override: pcg_export_opt,
+            tags_override: tags_opt
           )
           filename = if variations == 1
-                       "#{stem}.glb"
+                       "#{stem}#{out_ext}"
                      else
                        index_str = (idx + 1).to_s.rjust(width, '0')
                        rendered = pattern
                          .gsub("{stem}", stem)
                          .gsub("{index}", index_str)
                          .gsub("{seed}", var_seed.to_s)
-                       rendered.downcase.ends_with?(".glb") ? rendered : "#{rendered}.glb"
+                       rendered.downcase.ends_with?(out_ext) ? rendered : "#{rendered}#{out_ext}"
                      end
           out_path = File.expand_path(filename, unit_out_abs)
           unless out_path.starts_with?(unit_out_abs + File::SEPARATOR)
@@ -292,6 +420,40 @@ module Geode
         overrides
       end
 
+      private def parse_socket_overrides(pipeline : Manifest::PipelineEntry) : Array(Crystalline::Geometry::Socket)?
+        raw_opt = pipeline.options["sockets"]?
+        return unless raw_opt
+        return if raw_opt.raw.nil?
+        raw_arr = raw_opt.as_a? || raise ConfigError.new("Pipeline '#{pipeline.name}' options.sockets must be an array of {name, position, rotation?} objects")
+        raw_arr.map do |entry_any|
+          h = entry_any.as_h? || raise ConfigError.new("Pipeline '#{pipeline.name}' options.sockets entries must be objects")
+          raw_name = h["name"]?.try(&.as_s?) || raise ConfigError.new("Pipeline '#{pipeline.name}' socket requires string 'name'")
+          sock_name = raw_name.starts_with?("SOCKET_") ? raw_name : "SOCKET_#{raw_name}"
+          pos_arr = h["position"]?.try(&.as_a?)
+          unless pos_arr && pos_arr.size == 3
+            raise ConfigError.new("Pipeline '#{pipeline.name}' socket '#{raw_name}' requires numeric 'position: [x, y, z]'")
+          end
+          px = pos_arr[0].as_f?.try(&.to_f64) || pos_arr[0].as_i64?.try(&.to_f64) || 0.0
+          py = pos_arr[1].as_f?.try(&.to_f64) || pos_arr[1].as_i64?.try(&.to_f64) || 0.0
+          pz = pos_arr[2].as_f?.try(&.to_f64) || pos_arr[2].as_i64?.try(&.to_f64) || 0.0
+          rot = if r_arr = h["rotation"]?.try(&.as_a?)
+                  if r_arr.size == 4
+                    {
+                      r_arr[0].as_f?.try(&.to_f64) || r_arr[0].as_i64?.try(&.to_f64) || 0.0,
+                      r_arr[1].as_f?.try(&.to_f64) || r_arr[1].as_i64?.try(&.to_f64) || 0.0,
+                      r_arr[2].as_f?.try(&.to_f64) || r_arr[2].as_i64?.try(&.to_f64) || 0.0,
+                      r_arr[3].as_f?.try(&.to_f64) || r_arr[3].as_i64?.try(&.to_f64) || 1.0,
+                    }
+                  else
+                    {0.0, 0.0, 0.0, 1.0}
+                  end
+                else
+                  {0.0, 0.0, 0.0, 1.0}
+                end
+          Crystalline::Geometry::Socket.new(sock_name, Crystalline::Vec3.new(px, py, pz), rot)
+        end
+      end
+
       private def build_check_config(
         pipeline : Manifest::PipelineEntry,
         ctx : Core::BuildContext,
@@ -307,7 +469,14 @@ module Geode
           require_uvs: pipeline.budget_string("require_uvs"),
           check_degenerate_tris: pipeline.budget_bool("check_degenerate_tris") == true,
           check_non_manifold: pipeline.budget_bool("check_non_manifold") == true,
-          require_physics_collider: pipeline.budget_bool("require_physics_collider") == true
+          require_physics_collider: pipeline.budget_bool("require_physics_collider") == true,
+          check_watertight: pipeline.budget_bool("check_watertight") == true,
+          check_sliver_tris: pipeline.budget_bool("check_sliver_tris") == true,
+          sliver_aspect_ratio: pipeline.budget_float("sliver_aspect_ratio") || 100.0,
+          max_material_slots: pipeline.budget_int("max_material_slots"),
+          check_uv1_non_overlap: pipeline.budget_bool("check_uv1_non_overlap") == true,
+          max_uv1_overlap: pipeline.budget_float("max_uv1_overlap") || 0.0,
+          require_tangents: pipeline.budget_bool("require_tangents") == true
         )
       end
 

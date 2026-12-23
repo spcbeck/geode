@@ -48,6 +48,9 @@ module Geode
         "normalize_center",
         "normalize_ground",
         "normalize_scale_to",
+        "normalize_preset",
+        "nanite",
+        "usda_convert_coords",
         "quantize",
         "compress",
         "lod_tiers",
@@ -142,6 +145,15 @@ module Geode
         "forbid_material_regexes",
         "forbid_untextured_materials",
         "allow_untextured_materials",
+        "check_watertight",
+        "check_sliver_tris",
+        "sliver_aspect_ratio",
+        "max_material_slots",
+        "max_bone_influences",
+        "require_single_root_bone",
+        "check_uv1_non_overlap",
+        "max_uv1_overlap",
+        "require_tangents",
       }
 
       def known_option_keys : Set(String)?
@@ -264,10 +276,10 @@ module Geode
           Facet::Transforms::Optimize.apply(lod0_doc, finalize_opts)
           if ext = ext_opts
             ext_report = Facet::Transforms::ExternalizeImages.apply(lod0_doc, out_path, ext, input_label: input_path)
-            Facet::Packer.save_document(lod0_doc, out_path, keep_external_images: true)
+            save_mesh_output(lod0_doc, out_path, unit.pipeline, opt_opts, keep_external_images: true)
             append_externalized_artifacts(artifacts, ext_report, unit.pipeline.name, ctx)
           else
-            Facet::Packer.save_document(lod0_doc, out_path)
+            save_mesh_output(lod0_doc, out_path, unit.pipeline, opt_opts)
           end
           append_output_artifacts(artifacts, out_path, unit.pipeline.name, ctx, kind: "mesh")
 
@@ -307,22 +319,22 @@ module Geode
           Facet::Transforms::Optimize.apply(doc, build_post_bake_full_optimize_options(opt_opts))
           if ext = ext_opts
             ext_report = Facet::Transforms::ExternalizeImages.apply(doc, out_path, ext, input_label: input_path)
-            Facet::Packer.save_document(doc, out_path, keep_external_images: true)
+            save_mesh_output(doc, out_path, unit.pipeline, opt_opts, keep_external_images: true)
             append_externalized_artifacts(artifacts, ext_report, unit.pipeline.name, ctx)
           else
-            Facet::Packer.save_document(doc, out_path)
+            save_mesh_output(doc, out_path, unit.pipeline, opt_opts)
           end
           append_output_artifacts(artifacts, out_path, unit.pipeline.name, ctx, kind: "mesh")
-        elsif replace_opts || !mat_edits.empty? || atlas_opts || collider_opts || !ext_opts.nil?
+        elsif replace_opts || !mat_edits.empty? || atlas_opts || collider_opts || !ext_opts.nil? || usda_output?(out_path)
           doc = Facet.load(input_path, strict: true)
           apply_pre_optimize_transforms!(doc, replace_opts, mat_edits, atlas_opts, collider_opts)
           Facet::Transforms::Optimize.apply(doc, opt_opts)
           if ext = ext_opts
             ext_report = Facet::Transforms::ExternalizeImages.apply(doc, out_path, ext, input_label: input_path)
-            Facet::Packer.save_document(doc, out_path, keep_external_images: true)
+            save_mesh_output(doc, out_path, unit.pipeline, opt_opts, keep_external_images: true)
             append_externalized_artifacts(artifacts, ext_report, unit.pipeline.name, ctx)
           else
-            Facet::Packer.save_document(doc, out_path)
+            save_mesh_output(doc, out_path, unit.pipeline, opt_opts)
           end
           append_output_artifacts(artifacts, out_path, unit.pipeline.name, ctx, kind: "mesh")
         else
@@ -343,6 +355,10 @@ module Geode
         diagnostics = [] of Core::Diagnostic
 
         paths.each do |path|
+          if usda_output?(path)
+            diagnostics.concat(check_usda(path, unit.pipeline))
+            next
+          end
           cfg = build_check_config(unit.pipeline, path, ctx)
           result = Facet.check(path, cfg)
           result.issues.each do |issue|
@@ -378,6 +394,31 @@ module Geode
         records = [] of Core::AssetRecord
 
         paths.each do |path|
+          if usda_output?(path)
+            urep = Facet::USDA.inspect(path)
+            umeta = {
+              "meshes"    => urep.meshes.to_s,
+              "materials" => urep.materials.to_s,
+            }
+            umeta["uv_channels"] = urep.uv_channels.to_s if urep.uv_channels > 0
+            umeta["ue5_collision_nodes"] = urep.ue5_collision_nodes.join(",") unless urep.ue5_collision_nodes.empty?
+            umeta["socket_nodes"] = urep.socket_nodes.join(",") unless urep.socket_nodes.empty?
+            umeta["material_slots"] = urep.material_names.join(",") unless urep.material_names.empty?
+            records << Core::AssetRecord.new(
+              path: path,
+              logical_path: ctx.logical_path(path),
+              provider: name,
+              pipeline: unit.pipeline.name,
+              category: "3d",
+              disk_bytes: urep.file_size,
+              vram_bytes: 0_i64,
+              triangles: urep.triangles,
+              draw_calls: urep.meshes,
+              format: "usda",
+              meta: umeta
+            )
+            next
+          end
           report = Facet.inspect(path)
           vram_bytes = estimate_report_vram(report, vram_fmt)
           emb_image_bytes = report.image_summaries.sum(&.byte_size)
@@ -557,6 +598,8 @@ module Geode
           normalize_center: pick_bool(pipeline.option_bool("normalize_center"), true),
           normalize_ground: pick_bool(pipeline.option_bool("normalize_ground"), false),
           normalize_scale_to: pipeline.option_float("normalize_scale_to"),
+          normalize_preset: pipeline.option_string("normalize_preset"),
+          nanite: pick_bool(pipeline.option_bool("nanite"), false),
           quantize: pick_bool(pipeline.option_bool("quantize"), false),
           compress: pick_bool(pipeline.option_bool("compress"), false),
           lod_remesh_resolution: pipeline.option_int("lod_remesh_resolution"),
@@ -599,6 +642,8 @@ module Geode
           normalize_center: opt.normalize_center?,
           normalize_ground: opt.normalize_ground?,
           normalize_scale_to: opt.normalize_scale_to,
+          normalize_preset: opt.normalize_preset,
+          nanite: opt.nanite?,
           quantize: false,
           compress: false,
           jobs: 1
@@ -797,6 +842,8 @@ module Geode
           normalize_center: opt.normalize_center?,
           normalize_ground: opt.normalize_ground?,
           normalize_scale_to: opt.normalize_scale_to,
+          normalize_preset: opt.normalize_preset,
+          nanite: opt.nanite?,
           quantize: false,
           compress: false,
           jobs: 1
@@ -884,6 +931,7 @@ module Geode
         opt_opts : Facet::Transforms::OptimizeOptions,
         ctx : Core::BuildContext,
       ) : Facet::Transforms::LodOptions?
+        return if opt_opts.nanite?
         emit_lods_opt = pipeline.option_bool("emit_lods")
         return if emit_lods_opt == false
 
@@ -1046,7 +1094,16 @@ module Geode
           forbid_material_prefixes: pipeline.budget_string_array("forbid_material_prefixes") || [] of String,
           forbid_material_regexes: pipeline.budget_string_array("forbid_material_regexes") || [] of String,
           forbid_untextured_materials: pipeline.budget_bool("forbid_untextured_materials") == true,
-          allow_untextured_materials: pipeline.budget_string_array("allow_untextured_materials") || [] of String
+          allow_untextured_materials: pipeline.budget_string_array("allow_untextured_materials") || [] of String,
+          check_watertight: pipeline.budget_bool("check_watertight") == true,
+          check_sliver_tris: pipeline.budget_bool("check_sliver_tris") == true,
+          sliver_aspect_ratio: pipeline.budget_float("sliver_aspect_ratio") || 100.0,
+          max_material_slots: pipeline.budget_int("max_material_slots"),
+          max_bone_influences: pipeline.budget_int("max_bone_influences"),
+          require_single_root_bone: pipeline.budget_bool("require_single_root_bone") == true,
+          check_uv1_non_overlap: pipeline.budget_bool("check_uv1_non_overlap") == true,
+          max_uv1_overlap: pipeline.budget_float("max_uv1_overlap") || 0.0,
+          require_tangents: pipeline.budget_bool("require_tangents") == true
         )
 
         imported = ctx.manifest.imported_facet_budgets
@@ -1137,6 +1194,15 @@ module Geode
         dst.forbid_material_regexes = src.forbid_material_regexes unless src.forbid_material_regexes.nil?
         dst.forbid_untextured_materials = src.forbid_untextured_materials unless src.forbid_untextured_materials.nil?
         dst.allow_untextured_materials = src.allow_untextured_materials unless src.allow_untextured_materials.nil?
+        dst.check_watertight = src.check_watertight unless src.check_watertight.nil?
+        dst.check_sliver_tris = src.check_sliver_tris unless src.check_sliver_tris.nil?
+        dst.sliver_aspect_ratio = src.sliver_aspect_ratio unless src.sliver_aspect_ratio.nil?
+        dst.max_material_slots = src.max_material_slots unless src.max_material_slots.nil?
+        dst.max_bone_influences = src.max_bone_influences unless src.max_bone_influences.nil?
+        dst.require_single_root_bone = src.require_single_root_bone unless src.require_single_root_bone.nil?
+        dst.check_uv1_non_overlap = src.check_uv1_non_overlap unless src.check_uv1_non_overlap.nil?
+        dst.max_uv1_overlap = src.max_uv1_overlap unless src.max_uv1_overlap.nil?
+        dst.require_tangents = src.require_tangents unless src.require_tangents.nil?
       end
 
       private def build_externalize_images_options(
@@ -1542,6 +1608,10 @@ module Geode
           shell = raw["shell"]?.try(&.as_bool?) == true
           solve = raw["solve"]?.try(&.as_bool?) == true
           khr_physics = raw["khr_physics"]?.try(&.as_bool?) == true
+          convention = (raw["convention"]?.try(&.raw.try(&.to_s)) || "gltf").strip.downcase
+          unless {"gltf", "ue5"}.includes?(convention)
+            raise ConfigError.new("Pipeline '#{pipeline.name}' options.collider.convention must be 'gltf' or 'ue5' (got '#{convention}')")
+          end
           physics_mass = if mass_any = raw["mass"]?
                            if mass_any.raw.nil?
                              nil
@@ -1564,7 +1634,8 @@ module Geode
             shell: shell,
             solve: solve,
             khr_physics: khr_physics,
-            physics_mass: physics_mass
+            physics_mass: physics_mass,
+            convention: convention
           )
         else
           raise ConfigError.new("Pipeline '#{pipeline.name}' options.collider must be a mode string or collider config object")
@@ -1579,6 +1650,83 @@ module Geode
         meta["physics_rigid_bodies"] = report.physics_rigid_bodies.to_s if report.physics_rigid_bodies > 0
         meta["physics_colliders"] = report.physics_colliders.to_s if report.physics_colliders > 0
         meta["implicit_shapes"] = report.implicit_shapes.to_s if report.implicit_shapes > 0
+        ue_cols = report.ue5_collision_nodes
+        meta["ue5_collision_nodes"] = ue_cols.join(",") unless ue_cols.empty?
+        socks = report.socket_nodes
+        meta["socket_nodes"] = socks.join(",") unless socks.empty?
+        meta["material_slots"] = report.material_names.join(",") unless report.material_names.empty?
+      end
+
+      private def usda_output?(path : String) : Bool
+        File.extname(path).downcase == ".usda"
+      end
+
+      private def save_mesh_output(
+        doc : Facet::Document,
+        out_path : String,
+        pipeline : Manifest::PipelineEntry,
+        opt_opts : Facet::Transforms::OptimizeOptions,
+        keep_external_images : Bool = false,
+      ) : Nil
+        if usda_output?(out_path)
+          default_convert = opt_opts.normalize_preset.try(&.downcase) != "ue5"
+          convert = pick_bool(pipeline.option_bool("usda_convert_coords"), default_convert)
+          Facet::USDA.write(doc, out_path, Facet::USDA::WriteOptions.new(convert_coords: convert))
+        else
+          Facet::Packer.save_document(doc, out_path, keep_external_images: keep_external_images)
+        end
+      end
+
+      private def check_usda(path : String, pipeline : Manifest::PipelineEntry) : Array(Core::Diagnostic)
+        diags = [] of Core::Diagnostic
+        rep = Facet::USDA.inspect(path)
+        if rep.up_axis != "Z"
+          diags << Core::Diagnostic.new(
+            severity: Core::Severity::Warning,
+            provider: name,
+            pipeline: pipeline.name,
+            path: path,
+            rule: "facet.USDA_UP_AXIS",
+            message: "Expected upAxis = \"Z\" for UE5 USDA export (got #{rep.up_axis.inspect})"
+          )
+        end
+        if mpu = rep.meters_per_unit
+          if (mpu - 0.01).abs > 1e-6
+            diags << Core::Diagnostic.new(
+              severity: Core::Severity::Warning,
+              provider: name,
+              pipeline: pipeline.name,
+              path: path,
+              rule: "facet.USDA_METERS_PER_UNIT",
+              message: "Expected metersPerUnit = 0.01 for UE5 USDA export (got #{mpu})"
+            )
+          end
+        end
+        if max_tris = parse_optional_count(pipeline.budgets["max_triangles"]?)
+          if rep.triangles > max_tris
+            diags << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: name,
+              pipeline: pipeline.name,
+              path: path,
+              rule: "facet.BUDGET_MAX_TRIANGLES",
+              message: "Triangle count #{rep.triangles} exceeds budget of #{max_tris}"
+            )
+          end
+        end
+        if max_slots = pipeline.budget_int("max_material_slots")
+          if rep.materials > max_slots
+            diags << Core::Diagnostic.new(
+              severity: Core::Severity::Error,
+              provider: name,
+              pipeline: pipeline.name,
+              path: path,
+              rule: "facet.BUDGET_MAX_MATERIAL_SLOTS",
+              message: "Material count #{rep.materials} exceeds max_material_slots=#{max_slots}"
+            )
+          end
+        end
+        diags
       end
 
       private def apply_pre_optimize_transforms!(

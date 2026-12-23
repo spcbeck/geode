@@ -285,7 +285,7 @@ module Geode
 
         Luster::PBR::CookOptions.new(
           output_dir: unit.output_dir,
-          target: ctx.manifest.target == "godot4" ? Luster::Target::Godot4 : nil,
+          target: LusterHelpers.luster_target(ctx),
           res_root: ctx.res_root,
           max_size: p.option_int("max_size"),
           color_max_size: p.option_int("color_max_size"),

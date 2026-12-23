@@ -210,6 +210,34 @@ module Geode
           end
         end
       end
+
+      def self.ue5_sync_text(
+        io : IO,
+        passed : Bool,
+        build : Engine::BuildReport?,
+        sync : Targets::Unreal5SyncReport,
+        check : CheckReport?,
+        duration_ms : Float64,
+      ) : Nil
+        status = passed ? "PASSED" : "FAILED"
+        mode = sync.emitted_script_only? ? " (script-only)" : ""
+        io.puts "Geode UE5 sync #{status}#{mode} (#{duration_ms.round(1)} ms)"
+        if br = build
+          io.puts "  build:     #{br.cooked_units} cooked, #{br.cached_units} cached, #{br.failed_units} failed"
+        end
+        io.puts "  manifest:  #{sync.manifest_path}"
+        io.puts "  script:    #{sync.script_path}"
+        io.puts "  assets:    #{sync.assets_total} total (#{sync.assets_imported} imported, #{sync.assets_skipped} skipped)"
+        sync.diagnostics.each do |diag|
+          io.puts "  [#{diag.severity}] #{diag.rule} (#{diag.path}): #{diag.message}"
+        end
+        if cr = check
+          io.puts "  check:     #{cr.passed? ? "PASSED" : "FAILED"} (#{cr.error_count} error(s), #{cr.warning_count} warning(s))"
+          cr.diagnostics.each do |diag|
+            io.puts "  [#{diag.severity}] #{diag.rule} (#{diag.path}): #{diag.message}"
+          end
+        end
+      end
     end
   end
 end

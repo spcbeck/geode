@@ -8,13 +8,13 @@ module Geode
         flags : Array(String)
 
       GLOBAL_FLAGS = ["-m", "--manifest", "-v", "--version", "-h", "--help"]
-      TARGETS      = ["godot4", "web", "generic"]
+      TARGETS      = ["godot4", "ue5", "web", "generic"]
       SHELLS       = ["bash", "zsh", "fish"]
 
       COMMANDS = [
         CommandSpec.new("init", "Scaffold a starter geode.yml", ["--source-root", "--res-root", "--target", "--force", "--json", "--help"]),
-        CommandSpec.new("build", "Plan and cook pipelines", ["--profile", "--only", "--tag", "--group", "--include-deps", "-f", "--filter", "--output-root", "--cow", "--force", "--dry-run", "--keep-going", "--strict", "--sync-godot", "--godot-bin", "--no-seed-imports", "--verbose", "-q", "--quiet", "-j", "--jobs", "--json", "--help"]),
-        CommandSpec.new("sync", "One-shot Godot build, headless import, and check", ["--profile", "--only", "--tag", "--group", "--include-deps", "-f", "--filter", "--output-root", "--godot-bin", "--no-build", "--no-check", "--no-seed-imports", "--prune-orphans", "--force", "--keep-going", "--strict", "--dry-run", "--verbose", "-q", "--quiet", "-j", "--jobs", "--json", "--help"]),
+        CommandSpec.new("build", "Plan and cook pipelines", ["--profile", "--only", "--tag", "--group", "--include-deps", "-f", "--filter", "--output-root", "--cow", "--force", "--dry-run", "--keep-going", "--strict", "--sync-godot", "--godot-bin", "--sync-ue5", "--ue5-editor-cmd", "--emit-script-only", "--no-seed-imports", "--verbose", "-q", "--quiet", "-j", "--jobs", "--json", "--help"]),
+        CommandSpec.new("sync", "One-shot Godot 4 or UE5 build, sync, and check", ["--profile", "--only", "--tag", "--group", "--include-deps", "-f", "--filter", "--output-root", "--godot-bin", "--ue5-editor-cmd", "--emit-script-only", "--no-build", "--no-check", "--no-seed-imports", "--prune-orphans", "--force", "--keep-going", "--strict", "--dry-run", "--verbose", "-q", "--quiet", "-j", "--jobs", "--json", "--help"]),
         CommandSpec.new("check", "Validate asset and target budgets", ["--profile", "--only", "--tag", "--group", "--include-deps", "-f", "--filter", "--output-root", "--strict", "-j", "--jobs", "--json", "--help"]),
         CommandSpec.new("inspect", "Summarize cooked asset metrics", ["--profile", "--only", "--tag", "--group", "--include-deps", "-f", "--filter", "--output-root", "--snapshot", "-j", "--jobs", "--json", "--help"]),
         CommandSpec.new("diff", "Compare cooked metrics against a snapshot or git ref", ["--profile", "--only", "--tag", "--group", "--include-deps", "-f", "--filter", "--output-root", "--git-ref", "--snapshot-path", "--max-vram-delta", "--max-disk-delta", "--max-triangles-delta", "--max-draw-calls-delta", "--max-audio-ram-delta", "--fail-on-added", "--visual", "--baseline-dir", "--heatmap-dir", "--montage", "--min-ssim", "--min-fg-ssim", "--max-changed-percent", "--max-fg-changed-percent", "--max-mae", "--pixel-threshold", "--gain", "-j", "--jobs", "--json", "--help"]),

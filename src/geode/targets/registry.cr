@@ -6,8 +6,9 @@ module Geode
       when "godot4"  then Godot4.new
       when "generic" then Generic.new
       when "web"     then Web.new
+      when "ue5"     then Unreal5.new
       else
-        raise ConfigError.new("Unsupported target '#{name}' (expected godot4, generic, or web)")
+        raise ConfigError.new("Unsupported target '#{name}' (expected godot4, generic, web, or ue5)")
       end
     end
   end

@@ -5,7 +5,7 @@ module Geode
   module Manifest
     # Loads, composes, validates, and topologically sorts `geode.yml` manifests.
     module Loader
-      SUPPORTED_TARGETS    = Set{"godot4", "generic", "web"}
+      SUPPORTED_TARGETS    = Set{"godot4", "generic", "web", "ue5"}
       COMMON_ASSET_BUDGETS = Set{"max_asset_vram", "max_asset_disk", "max_asset_audio_ram", "max_asset_pck"}
 
       # Loads `geode.yml`, applies legacy imports and optional profile overrides, and validates it.
@@ -30,7 +30,7 @@ module Geode
       # Validates target, pipeline names, dependency references, cycles, and project budgets.
       def self.validate!(config : Config) : Nil
         unless SUPPORTED_TARGETS.includes?(config.target)
-          raise ConfigError.new("Unsupported target '#{config.target}' (expected godot4, generic, or web)")
+          raise ConfigError.new("Unsupported target '#{config.target}' (expected godot4, generic, web, or ue5)")
         end
 
         if max_cache = config.max_cache_size
@@ -276,6 +276,17 @@ module Geode
               path: manifest_path,
               rule: "manifest.godot4_unsupported_extension",
               message: "Pipeline '#{pipeline.name}' enables compress (EXT_meshopt_compression), which Godot 4's built-in GLTF importer does not support; use format: webp or compress: false for godot4 targets"
+            )
+          end
+
+          if config.target == "ue5" && pipeline.provider == "luster.pbr" && pipeline.option_string("format").try(&.strip.downcase) == "ktx2"
+            diagnostics << Core::Diagnostic.new(
+              severity: Core::Severity::Warning,
+              provider: "geode.manifest",
+              pipeline: pipeline.name,
+              path: manifest_path,
+              rule: "manifest.ue5_ktx2_source",
+              message: "Pipeline '#{pipeline.name}' outputs format: ktx2, which UE5 does not import natively; use lossless PNG, TGA, or DDS so Unreal runs Oodle compression during cooking"
             )
           end
         end

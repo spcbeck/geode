@@ -755,6 +755,54 @@ module Geode
       end
     end
 
+    # Unreal Engine 5 target settings in `geode.yml`.
+    class Unreal5Config
+      include YAML::Serializable
+
+      property uproject : String? = nil
+      property content_root : String? = nil
+      property game_mount_prefix : String? = nil
+      property editor_cmd : String? = nil
+      property emit_import_manifest : String? = nil
+      property emit_sync_script : String? = nil
+      property enforce_naming : Bool? = nil
+      property max_path_length : Int32? = nil
+      property master_material : String? = nil
+      property check_stale_files : Bool? = nil
+      property strict_import : Bool? = nil
+
+      def initialize(
+        @uproject : String? = nil,
+        @content_root : String? = nil,
+        @game_mount_prefix : String? = nil,
+        @editor_cmd : String? = nil,
+        @emit_import_manifest : String? = nil,
+        @emit_sync_script : String? = nil,
+        @enforce_naming : Bool? = nil,
+        @max_path_length : Int32? = nil,
+        @master_material : String? = nil,
+        @check_stale_files : Bool? = nil,
+        @strict_import : Bool? = nil,
+      )
+      end
+
+      def clone : Unreal5Config
+        Unreal5Config.new(
+          uproject: @uproject,
+          content_root: @content_root,
+          game_mount_prefix: @game_mount_prefix,
+          editor_cmd: @editor_cmd,
+          emit_import_manifest: @emit_import_manifest,
+          emit_sync_script: @emit_sync_script,
+          enforce_naming: @enforce_naming,
+          max_path_length: @max_path_length,
+          master_material: @master_material,
+          check_stale_files: @check_stale_files,
+          strict_import: @strict_import
+        )
+      end
+    end
+
     # Global image decode safety limits passed to `Luster::Codec.decode_limits`.
     class DecodeLimitsConfig
       include YAML::Serializable
@@ -776,7 +824,7 @@ module Geode
       end
     end
 
-    # Named build profile (`dev`, `release`, etc.) overriding pipelines, providers, tags, budgets, and Godot/Web config.
+    # Named build profile (`dev`, `release`, etc.) overriding pipelines, providers, tags, budgets, and Godot/Web/UE5 config.
     class ProfileOverride
       include YAML::Serializable
 
@@ -787,6 +835,7 @@ module Geode
       property decode_limits : DecodeLimitsConfig? = nil
       property godot : GodotConfig? = nil
       property web : WebConfig? = nil
+      property ue5 : Unreal5Config? = nil
 
       def initialize(
         @pipelines : Hash(String, PipelineOverride) = {} of String => PipelineOverride,
@@ -796,6 +845,7 @@ module Geode
         @decode_limits : DecodeLimitsConfig? = nil,
         @godot : GodotConfig? = nil,
         @web : WebConfig? = nil,
+        @ue5 : Unreal5Config? = nil,
       )
       end
     end
@@ -819,6 +869,7 @@ module Geode
       property decode_limits : DecodeLimitsConfig? = nil
       property godot : GodotConfig? = nil
       property web : WebConfig? = nil
+      property ue5 : Unreal5Config? = nil
 
       @[YAML::Field(ignore: true)]
       property imported_facet_pipelines : Array(Facet::PipelineConfig::PipelineConfigFile) = [] of Facet::PipelineConfig::PipelineConfigFile
@@ -842,6 +893,7 @@ module Geode
         @decode_limits : DecodeLimitsConfig? = nil,
         @godot : GodotConfig? = nil,
         @web : WebConfig? = nil,
+        @ue5 : Unreal5Config? = nil,
       )
       end
 
@@ -864,7 +916,8 @@ module Geode
           budgets: @budgets.try(&.clone),
           decode_limits: @decode_limits.try(&.clone),
           godot: @godot.try(&.clone),
-          web: @web.try(&.clone)
+          web: @web.try(&.clone),
+          ue5: @ue5.try(&.clone)
         )
         copy.imported_facet_pipelines = @imported_facet_pipelines.dup
         copy.imported_facet_budgets = @imported_facet_budgets.dup

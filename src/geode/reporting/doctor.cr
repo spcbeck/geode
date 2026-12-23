@@ -285,6 +285,50 @@ module Geode
           end
         end
 
+        if loaded_config.try(&.target) == "ue5"
+          ue5_cfg = loaded_config.try(&.ue5)
+          editor_cmd = ue5_cfg.try(&.editor_cmd).try(&.strip)
+          editor_cmd = ENV["UE5_EDITOR_CMD"]? if editor_cmd.nil? || editor_cmd.empty?
+          editor_found = if cmd = editor_cmd
+                           !cmd.empty? && (File.file?(cmd) && File::Info.executable?(cmd) ? cmd : Process.find_executable(cmd))
+                         else
+                           Process.find_executable("UnrealEditor-Cmd") || Process.find_executable("UnrealEditor-Cmd.exe")
+                         end
+          checks << if editor_found
+            DoctorCheck.new(
+              name: "toolchain.bin.ue5_editor_cmd",
+              category: "toolchain",
+              status: "ok",
+              detail: editor_found.to_s
+            )
+          else
+            DoctorCheck.new(
+              name: "toolchain.bin.ue5_editor_cmd",
+              category: "toolchain",
+              status: "warn",
+              detail: "UnrealEditor-Cmd not found (optional when cooking on macOS and transferring staging folder to Windows)",
+              hint: "Set ue5.editor_cmd, UE5_EDITOR_CMD, or run geode sync --emit-script-only"
+            )
+          end
+
+          dxc_found = Process.find_executable("dxc") || Process.find_executable("dxc.exe")
+          checks << if dxc_found
+            DoctorCheck.new(
+              name: "toolchain.bin.dxc",
+              category: "toolchain",
+              status: "ok",
+              detail: dxc_found
+            )
+          else
+            DoctorCheck.new(
+              name: "toolchain.bin.dxc",
+              category: "toolchain",
+              status: "info",
+              detail: "dxc not found on PATH (optional HLSL shader compiler for UE5 shader validation)"
+            )
+          end
+        end
+
         passed = checks.none? { |chk| chk.status == "error" } && (!strict || checks.none? { |chk| chk.status == "warn" })
 
         DoctorReport.new(

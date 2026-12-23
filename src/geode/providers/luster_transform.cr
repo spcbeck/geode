@@ -180,13 +180,14 @@ module Geode
         supercomp = Luster::Codec::KTX2::Supercompression.parse(p.option_string("supercompression") || "none")
         ktx2_mode = p.option_string("ktx2_mode").try { |km_str| Luster::Ktx2Mode.parse(km_str) }
         rdo = p.option_bool("no_rdo") != true
+        luster_target = LusterHelpers.luster_target(ctx)
 
         artifacts = [] of Core::Artifact
         if p.option_bool("unpack_orm") == true
           ao_img, rough_img, metal_img = Luster::Transforms::Unpack.orm(img)
           {ao_img, rough_img, metal_img}.each_with_index do |chan_img, idx|
             out_path = out_paths[idx]
-            write_image(out_path, chan_img, out_fmt, quality, bit_depth, lossless, png_comp, mips, pixel_fmt, supercomp, ktx2_mode, rdo, is_normal: false)
+            write_image(out_path, chan_img, out_fmt, quality, bit_depth, lossless, png_comp, mips, pixel_fmt, supercomp, ktx2_mode, rdo, is_normal: false, target: luster_target)
             artifacts << Helpers.build_artifact(out_path, name, p.name, ctx, kind: "texture")
           end
         elsif ch_str = p.option_string("unpack_channel")
@@ -197,11 +198,11 @@ module Geode
           invert = p.option_bool("unpack_invert") == true
           chan_img = Luster::Transforms::Unpack.channel(img, selector, invert: invert)
           out_path = out_paths.first
-          write_image(out_path, chan_img, out_fmt, quality, bit_depth, lossless, png_comp, mips, pixel_fmt, supercomp, ktx2_mode, rdo, is_normal: false)
+          write_image(out_path, chan_img, out_fmt, quality, bit_depth, lossless, png_comp, mips, pixel_fmt, supercomp, ktx2_mode, rdo, is_normal: false, target: luster_target)
           artifacts << Helpers.build_artifact(out_path, name, p.name, ctx, kind: "texture")
         else
           out_path = out_paths.first
-          write_image(out_path, img, out_fmt, quality, bit_depth, lossless, png_comp, mips, pixel_fmt, supercomp, ktx2_mode, rdo, is_normal: normal_map)
+          write_image(out_path, img, out_fmt, quality, bit_depth, lossless, png_comp, mips, pixel_fmt, supercomp, ktx2_mode, rdo, is_normal: normal_map, target: luster_target)
           artifacts << Helpers.build_artifact(out_path, name, p.name, ctx, kind: "texture")
         end
 
@@ -358,6 +359,7 @@ module Geode
         ktx2_mode : Luster::Ktx2Mode?,
         rdo : Bool,
         is_normal : Bool,
+        target : Luster::Target? = nil,
       ) : Nil
         if fmt.ktx2? && (km = ktx2_mode)
           if km.hdr?
@@ -380,7 +382,7 @@ module Geode
           end
         elsif fmt.gpu_container?
           levels = mips ? Luster::Transforms::Mips.generate(img, normal_map: is_normal).map { |lvl| [lvl] } : [[img]]
-          Luster.write_gpu_container(out_path, levels, format: fmt, pixel_format: pixel_fmt, supercompression: supercomp, atomic: true)
+          Luster.write_gpu_container(out_path, levels, format: fmt, pixel_format: pixel_fmt, supercompression: supercomp, atomic: true, quality: quality, target: target)
         else
           Luster.write(out_path, img, format: fmt, quality: quality, bit_depth: bit_depth, lossless: lossless, atomic: true, png_compression: png_comp)
         end

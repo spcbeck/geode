@@ -13,6 +13,8 @@ module Geode
       getter glb_textures_synced : Int32
       @[JSON::Field(emit_null: false)]
       getter manifest_path : String? = nil
+      @[JSON::Field(emit_null: false)]
+      getter sync_script_path : String? = nil
       getter hashed_files_emitted : Int32 = 0
       getter? shaders_baked : Bool = false
       @[JSON::Field(emit_null: false)]
@@ -26,10 +28,41 @@ module Geode
         @glb_textures_synced : Int32 = 0,
         @diagnostics : Array(Core::Diagnostic) = [] of Core::Diagnostic,
         @manifest_path : String? = nil,
+        @sync_script_path : String? = nil,
         @hashed_files_emitted : Int32 = 0,
         @shaders_baked : Bool = false,
         @shader_bake_preset : String? = nil,
         @imports_seeded : Int32 = 0,
+      )
+      end
+    end
+
+    # Summary returned by `Targets::Unreal5#sync_ue5` (`geode sync` / `geode build --sync-ue5`).
+    struct Unreal5SyncReport
+      include JSON::Serializable
+
+      getter editor_cmd : String
+      getter manifest_path : String
+      getter script_path : String
+      getter assets_total : Int32
+      getter assets_imported : Int32
+      getter assets_skipped : Int32
+      getter? emitted_script_only : Bool
+      getter duration_ms : Float64
+      getter diagnostics : Array(Core::Diagnostic)
+      getter? passed : Bool
+
+      def initialize(
+        @editor_cmd : String,
+        @manifest_path : String,
+        @script_path : String,
+        @assets_total : Int32 = 0,
+        @assets_imported : Int32 = 0,
+        @assets_skipped : Int32 = 0,
+        @emitted_script_only : Bool = false,
+        @duration_ms : Float64 = 0.0,
+        @diagnostics : Array(Core::Diagnostic) = [] of Core::Diagnostic,
+        @passed : Bool = true,
       )
       end
     end

@@ -110,6 +110,7 @@ module Geode
         max_cll = p.option_float("max_cll")
         max_fall = p.option_float("max_fall")
         bit_depth = explicit_bit_depth || (fmt.png? && png_cicp.try(&.hdr?) ? 16 : 8)
+        luster_target = LusterHelpers.luster_target(ctx)
 
         info = ctx.inspect_image(input_path)
         cube_in : Luster::Cubemap? = nil
@@ -178,7 +179,7 @@ module Geode
               Luster::Codec::BasisU.encode_ktx2_hdr(levels, io, mode: km, quality: quality, gen_mips: mips)
             end
           else
-            Luster.write_gpu_container(out_path, levels, format: fmt, pixel_format: pixel_fmt, supercompression: supercomp)
+            Luster.write_gpu_container(out_path, levels, format: fmt, pixel_format: pixel_fmt, supercompression: supercomp, quality: quality, target: luster_target)
           end
         when "cross", "hcross", "horizontal", "vcross", "vertical", "strip"
           cube = if existing_cube = cube_in
@@ -194,7 +195,7 @@ module Geode
                  end
           layout = Luster::Transforms::Sky::CrossLayout.parse(to_mode)
           cross_img = Luster::Transforms::Sky.cubemap_to_cross(cube, layout: layout)
-          write_sky_2d(out_path, cross_img, fmt, mips, quality, bit_depth, lossless, pixel_fmt, supercomp, ktx2_mode, rdo, png_cicp, max_cll, max_fall, png_comp)
+          write_sky_2d(out_path, cross_img, fmt, mips, quality, bit_depth, lossless, pixel_fmt, supercomp, ktx2_mode, rdo, png_cicp, max_cll, max_fall, png_comp, target: luster_target)
         when "equirect"
           eq_img = if c = cube_in
                      Luster::Transforms::Sky.cubemap_to_equirect(c, width: out_width, height: out_height)
@@ -207,7 +208,7 @@ module Geode
                    else
                      raise ProviderError.new("Missing skybox image input for '#{unit.id}'")
                    end
-          write_sky_2d(out_path, eq_img, fmt, mips, quality, bit_depth, lossless, pixel_fmt, supercomp, ktx2_mode, rdo, png_cicp, max_cll, max_fall, png_comp)
+          write_sky_2d(out_path, eq_img, fmt, mips, quality, bit_depth, lossless, pixel_fmt, supercomp, ktx2_mode, rdo, png_cicp, max_cll, max_fall, png_comp, target: luster_target)
         else
           raise ProviderError.new("Unsupported luster.sky target layout '#{to_mode}' (expected cubemap, cross, vcross, strip, or equirect)")
         end
@@ -322,6 +323,7 @@ module Geode
         max_cll : Float64? = nil,
         max_fall : Float64? = nil,
         png_comp : Luster::PngCompression = Luster::PngCompression::Default,
+        target : Luster::Target? = nil,
       ) : Nil
         if fmt.ktx2? && (km = ktx2_mode)
           if km.hdr?
@@ -343,7 +345,7 @@ module Geode
           end
         elsif fmt.gpu_container?
           levels = mips ? Luster::Transforms::Mips.generate(img).map { |lvl| [lvl] } : [[img]]
-          Luster.write_gpu_container(out_path, levels, format: fmt, pixel_format: pixel_fmt, supercompression: supercomp)
+          Luster.write_gpu_container(out_path, levels, format: fmt, pixel_format: pixel_fmt, supercompression: supercomp, quality: quality, target: target)
         else
           png_meta = build_png_color_metadata(img, fmt, png_cicp, max_cll, max_fall)
           Luster.write(out_path, img, format: fmt, quality: quality, bit_depth: bit_depth, lossless: lossless, png_compression: png_comp, png_color_metadata: png_meta)

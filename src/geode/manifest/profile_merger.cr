@@ -56,6 +56,12 @@ module Geode
           merged.web = target_web
         end
 
+        if ov_ue5 = profile.ue5
+          target_ue5 = merged.ue5 || Unreal5Config.new
+          merge_ue5_config!(target_ue5, ov_ue5)
+          merged.ue5 = target_ue5
+        end
+
         merged
       end
 
@@ -327,6 +333,20 @@ module Geode
         target.max_wav_duration_sec = ov.max_wav_duration_sec unless ov.max_wav_duration_sec.nil?
         target.max_wav_bytes = ov.max_wav_bytes unless ov.max_wav_bytes.nil?
         target.check_stale_files = ov.check_stale_files unless ov.check_stale_files.nil?
+      end
+
+      private def self.merge_ue5_config!(target : Unreal5Config, ov : Unreal5Config) : Nil
+        target.uproject = ov.uproject unless ov.uproject.nil?
+        target.content_root = ov.content_root unless ov.content_root.nil?
+        target.game_mount_prefix = ov.game_mount_prefix unless ov.game_mount_prefix.nil?
+        target.editor_cmd = ov.editor_cmd unless ov.editor_cmd.nil?
+        target.emit_import_manifest = ov.emit_import_manifest unless ov.emit_import_manifest.nil?
+        target.emit_sync_script = ov.emit_sync_script unless ov.emit_sync_script.nil?
+        target.enforce_naming = ov.enforce_naming unless ov.enforce_naming.nil?
+        target.max_path_length = ov.max_path_length unless ov.max_path_length.nil?
+        target.master_material = ov.master_material unless ov.master_material.nil?
+        target.check_stale_files = ov.check_stale_files unless ov.check_stale_files.nil?
+        target.strict_import = ov.strict_import unless ov.strict_import.nil?
       end
     end
   end

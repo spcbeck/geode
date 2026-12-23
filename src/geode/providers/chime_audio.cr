@@ -121,7 +121,7 @@ module Geode
         files.map do |input_path|
           rel_path = File.file?(source_path) ? File.basename(input_path) : Helpers.relative_posix(input_path, source_path)
           unit_pipeline = pipeline.resolve_overrides_for(rel_path)
-          out_formats = resolve_output_formats(unit_pipeline)
+          out_formats = resolve_output_formats(unit_pipeline, ctx)
           rel_dir = File.dirname(rel_path)
           unit_out_dir = rel_dir == "." ? out_base : File.join(out_base, rel_dir)
           stem = File.basename(input_path, File.extname(input_path))
@@ -149,13 +149,13 @@ module Geode
       end
 
       def fingerprint(unit : Core::WorkUnit, ctx : Core::BuildContext) : String
-        "chime.audio|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}"
+        "chime.audio|#{Helpers.canonical_yaml_signature(unit.pipeline.options)}|target=#{ctx.manifest.target}"
       end
 
       def cook(unit : Core::WorkUnit, ctx : Core::BuildContext) : Core::CookOutcome
         started = Time.instant
         input_path = unit.inputs.first
-        formats = resolve_output_formats(unit.pipeline)
+        formats = resolve_output_formats(unit.pipeline, ctx)
         out_paths = unit_output_paths(unit)
 
         artifacts = [] of Core::Artifact
@@ -276,12 +276,13 @@ module Geode
         raise ProviderError.new("chime.audio inspect failed for '#{unit.id}': #{ex.message}")
       end
 
-      private def resolve_output_formats(pipeline : Manifest::PipelineEntry) : Array(Chime::Format)
+      private def resolve_output_formats(pipeline : Manifest::PipelineEntry, ctx : Core::BuildContext) : Array(Chime::Format)
         raw_list = pipeline.option_string_array("formats")
+        default_fmt = ctx.manifest.target == "ue5" ? "wav" : "ogg"
         labels = if raw_list && !raw_list.empty?
                    raw_list
                  else
-                   [pipeline.option_string("format") || "ogg"]
+                   [pipeline.option_string("format") || default_fmt]
                  end
 
         writable_labels = Chime::Format.values.select(&.writable?).map(&.label).join(", ")
@@ -315,7 +316,13 @@ module Geode
         ctx : Core::BuildContext,
         fmt : Chime::Format? = nil,
       ) : Chime::CookOptions
-        resolved_fmt = fmt || Chime::Format.parse(pipeline.option_string("format") || "ogg")
+        default_fmt = ctx.manifest.target == "ue5" ? "wav" : "ogg"
+        resolved_fmt = fmt || Chime::Format.parse(pipeline.option_string("format") || default_fmt)
+        preset_name = pipeline.option_string("preset")
+        sample_rate = pipeline.option_int("sample_rate")
+        if sample_rate.nil? && preset_name.nil? && ctx.manifest.target == "ue5"
+          sample_rate = 48000
+        end
         quality = (pipeline.option_float("quality") || 0.6).to_f32
         bit_depth = pipeline.option_int("bit_depth") || 16
         channels = if pipeline.option_bool("mono") == true
@@ -340,7 +347,7 @@ module Geode
           mp3_quality: pipeline.option_int("mp3_quality") || Chime::Codec::MP3::DEFAULT_LAME_QUALITY,
           opus_profile: opus_profile,
           bit_depth: bit_depth,
-          sample_rate: pipeline.option_int("sample_rate"),
+          sample_rate: sample_rate,
           channels: channels,
           auto_mono: pipeline.option_bool("auto_mono") == true,
           highpass_hz: pipeline.option_float("highpass_hz"),
@@ -349,7 +356,7 @@ module Geode
           compressor: parse_compressor(pipeline),
           loop_preroll_ms: pipeline.option_float("loop_preroll_ms"),
           pitch_semitones: pipeline.option_float("pitch_semitones"),
-          preset: pipeline.option_string("preset"),
+          preset: preset_name,
           remove_dc: pipeline.option_bool("remove_dc").nil? ? true : (pipeline.option_bool("remove_dc") == true),
           trim_silence: pipeline.option_bool("trim_silence") == true,
           trim_threshold_db: pipeline.option_float("trim_threshold_db") || -60.0,
@@ -467,7 +474,10 @@ module Geode
           max_loop_seam_db: pipeline.budget_float("max_loop_seam_db"),
           max_loop_seam_rms_db: pipeline.budget_float("max_loop_seam_rms_db"),
           max_lra_lu: pipeline.budget_float("max_lra_lu"),
-          target: ctx.manifest.target == "godot4" ? Chime::Target::Godot4 : nil,
+          target: case ctx.manifest.target
+          when "godot4" then Chime::Target::Godot4
+          when "ue5"    then Chime::Target::UE5
+          end,
           loop_globs: pipeline.budget_string_array("loop_globs"),
           non_loop_globs: pipeline.budget_string_array("non_loop_globs"),
           base_dir: File.expand_path(ctx.resolve_output(pipeline.output)),

@@ -26,6 +26,13 @@ module Geode
         "strict",
       }
 
+      def self.luster_target(ctx : Core::BuildContext) : Luster::Target?
+        case ctx.manifest.target
+        when "godot4" then Luster::Target::Godot4
+        when "ue5"    then Luster::Target::UE5
+        end
+      end
+
       def self.build_checker_config(
         pipeline : Manifest::PipelineEntry,
         ctx : Core::BuildContext,
@@ -45,7 +52,7 @@ module Geode
           require_pot: pipeline.budget_bool("require_pot") == true,
           max_vram_bytes: max_vram,
           vram_format: vram_fmt,
-          target: ctx.manifest.target == "godot4" ? Luster::Target::Godot4 : nil,
+          target: luster_target(ctx),
           strict: ctx.strict? || (pipeline.budget_bool("strict") == true),
           check_normal_maps: pipeline.budget_bool("check_normal_maps") == true,
           check_pbr_channels: (pipeline.budget_bool("check_pbr_channels") == true) || (pipeline.budget_bool("check_orm") == true),
