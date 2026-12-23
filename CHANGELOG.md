@@ -4,6 +4,16 @@ All notable changes to `geode` are documented in this file.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-23
+
+### Added
+* **UE5 target and Interchange sync (`Targets::Unreal5`, `Targets::Unreal5Sync`, `geode sync`):** Added `ue5` target support generating `ue5_import_manifest.json` and UE 5.5+ Interchange `ue5_sync.py` scripts with Nanite, LOD, collision, socket, and material slot metadata.
+* **UE5 Phase 1-2 provider options & budgets (`facet.3d`, `crystalline.geo`, `luster.*`, `chime.audio`):** Exposed `.usda` output, `normalize_preset`, `nanite`, UE5 collision/socket conventions, Lumen-safe checks, cm-grid snapping, texel-snapped UV2 padding, PCG metadata export, UE5 mesh/skeleton/UV1 budgets, and UE5 texture/audio defaults.
+* **JSON schema sync (`schemas/geode.schema.json`):** Added `ue5` target, `ue5Config`, and all new `facet.3d` and `crystalline.geo` option and budget definitions.
+
+### Changed
+* Updated sibling shard constraints to `facet ~> 0.12.0`, `luster ~> 0.15.0`, `chime ~> 0.11.0`, `strata ~> 0.8.1`, `prism ~> 0.6.1`, and `crystalline ~> 0.4.0`.
+
 ## [0.12.0] - 2026-12-22
 
 ### Added

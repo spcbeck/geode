@@ -1,7 +1,7 @@
 class Geode < Formula
   desc "Unified Crystal asset pipeline orchestrator for facet, crystalline, luster, chime, strata, prism, and Godot 4"
   homepage "https://github.com/spcbeck/geode"
-  url "https://github.com/spcbeck/geode/archive/refs/tags/v0.13.0.tar.gz"
+  url "https://github.com/spcbeck/geode/archive/refs/tags/v0.14.0.tar.gz"
   sha256 "REPLACE_WITH_RELEASE_TARBALL_SHA256"
   license "MIT"
   head "https://github.com/spcbeck/geode.git", branch: "main"
